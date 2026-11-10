@@ -2,8 +2,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from country_workspace.contrib.dedup_engine import DeduplicationSetState, make_dedup_client
-from country_workspace.contrib.dedup_engine.client import Client
+from country_workspace.contrib.dedup_engine import BiometricClient, DeduplicationSetState, make_biometric_client
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 from country_workspace.models import Program
 from country_workspace.rdp.operations.repository import append_rdp_operation_log
@@ -24,7 +23,7 @@ class ApprovalOutcome(StrEnum):
     ABANDONED = "ABANDONED"
 
 
-def _approval_failure_outcome(client: Client) -> tuple[ApprovalOutcome, str | None]:
+def _approval_failure_outcome(client: BiometricClient) -> tuple[ApprovalOutcome, str | None]:
     """Classify a failed approval by looking at the set DedupEngine actually holds.
 
     An approval request can fail after DedupEngine applied it (lost response, timeout), and only a set
@@ -52,7 +51,7 @@ def approve_deduplication_set(*, operation_id: UUID, group_reference_id: str) ->
     """
     result: OperationLogResult
     try:
-        with make_dedup_client(group_reference_id, deduplication_set_id=str(operation_id)) as client:
+        with make_biometric_client(group_reference_id, deduplication_set_id=str(operation_id)) as client:
             try:
                 client.approve()
             except (RemoteError, RemoteUnavailableError):
@@ -109,7 +108,7 @@ def reject_deduplication_set(
 ) -> None:
     """Reject and record a DedupEngine deduplication set."""
     try:
-        with make_dedup_client(group_reference_id, deduplication_set_id=str(operation_id)) as client:
+        with make_biometric_client(group_reference_id, deduplication_set_id=str(operation_id)) as client:
             client.reject()
     except (RemoteError, RemoteUnavailableError) as exc:
         append_rdp_operation_log(
