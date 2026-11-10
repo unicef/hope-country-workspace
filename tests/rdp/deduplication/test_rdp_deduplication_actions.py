@@ -6,14 +6,14 @@ from pytest_mock import MockerFixture
 from country_workspace.contrib.dedup_engine import DeduplicationSetState
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 from country_workspace.models import Program, Rdp, RdpOperation
-from country_workspace.rdp.deduplication import actions
-from country_workspace.rdp.deduplication.actions import ApprovalOutcome
-from country_workspace.rdp.deduplication.biometrictypes import DeduplicationLogAction
+from country_workspace.rdp.deduplication.biometric import actions
+from country_workspace.rdp.deduplication.biometric.actions import ApprovalOutcome
+from country_workspace.rdp.deduplication.types import DeduplicationLogAction
 
 
 @pytest.fixture
 def client(mocker: MockerFixture):
-    make_client = mocker.patch.object(actions, "make_dedup_client")
+    make_client = mocker.patch.object(actions, "make_biometric_client")
     return make_client.return_value.__enter__.return_value
 
 
@@ -41,7 +41,7 @@ def test_approve_after_successful_push_queues_task(mocker: MockerFixture) -> Non
 
 def test_approve_deduplication_set(mocker: MockerFixture, client, append_log) -> None:
     operation_id = uuid4()
-    make_client = actions.make_dedup_client
+    make_client = actions.make_biometric_client
 
     assert (
         actions.approve_deduplication_set(operation_id=operation_id, group_reference_id="PROGRAM")
@@ -204,7 +204,7 @@ def test_reject_deduplication_set(
     error: Exception | None,
 ) -> None:
     operation_id = uuid4()
-    make_client = mocker.patch.object(actions, "make_dedup_client")
+    make_client = mocker.patch.object(actions, "make_biometric_client")
     client = make_client.return_value.__enter__.return_value
     append_log = mocker.patch.object(actions, "append_rdp_operation_log")
     if error:

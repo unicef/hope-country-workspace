@@ -4,12 +4,7 @@ from country_workspace.models import Individual, Program, Rdp, RdpOperation
 from country_workspace.rdp.repository import qs_individuals_for_rdp
 
 from .constants import BIOMETRIC_AFFECTING_FINDING_TYPES
-from .types import DeduplicationLogAction
-
-
-def rdp_for_dedup(*, pk: int) -> Rdp:
-    """Return RDP with related Program loaded for dedup workflow."""
-    return Rdp.objects.select_related("program").get(pk=pk)
+from ..types import DeduplicationLogAction
 
 
 def biometric_operation_for_rdp(*, rdp: Rdp) -> RdpOperation | None:

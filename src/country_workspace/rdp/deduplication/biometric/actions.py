@@ -8,8 +8,8 @@ from country_workspace.models import Program
 from country_workspace.rdp.operations.repository import append_rdp_operation_log
 from country_workspace.tasks import approve_deduplication_set_task
 
+from ..types import DeduplicationLogAction
 from .repository import qs_operations_pending_approval
-from .types import DeduplicationLogAction
 
 if TYPE_CHECKING:
     from country_workspace.rdp.types import OperationLogResult
