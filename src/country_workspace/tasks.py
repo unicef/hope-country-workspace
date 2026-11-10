@@ -55,7 +55,7 @@ def approve_deduplication_set_task(task: Any, operation_id: str, group_reference
     and the approval is recovered the next time the program starts a deduplication
     (see `recover_pending_deduplication_approvals`).
     """
-    from country_workspace.rdp.deduplication.actions import ApprovalOutcome, approve_deduplication_set
+    from country_workspace.rdp.deduplication.biometric.actions import ApprovalOutcome, approve_deduplication_set
 
     outcome = approve_deduplication_set(operation_id=UUID(operation_id), group_reference_id=group_reference_id)
     if outcome == ApprovalOutcome.RETRY:

@@ -5,7 +5,7 @@ from flags.state import disable_flag, enable_flag
 from pytest_mock import MockerFixture
 
 from country_workspace.models import Program, RdpOperation
-from country_workspace.rdp.deduplication.forms import BiometricDeduplicationConfigForm
+from country_workspace.rdp.deduplication.biometricbiometric.forms import BiometricDeduplicationConfigForm
 from country_workspace.rdp.ocr.forms import OcrConfigForm
 from country_workspace.rdp.operations.definitions import (
     RDP_OPERATION_DEFINITIONS,

@@ -8,7 +8,7 @@ from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 from country_workspace.models import Program, Rdp, RdpOperation
 from country_workspace.rdp.deduplication import actions
 from country_workspace.rdp.deduplication.actions import ApprovalOutcome
-from country_workspace.rdp.deduplication.types import DeduplicationLogAction
+from country_workspace.rdp.deduplication.biometrictypes import DeduplicationLogAction
 
 
 @pytest.fixture
