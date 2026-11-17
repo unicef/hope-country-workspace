@@ -41,7 +41,6 @@ class ProgramAdmin(SyncAdminMixin, BaseModelAdmin):
         "enabled",
         "is_social_worker_program",
         "biometric_deduplication_enabled",
-        "biographic_deduplication_enabled",
         "beneficiary_validator",
         "household_checker",
         "individual_checker",
