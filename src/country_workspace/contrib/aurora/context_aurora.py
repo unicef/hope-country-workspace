@@ -1,78 +1,64 @@
-from typing import Any, Final
+"""Sync of Aurora projects and registrations, described as `hope-sync` mappings."""
+
+from typing import Final
 from urllib.parse import urlparse
 
 from django.db.models import Model
+from hope_sync import Endpoint, Field, ForeignKey, Stats, SyncMapping
 
-from country_workspace.admin.sync import Stats
 from country_workspace.contrib.aurora.client import AuroraClient
 from country_workspace.contrib.aurora.models import Project, Registration
-from country_workspace.contrib.hope.sync.base import (
-    ParamDateName,
-    SyncConfig,
-    SkipRecordError,
-    sync_entity,
-    build_endpoint,
-)
+from country_workspace.contrib.hope.exceptions import SkipRecordError
+from country_workspace.utils.sync_engine import make_engine
 
 MODELS: Final[tuple[type[Model], ...]] = (Project, Registration)
 """List of models to synchronize."""
 
+SOURCE: Final = "Aurora"
+DELTA_PARAM: Final = "modified_after"
 
-def _extract_related_id(url: str) -> int | None:
-    """Extract the related object ID from the given URL.
 
-    Args:
-        url (str): A URL string that is expected to end with the object's ID as its last path segment.
+def _extract_related_id(url: str) -> int:
+    """Return the object ID at the end of an Aurora URL such as `https://aurora/api/project/12/`.
 
-    Returns:
-        int | None: The extracted ID if successful, otherwise None.
+    Raises:
+        SkipRecordError: the last path segment is not an integer.
 
     """
-    parsed_url = urlparse(url)
     try:
-        related_id = parsed_url.path.rstrip("/").split("/")[-1]
-        return int(related_id)
-    except (ValueError, IndexError):
-        return None
+        return int(urlparse(url).path.rstrip("/").split("/")[-1])
+    except (ValueError, IndexError) as e:
+        raise SkipRecordError("Invalid project URL format.") from e
+
+
+PROJECTS: Final = SyncMapping(
+    name="aurora_projects",
+    model=Project,
+    endpoint=Endpoint("project", params={"format": "json"}, delta_param=DELTA_PARAM),
+    reference_id="reference_pk",
+    fields={"name": Field(required=True)},
+)
+
+REGISTRATIONS: Final = SyncMapping(
+    name="aurora_registrations",
+    model=Registration,
+    endpoint=Endpoint("registration", params={"format": "json"}, delta_param=DELTA_PARAM),
+    reference_id="reference_pk",
+    depends_on=("aurora_projects",),
+    fields={
+        "name": Field(required=True),
+        "project": ForeignKey(
+            Project, source="project", lookup="reference_pk", transform=_extract_related_id, required=True
+        ),
+    },
+)
 
 
 def sync_projects(delta_sync: bool = False) -> Stats:
     """Fetch and process Project records from the Aurora system."""
-    return sync_entity(
-        SyncConfig(
-            model=Project,
-            reference_id="reference_pk",
-            endpoint=build_endpoint("project", Project, ParamDateName.MODIFIED, delta_sync),
-            prepare_defaults=lambda r: {"name": r["name"]},
-            delta_sync=delta_sync,
-        ),
-        AuroraClient(),
-    )
+    return make_engine(AuroraClient(), SOURCE).run(PROJECTS, delta=delta_sync)
 
 
 def sync_registrations(delta_sync: bool = False) -> Stats:
     """Fetch and process Registration records from the Aurora system."""
-
-    def _prepare_defaults(rec: dict[str, Any]) -> dict[str, Any] | None:
-        if (extracted_id := _extract_related_id(rec["project"])) is None:
-            raise SkipRecordError("Invalid project URL format.")
-        try:
-            project = Project.objects.get(reference_pk=extracted_id)
-        except Project.DoesNotExist as e:
-            raise SkipRecordError("Project not found.") from e
-        return {
-            "name": rec["name"],
-            "project": project,
-            "reference_pk": rec["id"],
-        }
-
-    return sync_entity(
-        SyncConfig(
-            model=Registration,
-            reference_id="reference_pk",
-            endpoint=build_endpoint("registration", Registration, ParamDateName.MODIFIED, delta_sync),
-            prepare_defaults=_prepare_defaults,
-            delta_sync=delta_sync,
-        ),
-        AuroraClient(),
-    )
+    return make_engine(AuroraClient(), SOURCE).run(REGISTRATIONS, delta=delta_sync)
