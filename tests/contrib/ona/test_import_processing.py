@@ -4,6 +4,7 @@ from unittest.mock import ANY
 import pytest
 from pytest_mock import MockerFixture
 
+from country_workspace.contrib.ona import import_processing
 from country_workspace.contrib.ona.exceptions import OnaNotFoundError
 from country_workspace.models.jobs import GracefulJobCancellationError
 from country_workspace.utils.flex_files import FlexFileContent, pending_marker
@@ -224,12 +225,17 @@ def test_import_data_calls_client_and_aggregates(
     )
     client_cls.return_value.iter_submissions.assert_called_once_with(config["form_id"], last_id=None)
 
-    import_submission_mock.assert_any_call(
-        batch=batch, submission={"_id": 1, "_uuid": "uuid-1"}, config=job.config, files={}
-    )
-    import_submission_mock.assert_any_call(
-        batch=batch, submission={"_id": 2, "_uuid": "uuid-2"}, config=job.config, files={}
-    )
+    assert import_submission_mock.call_args_list == [
+        mocker.call(
+            batch=batch,
+            submission={"_id": pk, "_uuid": f"uuid-{pk}"},
+            config=job.config,
+            files={},
+            household_processor=mocker.ANY,
+            individual_processor=mocker.ANY,
+        )
+        for pk in (1, 2)
+    ]
 
     postprocessing.assert_called_once_with(
         batch,
@@ -239,6 +245,71 @@ def test_import_data_calls_client_and_aggregates(
 
     batch_cls.objects.create.assert_called_once()
     batch.save.assert_called_once_with(update_fields=["status"])
+
+
+@pytest.mark.parametrize(
+    ("master_detail", "members_per_submission", "submission_count"),
+    [(False, 1, 2), (True, 2, 2), (True, 0, 2), (True, 0, 0)],
+    ids=["people_only", "master_detail", "households_only", "empty_stream"],
+)
+def test_import_submissions_reuses_processors(
+    mocker: MockerFixture, job, config: Config, master_detail: bool, members_per_submission: int, submission_count: int
+) -> None:
+    _mock_atomic(mocker)
+    config = {**config, "master_detail": master_detail, "household_mapping_id": 77, "individual_mapping_id": 99}
+    batch = mocker.MagicMock()
+    batch.household_set.count.side_effect = range(submission_count)
+    client = mocker.MagicMock()
+    client.iter_submissions.return_value = [{"_id": pk} for pk in range(1, submission_count + 1)]
+    household_rows = [{"name": f"Household {pk}"} for pk in range(1, submission_count + 1)] if master_detail else []
+    individual_rows = [
+        [{"full_name": f"Person {pk}-{idx}"} for idx in range(members_per_submission)]
+        for pk in range(1, submission_count + 1)
+    ]
+    mocker.patch.object(
+        import_processing,
+        "transform_submission_to_records",
+        side_effect=[
+            {
+                "household": (
+                    {"fields": household_rows[idx], "raw_data": household_rows[idx]} if master_detail else None
+                ),
+                "individuals": [{"fields": row, "raw_data": row} for row in rows],
+            }
+            for idx, rows in enumerate(individual_rows)
+        ],
+    )
+    household_processor = mocker.Mock(side_effect=dict)
+    individual_processor = mocker.Mock(side_effect=dict)
+    build_household = mocker.patch.object(
+        import_processing, "build_household_processor", return_value=household_processor
+    )
+    build_individual = mocker.patch.object(
+        import_processing, "build_individual_processor", return_value=individual_processor
+    )
+    create_household = mocker.patch.object(import_processing.Household.objects, "create")
+    create_individual = mocker.patch.object(import_processing.Individual.objects, "create")
+    expected_people = [row for rows in individual_rows for row in rows]
+
+    assert import_processing.import_submissions(batch, client, config, job=job) == ImportResult(
+        people=len(expected_people), households=len(household_rows)
+    )
+    if household_rows:
+        build_household.assert_called_once_with(batch.program, mapping_id=77)
+    else:
+        build_household.assert_not_called()
+    if expected_people:
+        build_individual.assert_called_once_with(batch.program, mapping_id=99)
+    else:
+        build_individual.assert_not_called()
+    assert household_processor.call_args_list == [mocker.call(row) for row in household_rows]
+    assert individual_processor.call_args_list == [mocker.call(row) for row in expected_people]
+    assert [call.kwargs["raw_data"] for call in create_household.call_args_list] == household_rows
+    assert [call.kwargs["flex_fields"] for call in create_household.call_args_list] == [
+        {**row, "household_id": idx} for idx, row in enumerate(household_rows, start=1)
+    ]
+    assert [call.kwargs["raw_data"] for call in create_individual.call_args_list] == expected_people
+    assert [call.kwargs["flex_fields"] for call in create_individual.call_args_list] == expected_people
 
 
 def test_import_data_skips_submissions_up_to_synclog_last_id(
@@ -491,6 +562,8 @@ def test_import_submission_master_detail(mocker: MockerFixture, config: Config) 
     assert create_individual.call_args_list[0].kwargs["household"] is household
     assert create_individual.call_args_list[1].kwargs["originating_id"] == "ONA#uuid-123#IND1"
     assert create_individual.call_args_list[1].kwargs["household"] is household
+    first, second = create_individual.call_args_list
+    assert first.kwargs["processor"] is second.kwargs["processor"]
 
 
 def test_build_processors_use_ona_preprocessors(mocker: MockerFixture) -> None:
@@ -851,6 +924,10 @@ def test_import_data_timeboxes_and_resumes_same_batch(  # noqa: PLR0915
     assert clock["cursor"] == 3
     assert clock["people"] == 3
     assert [call.kwargs["submission"]["_id"] for call in import_submission_mock.call_args_list] == [1, 2, 3]
+    first, second, third = (call.kwargs for call in import_submission_mock.call_args_list)
+    for key in ("household_processor", "individual_processor"):
+        assert first[key] is not second[key]
+        assert second[key] is third[key]
     assert [call.kwargs["last_id"] for call in client_cls.return_value.iter_submissions.call_args_list] == [None, 1]
     batch_cls.objects.create.assert_called_once()
     batch_cls.objects.select_for_update.return_value.select_related.return_value.get.assert_called_once_with(pk=777)

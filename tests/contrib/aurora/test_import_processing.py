@@ -128,12 +128,77 @@ def test_import_data_calls_client_and_aggregates(
     client_cls.return_value.get.assert_called_once_with(
         f"registration/{config['registration_reference_pk']}/records/", params={"ser": "encrypted"}
     )
-    import_result_mock.assert_any_call(batch, {"pk": "5"}, job.config, private_key=PRIVATE.decode())
-    import_result_mock.assert_any_call(batch, {"pk": "6"}, job.config, private_key=PRIVATE.decode())
+    assert import_result_mock.call_args_list == [
+        mocker.call(
+            batch,
+            {"pk": pk},
+            job.config,
+            private_key=PRIVATE.decode(),
+            household_processor=mocker.ANY,
+            individual_processor=mocker.ANY,
+        )
+        for pk in ("5", "6")
+    ]
     postprocessing.assert_called_once_with(
         batch,
         household_transformer_id=None,
         individual_transformer_id=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("master_detail", "with_individuals"),
+    [(False, True), (True, True), (True, False)],
+    ids=["people_only", "master_detail", "households_only"],
+)
+def test_import_data_reuses_processors(
+    mocker: MockerFixture, job, config: Config, master_detail: bool, with_individuals: bool
+) -> None:
+    job.config = {**config, "master_detail": master_detail, "household_mapping_id": 77, "individual_mapping_id": 99}
+    _mock_atomic(mocker)
+    _mock_sync_log(mocker)
+    mocker.patch.object(import_processing, "_load_rsa_private_key", return_value="")
+    mocker.patch.object(import_processing, "run_batch_postprocessing")
+    mocker.patch.object(import_processing.data_imported_signal, "send")
+    batch = mocker.patch.object(import_processing, "Batch").objects.create.return_value
+    batch.import_date.timestamp.return_value = 1_234_567_890.123
+    household_processor = mocker.Mock(side_effect=dict)
+    individual_processor = mocker.Mock(side_effect=dict)
+    build_household = mocker.patch.object(
+        import_processing, "build_household_processor", return_value=household_processor
+    )
+    build_individual = mocker.patch.object(
+        import_processing, "build_individual_processor", return_value=individual_processor
+    )
+    create_household = mocker.patch.object(import_processing.Household.objects, "create")
+    create_individual = mocker.patch.object(import_processing.Individual.objects, "create")
+
+    households = [{"household_name": f"Household {pk}"} for pk in (5, 6)]
+    people = [[{"full_name": f"Person {pk}-{idx}"} for idx in (1, 2)] if with_individuals else [] for pk in (5, 6)]
+    records = [
+        {"pk": str(pk), "fields": {"household": household, "individuals": members} if master_detail else members[0]}
+        for pk, household, members in zip((5, 6), households, people, strict=True)
+    ]
+    mocker.patch.object(import_processing, "AuroraClient").return_value.get.return_value = records
+    expected_households = households if master_detail else []
+    expected_people = [member for members in people for member in (members if master_detail else members[:1])]
+
+    assert import_data(job) == ImportResult(people=len(expected_people), households=len(expected_households))
+    if expected_households:
+        build_household.assert_called_once_with(batch.program, mapping_id=77)
+    else:
+        build_household.assert_not_called()
+    if expected_people:
+        build_individual.assert_called_once_with(batch.program, mapping_id=99)
+    else:
+        build_individual.assert_not_called()
+    assert household_processor.call_args_list == [mocker.call(row) for row in expected_households]
+    assert individual_processor.call_args_list == [mocker.call(row) for row in expected_people]
+    assert [call.kwargs["flex_fields"] for call in create_household.call_args_list] == expected_households
+    assert [call.kwargs["flex_fields"] for call in create_individual.call_args_list] == expected_people
+    assert [call.kwargs["raw_data"] for call in create_household.call_args_list] == expected_households
+    assert [call.kwargs["raw_data"] for call in create_individual.call_args_list] == (
+        expected_people if master_detail else records
     )
 
 
@@ -150,12 +215,16 @@ def test_import_data_requests_full_serializer_without_private_key(
     client_cls = mocker.patch("country_workspace.contrib.aurora.import_processing.AuroraClient")
     client_cls.return_value.get.return_value = []
     mocker.patch("country_workspace.contrib.aurora.import_processing.run_batch_postprocessing")
+    build_household = mocker.spy(import_processing, "build_household_processor")
+    build_individual = mocker.spy(import_processing, "build_individual_processor")
 
     import_data(job)
 
     client_cls.return_value.get.assert_called_once_with(
         f"registration/{config['registration_reference_pk']}/records/", params={"ser": "full"}
     )
+    build_household.assert_not_called()
+    build_individual.assert_not_called()
 
 
 @pytest.mark.django_db
@@ -385,7 +454,7 @@ def test_import_result_success_updates_synclog(mocker: MockerFixture, config: Co
 
     assert result == ImportResult(people=1)
     get_originating_id.assert_called_once_with("7", epoch=1_234_567_890_123)
-    create_individual_mock.assert_called_once_with(batch, {"pk": "7"}, config, "AUR#7")
+    create_individual_mock.assert_called_once_with(batch, {"pk": "7"}, config, "AUR#7", processor=None)
     update_or_create.assert_called_once()
 
 
@@ -433,7 +502,9 @@ def test_import_result_master_detail_creates_households_and_people(mocker: Mocke
     result = import_result(batch, result_payload, config)
 
     assert result == ImportResult(people=1, households=1)
-    create_household_and_individuals.assert_called_once_with(batch, result_payload, config)
+    create_household_and_individuals.assert_called_once_with(
+        batch, result_payload, config, household_processor=None, individual_processor=None
+    )
     update_or_create.assert_called_once()
 
 
@@ -536,7 +607,9 @@ def test_create_household_and_individuals_success_cases(
         1,
         len(expected_individual_fields),
     )
-    create_household.assert_called_once_with(batch, expected_household_fields, config, "AUR#1#HH0#1234567890123")
+    create_household.assert_called_once_with(
+        batch, expected_household_fields, config, "AUR#1#HH0#1234567890123", processor=None
+    )
 
     if not expected_individual_fields:
         create_individual_mock.assert_not_called()
@@ -549,6 +622,7 @@ def test_create_household_and_individuals_success_cases(
             config,
             f"AUR#1#IND{idx}#1234567890123",
             household=household,
+            processor=mocker.ANY,
         )
         for idx, individual_fields in enumerate(expected_individual_fields)
     ]

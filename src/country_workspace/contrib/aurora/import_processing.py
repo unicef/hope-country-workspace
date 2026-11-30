@@ -16,6 +16,7 @@ from country_workspace.models import AsyncJob, Batch, Individual, SyncLog, Progr
 from country_workspace.utils.config import BatchNameConfig, ValidateModeConfig
 from country_workspace.utils.imports import get_aurora_originating_id
 from country_workspace.utils.import_flow import build_import_processor, run_batch_postprocessing
+from country_workspace.utils.import_flow.records import lazy_processor
 from country_workspace.utils.sync_log import get_aurora_sync_log_name
 from country_workspace.notifications.signals import data_imported_signal
 
@@ -101,9 +102,22 @@ def import_data(job: AsyncJob) -> ImportResult:
     total_people = 0
     total_households = 0
     client = AuroraClient()
+    household_processor = lazy_processor(
+        lambda: build_household_processor(batch.program, mapping_id=config.get("household_mapping_id"))
+    )
+    individual_processor = lazy_processor(
+        lambda: build_individual_processor(batch.program, mapping_id=config.get("individual_mapping_id"))
+    )
     for result in client.get(f"registration/{config['registration_reference_pk']}/records/", params={"ser": ser}):
         job.ensure_not_cancelled(refresh=True)
-        imported = import_result(batch, result, config, private_key=private_key)
+        imported = import_result(
+            batch,
+            result,
+            config,
+            private_key=private_key,
+            household_processor=household_processor,
+            individual_processor=individual_processor,
+        )
         total_people += imported.people
         total_households += imported.households
 
@@ -138,12 +152,14 @@ def import_data(job: AsyncJob) -> ImportResult:
     return ImportResult(people=total_people, households=total_households)
 
 
-def import_result(
+def import_result(  # noqa: PLR0913
     batch: Batch,
     result: Mapping[str, Any],
     config: Config,
     *,
     private_key: str = "",
+    household_processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+    individual_processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> ImportResult:
     people_counter = 0
     household_counter = 0
@@ -164,13 +180,19 @@ def import_result(
         with transaction.atomic():
             record = prepare_record(result, private_key)
             if config.get("master_detail"):
-                created_households, created_individuals = create_household_and_individuals(batch, record, config)
+                created_households, created_individuals = create_household_and_individuals(
+                    batch,
+                    record,
+                    config,
+                    household_processor=household_processor,
+                    individual_processor=individual_processor,
+                )
                 household_counter += created_households
                 people_counter += created_individuals
             else:
                 epoch_ms = int(batch.import_date.timestamp() * 1000)
                 originating_id = get_aurora_originating_id(record["pk"], epoch=epoch_ms)
-                create_individual(batch, record, config, originating_id)
+                create_individual(batch, record, config, originating_id, processor=individual_processor)
                 people_counter += 1
             last_successful_id = current_id
     except Exception as e:
@@ -197,35 +219,40 @@ def create_individual(
     record: Mapping[str, Any],
     config: Config,
     originating_id: str,
+    *,
+    processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
     **extras: Any,
 ) -> Individual:
     row = record.get("fields", record)
-    individual_row_processor = build_individual_processor(
-        batch.program,
-        mapping_id=config.get("individual_mapping_id"),
-    )
+    if processor is None:
+        processor = build_individual_processor(batch.program, mapping_id=config.get("individual_mapping_id"))
     extras.setdefault("household", None)
     return Individual.objects.create(
         batch_id=batch.pk,
         name="",
         originating_id=originating_id,
-        flex_fields=individual_row_processor(row),
+        flex_fields=processor(row),
         raw_data=record,
         **extras,
     )
 
 
-def create_household(batch: Batch, record: Mapping[str, Any], config: Config, originating_id: str) -> Household:
+def create_household(
+    batch: Batch,
+    record: Mapping[str, Any],
+    config: Config,
+    originating_id: str,
+    *,
+    processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+) -> Household:
     row = record.get("fields", record)
-    household_row_processor = build_household_processor(
-        batch.program,
-        mapping_id=config.get("household_mapping_id"),
-    )
+    if processor is None:
+        processor = build_household_processor(batch.program, mapping_id=config.get("household_mapping_id"))
     return Household.objects.create(
         batch_id=batch.pk,
         name="",
         originating_id=originating_id,
-        flex_fields=household_row_processor(row),
+        flex_fields=processor(row),
         raw_data=record,
     )
 
@@ -234,6 +261,9 @@ def create_household_and_individuals(
     batch: Batch,
     record: Mapping[str, Any],
     config: Config,
+    *,
+    household_processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+    individual_processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> tuple[int, int]:
     fields = record.get("fields", {})
     household_candidates = ("household", "household-info", "household_info")
@@ -269,7 +299,12 @@ def create_household_and_individuals(
         household_fields,
         config,
         get_aurora_originating_id(record_pk, "HH0", epoch=epoch_ms),
+        processor=household_processor,
     )
+    if individual_processor is None:
+        individual_processor = lazy_processor(
+            lambda: build_individual_processor(batch.program, mapping_id=config.get("individual_mapping_id"))
+        )
     people_counter = 0
     for idx, individual_raw in enumerate(individuals_data):
         try:
@@ -280,6 +315,7 @@ def create_household_and_individuals(
                 config,
                 get_aurora_originating_id(record_pk, f"IND{idx}", epoch=epoch_ms),
                 household=household,
+                processor=individual_processor,
             )
             people_counter += 1
         except Exception as exc:

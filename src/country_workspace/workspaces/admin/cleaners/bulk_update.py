@@ -24,7 +24,8 @@ from country_workspace.models import AsyncJob, Program, Country
 from country_workspace.models.base import Validable
 from country_workspace.state import state
 from country_workspace.storages import MEDIA_STORAGE
-from country_workspace.utils.flex_fields import CaseInsensitiveChoiceField, get_file_field_names
+from country_workspace.utils.flex_fields import CaseInsensitiveChoiceField, get_file_field_names, normalize_field_types
+from country_workspace.utils.import_flow.normalization import get_normalizable_field_types
 from country_workspace.workspaces.admin.cleaners.exceptions import BulkImportError, BulkImportFileProcessingError
 from django.db.models import QuerySet
 
@@ -395,6 +396,7 @@ def import_bulk_update_file(job: AsyncJob, entity_getter: Callable[[int], Any]) 
         with transaction.atomic():
             field_lookup: dict[str, FlexField] | None = None
             file_field_names: set[str] = set()
+            field_types: dict[str, type[forms.Field]] = {}
             for line_number, row_data in enumerate(rows, start=1):
                 try:
                     if not row_data or all(v in (None, "", []) for v in row_data.values()):
@@ -416,6 +418,7 @@ def import_bulk_update_file(job: AsyncJob, entity_getter: Callable[[int], Any]) 
                             for fs, field in dc.get_fields()
                         }
                         file_field_names = get_file_field_names(dc)
+                        field_types = get_normalizable_field_types(dc)
                     # a pasted cell must never overwrite a file reference
                     row_data = {k: v for k, v in row_data.items() if k not in file_field_names}  # noqa: PLW2901
 
@@ -425,9 +428,10 @@ def import_bulk_update_file(job: AsyncJob, entity_getter: Callable[[int], Any]) 
                         validate_date_datetime_fields(row_data, field_lookup, line_number, total["errors"])
                         validate_individual_reference_ids(row_data, line_number, total["errors"])
                         _coerce_imported_row(row_data, field_lookup)
+                        normalized = normalize_field_types(row_data, field_types)
 
                         _drop_export_status_columns(entity.flex_fields)
-                        entity.flex_fields.update(**row_data)
+                        entity.flex_fields.update(**normalized)
                         entity.errors = {}
                         entity.last_checked = None
                         entity.save(update_fields=["flex_fields", "errors", "last_checked", "last_modified"])

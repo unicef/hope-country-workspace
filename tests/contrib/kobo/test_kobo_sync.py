@@ -468,18 +468,91 @@ def test_import_asset(mocker: MockerFixture, config: Config, submission) -> None
     assert result == ImportResult(households=2, individuals=len(individual_mocks) * 2, completed=True)
     asset_mock.submissions.assert_called_once_with(min_id=100)
     epoch_ms = int(batch.import_date.timestamp() * 1000)
+    household_processor = create_household_mock.call_args_list[0].kwargs["processor"]
+    individual_processor = create_individuals_mock.call_args_list[0].kwargs["processor"]
     assert create_household_mock.call_args_list == [
-        mocker.call(batch, submission_1, config, id_generator_mock, f"KOB#test_asset_uid#101#{epoch_ms}"),
-        mocker.call(batch, submission_2, config, id_generator_mock, f"KOB#test_asset_uid#102#{epoch_ms}"),
+        mocker.call(
+            batch,
+            submission_1,
+            config,
+            id_generator_mock,
+            f"KOB#test_asset_uid#101#{epoch_ms}",
+            processor=household_processor,
+        ),
+        mocker.call(
+            batch,
+            submission_2,
+            config,
+            id_generator_mock,
+            f"KOB#test_asset_uid#102#{epoch_ms}",
+            processor=household_processor,
+        ),
     ]
     assert create_individuals_mock.call_args_list == [
-        mocker.call(batch, create_household_mock.return_value, submission_1, config, "test_asset_uid", job=None),
-        mocker.call(batch, create_household_mock.return_value, submission_2, config, "test_asset_uid", job=None),
+        mocker.call(
+            batch,
+            create_household_mock.return_value,
+            submission_1,
+            config,
+            "test_asset_uid",
+            job=None,
+            processor=individual_processor,
+        ),
+        mocker.call(
+            batch,
+            create_household_mock.return_value,
+            submission_2,
+            config,
+            "test_asset_uid",
+            job=None,
+            processor=individual_processor,
+        ),
     ]
     assert set_roles_and_relationships_mock.call_count == 2
 
     sync_log.refresh_from_db()
     assert sync_log.last_id == "102"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("with_individuals", [True, False])
+def test_import_asset_reuses_processors(mocker: MockerFixture, config: Config, with_individuals: bool) -> None:
+    batch = BatchFactory()
+    config = {**config, "household_mapping_id": 77, "individual_mapping_id": 99}
+    household_builder = mocker.patch(
+        "country_workspace.contrib.kobo.sync.build_household_processor", return_value=mocker.Mock(side_effect=dict)
+    )
+    individual_builder = mocker.patch(
+        "country_workspace.contrib.kobo.sync.build_individual_processor", return_value=mocker.Mock(side_effect=dict)
+    )
+    submissions = []
+    for pk in (1, 2):
+        data = {
+            "address": f"Address {pk}",
+            INDIVIDUAL_RECORDS_FIELD: [{"full_name": f"Name {pk}-{index}"} for index in (1, 2)]
+            if with_individuals
+            else [],
+        }
+        submission = mocker.MagicMock(id=pk, files={})
+        submission.items.side_effect = data.items
+        submission.get.side_effect = data.get
+        submissions.append(submission)
+    asset = mocker.MagicMock(uid="asset-id")
+    asset.submissions.return_value = iter(submissions)
+
+    expected_individuals = 4 if with_individuals else 0
+    assert import_asset(batch, asset, config, get_id_generator()) == ImportResult(
+        households=2, individuals=expected_individuals, completed=True
+    )
+    household_builder.assert_called_once_with(batch.program, 77)
+    assert household_builder.return_value.call_count == 2
+    if with_individuals:
+        individual_builder.assert_called_once_with(batch.program, 99)
+        assert individual_builder.return_value.call_count == expected_individuals
+    else:
+        individual_builder.assert_not_called()
+    assert batch.household_set.count() == 2
+    assert batch.individual_set.count() == expected_individuals
 
 
 @pytest.mark.django_db
@@ -536,10 +609,10 @@ def test_import_asset_on_error_persists_previous_data(
 
     id_generator_mock = mocker.MagicMock(name="id_generator")
 
-    def create_household_real(batch, submission, config, id_generator, originating_id):
+    def create_household_real(batch, submission, config, id_generator, originating_id, *, processor=None):
         return HouseholdFactory(batch=batch, individuals=[])
 
-    def create_individuals_real(batch, household, submission, config, asset_uid, job=None):
+    def create_individuals_real(batch, household, submission, config, asset_uid, job=None, *, processor=None):
         return [ImportedIndividual(individual=IndividualFactory(batch=batch, household=household), fields={})]
 
     mocker.patch(
@@ -577,6 +650,8 @@ def test_import_asset_on_error_persists_previous_data(
 
 @pytest.mark.django_db
 def test_import_asset_no_new_submissions(mocker: MockerFixture, config: Config) -> None:
+    household_builder = mocker.patch("country_workspace.contrib.kobo.sync.build_household_processor")
+    individual_builder = mocker.patch("country_workspace.contrib.kobo.sync.build_individual_processor")
     batch = BatchFactory()
     program_ct = ContentType.objects.get_for_model(Program)
     sync_log = SyncLogFactory(
@@ -604,6 +679,8 @@ def test_import_asset_no_new_submissions(mocker: MockerFixture, config: Config) 
 
     sync_log.refresh_from_db()
     assert sync_log.last_id == initial_last_id
+    household_builder.assert_not_called()
+    individual_builder.assert_not_called()
 
 
 def test_import_data(mocker: MockerFixture, config: Config) -> None:
@@ -742,7 +819,9 @@ def test_import_asset_timeboxed_returns_incomplete_and_keeps_watermark(
     )
 
     assert result == ImportResult(households=1, individuals=1, completed=False)
-    create_household_mock.assert_called_once_with(batch, submission_1, config, id_generator_mock, mocker.ANY)
+    create_household_mock.assert_called_once_with(
+        batch, submission_1, config, id_generator_mock, mocker.ANY, processor=mocker.ANY
+    )
     create_individuals_mock.assert_called_once()
     assert SyncLog.objects.get(name="kobo_test_asset_uid").last_id == "1"
 
@@ -849,6 +928,8 @@ def test_import_data_resumes_existing_batch(mocker: MockerFixture, config: Confi
 
 @pytest.mark.django_db
 def test_import_asset_re_raises_graceful_cancellation(mocker: MockerFixture, config: Config) -> None:
+    household_builder = mocker.patch("country_workspace.contrib.kobo.sync.build_household_processor")
+    individual_builder = mocker.patch("country_workspace.contrib.kobo.sync.build_individual_processor")
     batch = BatchFactory()
     program_ct = ContentType.objects.get_for_model(Program)
     SyncLogFactory(
@@ -869,9 +950,13 @@ def test_import_asset_re_raises_graceful_cancellation(mocker: MockerFixture, con
     with pytest.raises(GracefulJobCancellationError):
         import_asset(batch, asset, config, id_generator=mocker.MagicMock(), job=job)
 
+    household_builder.assert_not_called()
+    individual_builder.assert_not_called()
+
 
 @pytest.mark.django_db
 def test_create_individuals_checks_cancellation_per_individual(mocker: MockerFixture, config: Config) -> None:
+    builder = mocker.patch("country_workspace.contrib.kobo.sync.build_individual_processor")
     batch = BatchFactory()
     household = HouseholdFactory(batch=batch, individuals=[])
 
@@ -884,6 +969,7 @@ def test_create_individuals_checks_cancellation_per_individual(mocker: MockerFix
         create_individuals(batch, household, submission, config, "asset-id", job=job)
 
     job.ensure_not_cancelled.assert_called_once_with(refresh=True)
+    builder.assert_not_called()
 
 
 def test_create_individuals_with_job_checks_cancellation_and_continues(
@@ -918,7 +1004,8 @@ def test_create_individuals_with_job_checks_cancellation_and_continues(
         individual_class_mock.return_value,
     ]
     assert job.ensure_not_cancelled.call_count == 2
-    assert build_processor_mock.call_count == 2
+    build_processor_mock.assert_called_once()
+    assert build_processor_mock.return_value.call_count == 2
     assert get_fullname_key_mock.call_count == 2
     household_mock.program.individuals.bulk_create.assert_called_once_with(
         [individual_class_mock.return_value, individual_class_mock.return_value]

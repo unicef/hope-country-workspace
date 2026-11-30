@@ -2,8 +2,9 @@ import pytest
 from django import forms
 from hope_flex_fields.fields import IdentityField
 from hope_flex_fields.models import DataChecker
-from testutils.factories import DataCheckerFactory
+from testutils.factories import DataCheckerFactory, DataCheckerFieldsetFactory, FieldsetFactory, FlexFieldFactory
 
+from country_workspace.contrib.hope.collision import get_identity_field_name
 from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
 from country_workspace.utils.flex_fields import normalize_field_types
 from country_workspace.utils.import_flow.normalization import get_normalizable_field_types
@@ -64,4 +65,24 @@ def test_normalization_preserves_protected_values(checker: DataChecker) -> None:
         "uid": 0,
         "phone_no": "9328772",
         "document_id": "123",
+    }
+
+
+@pytest.mark.parametrize(
+    ("prefix", "identity_name"),
+    [("legacy_", "legacy_uid"), ("%s_legacy", "uid_legacy")],
+)
+def test_normalization_preserves_bare_and_prefixed_identity_names(prefix: str, identity_name: str) -> None:
+    checker = DataCheckerFactory(fields=[("uid", forms.CharField), ("phone_no", PhoneNumberField)])
+    fieldset = FieldsetFactory()
+    FlexFieldFactory(fieldset=fieldset, name="uid", definition__field_type=IdentityField)
+    DataCheckerFieldsetFactory(checker=checker, fieldset=fieldset, prefix=prefix)
+
+    assert get_identity_field_name(checker) == "uid"
+    field_types = get_normalizable_field_types(checker)
+    assert field_types == {"phone_no": PhoneNumberField}
+    assert normalize_field_types({"uid": 42, identity_name: 43, "phone_no": 123}, field_types) == {
+        "uid": 42,
+        identity_name: 43,
+        "phone_no": "123",
     }

@@ -1,13 +1,16 @@
 import re
 from collections.abc import Callable, Iterable, Mapping
+from functools import cache
 from typing import Any
 
 from constance import config as constance_config
 
 from country_workspace.models import Batch, Household, Individual, Program
 from country_workspace.utils.fields import TO_UPPERCASE_FIELDS, clean_field_names
+from country_workspace.utils.flex_fields import normalize_field_types
 from .account_columns import expand_account_columns
 from .document_columns import expand_document_columns
+from .normalization import get_normalizable_field_types
 
 Processor = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -106,8 +109,11 @@ def build_import_processor(  # noqa: PLR0913
     source: str | None = None,
     ignored_fields: Iterable[str] | None = None,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
+    """Build a record processor with final type normalization and cached field metadata."""
+    get_field_types = cache(lambda: get_normalizable_field_types(program.get_checker_for(model)))
+
     def processor(raw: Mapping[str, Any]) -> dict[str, Any]:
-        return process_import_record(
+        data = process_import_record(
             raw,
             program=program,
             model=model,
@@ -120,5 +126,17 @@ def build_import_processor(  # noqa: PLR0913
             source=source,
             ignored_fields=ignored_fields,
         )
+        field_types = get_field_types()
+        return normalize_field_types(data, field_types) if field_types else data
 
     return processor
+
+
+def lazy_processor[T](builder: Callable[[], Callable[[T], dict[str, Any]]]) -> Callable[[T], dict[str, Any]]:
+    """Build a record processor on first use and reuse it for subsequent records."""
+    get_processor = cache(builder)
+
+    def process(raw: T) -> dict[str, Any]:
+        return get_processor()(raw)
+
+    return process

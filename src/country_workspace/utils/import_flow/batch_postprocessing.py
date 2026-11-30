@@ -25,5 +25,6 @@ def run_batch_postprocessing(
             batch,
             household_transformer_id=household_transformer_id,
             individual_transformer_id=individual_transformer_id,
+            normalize_types=True,
         ),
     }

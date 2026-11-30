@@ -1,13 +1,19 @@
 import pytest
 from constance.test.unittest import override_config
+from django import forms
+from hope_flex_fields.fields import IdentityField
 from pytest_mock import MockerFixture
+from testutils.factories import DataCheckerFactory, MappingImporterFactory, ProgramFactory
 
+from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
 from country_workspace.models import Batch, Household, Individual
+from country_workspace.utils.import_flow import records
 from country_workspace.utils.import_flow.records import (
     _normalize_source,
     _split_ignored_fields,
     build_import_processor,
     get_ignored_fields,
+    lazy_processor,
     process_import_record,
 )
 
@@ -174,6 +180,7 @@ def test_build_import_processor_binds_arguments(mocker: MockerFixture) -> None:
         return_value={"processed": True},
     )
     program = mocker.MagicMock()
+    program.get_checker_for.return_value = None
 
     processor = build_import_processor(
         program=program,
@@ -204,3 +211,104 @@ def test_build_import_processor_binds_arguments(mocker: MockerFixture) -> None:
         source=Batch.BatchSource.KOBO,
         ignored_fields={"ignored"},
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("model", [Household, Individual])
+def test_build_import_processor_normalizes_final_fields(
+    mocker: MockerFixture, model: type[Household | Individual]
+) -> None:
+    checker = DataCheckerFactory(
+        fields=[
+            ("phone_no", PhoneNumberField),
+            ("default_text", forms.CharField),
+            ("post_text", forms.CharField),
+            ("age", forms.IntegerField),
+            ("individual_id", forms.CharField),
+            ("head_of_household_id", forms.CharField),
+            ("uid", IdentityField),
+            ("ignored", forms.CharField),
+        ],
+    )
+    program = ProgramFactory(
+        household_checker=checker if model is Household else None,
+        individual_checker=checker if model is Individual else None,
+    )
+    mapping = MappingImporterFactory(
+        office=program.country_office,
+        data_checker=checker,
+        rules="legacy_phone=phone_no",
+    )
+    program.save_default_fields_for(model, {"default_text": 123})
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    post_processor = mocker.Mock(side_effect=lambda data: {**data, "post_text": 456})
+    processor = build_import_processor(
+        program=program,
+        model=model,
+        mapping_id=mapping.pk,
+        post_processors=(post_processor,),
+        ignored_fields={"ignored"},
+    )
+    get_field_types.assert_not_called()
+
+    raw = {
+        "legacy_phone": 9328772,
+        "default_text": None,
+        "age": 35,
+        "individual_id": 42.0,
+        "head_of_household_id": 42,
+        "uid": 0,
+        "unknown": 789,
+        "ignored": 999,
+    }
+    original = dict(raw)
+    expected = {
+        "phone_no": "9328772",
+        "default_text": "123",
+        "post_text": "456",
+        "age": 35,
+        "individual_id": 42.0,
+        "head_of_household_id": 42,
+        "uid": 0,
+        "unknown": 789,
+    }
+
+    result = processor(raw)
+    assert expected.items() <= result.items()
+    assert "ignored" not in result
+    assert post_processor.call_args.args[0]["phone_no"] == 9328772
+    assert raw == original
+
+    assert processor({**raw, "legacy_phone": 123})["phone_no"] == "123"
+    get_field_types.assert_called_once_with(checker)
+
+
+def test_build_import_processor_caches_missing_checker(mocker: MockerFixture) -> None:
+    program = mocker.Mock()
+    program.get_checker_for.return_value = None
+    processor = build_import_processor(
+        program=program,
+        model=Individual,
+        apply_mapping=False,
+        apply_defaults=False,
+        ignored_fields=(),
+    )
+    program.get_checker_for.assert_not_called()
+
+    assert processor({"phone_no": 42}) == {"phone_no": 42}
+    assert processor({"phone_no": 43}) == {"phone_no": 43}
+    program.get_checker_for.assert_called_once_with(Individual)
+
+
+def test_lazy_processor_builds_once_and_processes_each_record(mocker: MockerFixture) -> None:
+    processor = mocker.Mock(side_effect=dict)
+    builder = mocker.Mock(return_value=processor)
+
+    process = lazy_processor(builder)
+    builder.assert_not_called()
+
+    data = {"phone_no": 42}
+    assert process(data) == data
+    assert process(data) == data
+    builder.assert_called_once_with()
+    assert processor.call_args_list == [mocker.call(data), mocker.call(data)]
