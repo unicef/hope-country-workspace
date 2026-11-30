@@ -1,124 +1,147 @@
-import pytest
-from pytest_mock import MockerFixture
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import Mock
 
-from country_workspace.contrib.aurora.client import AuroraClient
+import pytest
+from django.contrib.contenttypes.models import ContentType
+from pytest_mock import MockerFixture
+from testutils.factories import ProjectFactory, RegistrationFactory, SyncLogFactory
+
 from country_workspace.contrib.aurora.context_aurora import sync_projects, sync_registrations
 from country_workspace.contrib.aurora.models import Project, Registration
-from country_workspace.contrib.hope.sync.base import SkipRecordError, ParamDateName
+from country_workspace.contrib.hope.exceptions import HopeSyncError
+from country_workspace.exceptions import RemoteError
+from country_workspace.models import SyncLog
 
-PROJECT = {
-    "path": "project",
-    "modified_after": "2025-05-05",
-    "results": [
-        {
-            "id": 1,
-            "name": "Test Project",
-        },
-    ],
-}
-
-REGISTRATION = {
-    "path": "registration",
-    "modified_after": "2025-05-05",
-    "results": [
-        {
-            "id": 1,
-            "project": "https://example.com/project/1",
-            "name": "Test Registration",
-        },
-    ],
-}
-
-
-@pytest.fixture(
-    params=[
-        pytest.param(True, id="delta_sync_true"),
-        pytest.param(False, id="delta_sync_false"),
-    ]
-)
-def delta_sync(request: pytest.FixtureRequest) -> bool:
-    return request.param
+LAST_SYNC = datetime(2025, 5, 5, 10, 30, tzinfo=UTC)
 
 
 @pytest.fixture
-def aurora_client(mocker: MockerFixture) -> AuroraClient:
-    return mocker.Mock(spec=AuroraClient)
+def aurora(mocker: MockerFixture) -> Mock:
+    """Fake `AuroraClient`: set `.records[path]`; requests are kept in `.calls`."""
+    client = mocker.patch("country_workspace.contrib.aurora.context_aurora.AuroraClient").return_value
+    client.records = {}
+    client.calls = []
+
+    def get(path: str, params: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:
+        client.calls.append((path, params))
+        yield from client.records.get(path, [])
+
+    client.get.side_effect = get
+    return client
 
 
-def test_sync_projects(mocker: MockerFixture, delta_sync: bool) -> None:
-    sync_entity_mock = mocker.patch("country_workspace.contrib.aurora.context_aurora.sync_entity")
-    mocker.patch(
-        "country_workspace.contrib.hope.sync.base._get_last_updated_date", return_value=PROJECT["modified_after"]
+def _register(model: type, when: datetime = LAST_SYNC) -> None:
+    SyncLogFactory(content_type=ContentType.objects.get_for_model(model), last_update_date=when)
+
+
+def _last_sync(model: type) -> datetime | None:
+    ct = ContentType.objects.get_for_model(model)
+    return (
+        SyncLog.objects.filter(content_type=ct, name=None, object_id=None)
+        .values_list("last_update_date", flat=True)
+        .first()
     )
+
+
+@pytest.mark.parametrize(
+    ("delta_sync", "registered", "expected_params"),
+    [
+        (False, True, {"format": "json"}),
+        (True, False, {"format": "json"}),
+        (True, True, {"format": "json", "modified_after": "2025-05-05"}),
+    ],
+    ids=["full", "delta-never-synced", "delta"],
+)
+def test_params(db: Any, aurora: Mock, delta_sync: bool, registered: bool, expected_params: dict) -> None:
+    if registered:
+        _register(Project)
+        _register(Registration)
 
     sync_projects(delta_sync)
-
-    sync_entity_mock.assert_called_once()
-    config = sync_entity_mock.call_args.args[0]
-    assert config["model"] is Project
-    assert config["endpoint"]["path"] == PROJECT["path"]
-    _assert_params(delta_sync, config, PROJECT["modified_after"])
-
-    expected_defaults = {k: PROJECT["results"][0][k] for k in ("name",)}
-    defaults = config["prepare_defaults"](PROJECT["results"][0])
-    assert defaults == expected_defaults
-
-
-@pytest.mark.parametrize("expect_error", [False, True], ids=["Project-Exist", "Project-DoesNotExist"])
-def test_sync_registrations(mocker: MockerFixture, delta_sync: bool, expect_error: bool) -> None:
-    sync_entity_mock = mocker.patch("country_workspace.contrib.aurora.context_aurora.sync_entity")
-    mocker.patch(
-        "country_workspace.contrib.hope.sync.base._get_last_updated_date", return_value=REGISTRATION["modified_after"]
-    )
-
-    if expect_error:
-        mock_project = mocker.patch.object(Project.objects, "get", side_effect=Project.DoesNotExist)
-    else:
-        mock_project = mocker.patch.object(Project.objects, "get", return_value=object())
-
     sync_registrations(delta_sync)
-    sync_entity_mock.assert_called_once()
 
-    config = sync_entity_mock.call_args.args[0]
-    assert config["model"] is Registration
-    assert config["endpoint"]["path"] == REGISTRATION["path"]
-    _assert_params(delta_sync, config, REGISTRATION["modified_after"])
-
-    if expect_error:
-        with pytest.raises(SkipRecordError, match=r"Project not found."):
-            config["prepare_defaults"](REGISTRATION["results"][0])
-    else:
-        expected_defaults = {
-            "project": mock_project.return_value,
-            "name": REGISTRATION["results"][0]["name"],
-            "reference_pk": REGISTRATION["results"][0]["id"],
-        }
-
-        defaults = config["prepare_defaults"](REGISTRATION["results"][0])
-        assert defaults == expected_defaults
+    assert aurora.calls == [("project", expected_params), ("registration", expected_params)]
 
 
-def test_prepare_defaults_registration_invalid_url(mocker: MockerFixture) -> None:
-    sync_entity_mock = mocker.patch("country_workspace.contrib.aurora.context_aurora.sync_entity")
-    mocker.patch(
-        "country_workspace.contrib.hope.sync.base._get_last_updated_date", return_value=PROJECT["modified_after"]
-    )
+def test_sync_projects_creates_and_updates(db: Any, aurora: Mock) -> None:
+    existing = ProjectFactory(reference_pk=2, name="Old name")
+    aurora.records["project"] = [{"id": 1, "name": "New"}, {"id": 2, "name": "Renamed"}]
 
-    sync_registrations()
+    stats = sync_projects()
 
-    config = sync_entity_mock.call_args.args[0]
-    bad_rec = {
-        **REGISTRATION["results"][0],
-        "project": "not-a-valid-url",
-    }
-
-    with pytest.raises(SkipRecordError, match=r"Invalid project URL format."):
-        config["prepare_defaults"](bad_rec)
+    assert stats == {"errors": [], "add": 1, "upd": 1}
+    assert Project.objects.get(reference_pk=1).name == "New"
+    existing.refresh_from_db()
+    assert existing.name == "Renamed"
+    assert existing.program is not None  # fields not in the mapping are left alone
+    assert _last_sync(Project) is not None
 
 
-def _assert_params(delta_sync: bool, config: dict, modified_after: str) -> None:
-    params = {"format": "json"}
-    if delta_sync:
-        assert config["endpoint"].get("params") == {ParamDateName.MODIFIED.value: modified_after, **params}
-    else:
-        assert config["endpoint"].get("params") == params
+def test_sync_registrations_links_project(db: Any, aurora: Mock) -> None:
+    project = ProjectFactory(reference_pk=7)
+    aurora.records["registration"] = [{"id": 3, "name": "Reg", "project": "https://aurora.org/api/project/7/"}]
+
+    stats = sync_registrations()
+
+    assert stats == {"errors": [], "add": 1, "upd": 0}
+    registration = Registration.objects.get(reference_pk=3)
+    assert (registration.name, registration.project) == ("Reg", project)
+
+
+@pytest.mark.parametrize(
+    "project_url",
+    ["https://aurora.org/api/project/99/", "not-a-valid-url", None],
+    ids=["unknown-project", "invalid-url", "null"],
+)
+def test_sync_registrations_skips_without_project(db: Any, aurora: Mock, project_url: str | None) -> None:
+    aurora.records["registration"] = [{"id": 3, "name": "Reg", "project": project_url}]
+
+    stats = sync_registrations()
+
+    assert stats == {"errors": [], "add": 0, "upd": 0}
+    assert not Registration.objects.exists()
+    assert _last_sync(Registration) is not None  # a skipped record does not fail the sync
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{"id": 3, "project": "https://aurora.org/api/project/7/"}, {"id": 3, "name": "Reg"}],
+    ids=["no-name", "no-project"],
+)
+def test_sync_registrations_missing_key_fails(db: Any, aurora: Mock, record: dict) -> None:
+    ProjectFactory(reference_pk=7)
+    aurora.records["registration"] = [record, {"id": 4, "name": "Ok", "project": "https://aurora.org/api/project/7/"}]
+
+    with pytest.raises(HopeSyncError, match="Failed to sync DB record '3'"):
+        sync_registrations()
+
+    assert Registration.objects.filter(reference_pk=4).exists()  # the other records are still synced
+    assert _last_sync(Registration) is None
+
+
+def test_record_without_id_is_ignored(db: Any, aurora: Mock) -> None:
+    aurora.records["project"] = [{"name": "No id"}]
+
+    assert sync_projects() == {"errors": [], "add": 0, "upd": 0}
+    assert not Project.objects.exists()
+
+
+def test_remote_error(db: Any, aurora: Mock) -> None:
+    aurora.get.side_effect = RemoteError("boom")
+
+    with pytest.raises(HopeSyncError, match="API Error fetching 'project': boom"):
+        sync_projects()
+
+    assert _last_sync(Project) is None
+
+
+def test_existing_registration_is_moved_to_new_project(db: Any, aurora: Mock) -> None:
+    registration = RegistrationFactory(reference_pk=3)
+    target = ProjectFactory(reference_pk=8)
+    aurora.records["registration"] = [{"id": 3, "name": "Reg", "project": "https://aurora.org/api/project/8"}]
+
+    assert sync_registrations() == {"errors": [], "add": 0, "upd": 1}
+    registration.refresh_from_db()
+    assert registration.project == target
