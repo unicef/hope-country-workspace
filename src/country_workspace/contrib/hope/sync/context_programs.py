@@ -1,28 +1,28 @@
-from collections.abc import Callable
-from typing import Any, Final, Mapping, Literal
+"""Sync of HOPE offices, beneficiary groups and programs, described as `hope-sync` mappings."""
+
+from collections.abc import Mapping
+from typing import Any, Final, Literal
 
 from constance import config as constance_config
 from django.db.models import Model
 from hope_flex_fields.models import DataChecker
+from hope_sync import Endpoint, Field, ForeignKey, ManyToMany, Options, Record, Stats, SyncMapping, copy_fields
 
-from country_workspace.admin.sync import Stats
+from country_workspace.contrib.hope.client import HopeClient
 from country_workspace.contrib.hope.constants import (
     HOUSEHOLD_CHECKER_NAME,
     INDIVIDUAL_CHECKER_NAME,
     PEOPLE_CHECKER_NAME,
 )
-from country_workspace.contrib.hope.sync.base import (
-    HopeSyncError,
-    SyncConfig,
-    SkipRecordError,
-    ParamDateName,
-    sync_entity,
-    build_endpoint,
-)
+from country_workspace.contrib.hope.exceptions import HopeSyncError
 from country_workspace.models import Batch, BeneficiaryGroup, Country, Office, Program, Rdi, Rdp
+from country_workspace.utils.sync_engine import make_engine
 
 MODELS: Final[tuple[type[Model], ...]] = (Office, Program, BeneficiaryGroup)
 """List of models to synchronize."""
+
+SOURCE: Final = "HOPE core"
+DELTA_PARAM: Final = "updated_at_after"
 
 OFFICE_FIELDS = "name", "slug", "code", "long_name", "active"
 BENEFICIARY_GROUP_FIELDS = (
@@ -32,11 +32,15 @@ BENEFICIARY_GROUP_FIELDS = (
     "member_label",
     "member_label_plural",
 )
+PROGRAM_REQUIRED_FIELDS = "biometric_deduplication_enabled", "code", "name", "start_date", "status", "sector"
 
 HOPE_ID = "hope_id"
 BUSINESS_AREAS = "business-areas"
 BENEFICIARY_GROUPS = "beneficiary-groups"
 PROGRAMS = "programs"
+
+LIMIT_TO_OFFICE: Final = "programs_limit_to_office"
+"""Option holding an `Office`: only its programs are synced."""
 
 
 def get_default_checkers() -> Mapping[str, DataChecker | None]:
@@ -45,118 +49,15 @@ def get_default_checkers() -> Mapping[str, DataChecker | None]:
     return {k: checker_by_name.get(v) for k, v in target_to_checker_name.items()}
 
 
-def get_field_extractor(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    def field_extractor(record: dict[str, Any]) -> dict[str, Any]:
-        return {field: record.get(field) for field in fields}
-
-    return field_extractor
-
-
-def should_process_office(record: dict[str, Any]) -> bool:
+def should_process_office(record: Record, options: Options | None = None) -> bool:
     return bool(record.get("active"))
 
 
-def make_office_countries_m2m_hook() -> Callable[[Office, dict[str, Any]], None]:
-    by_iso2 = {iso2.upper(): pk for iso2, pk in Country.objects.values_list("iso_code2", "pk")}
-
-    def m2m_hook(office: Office, record: dict[str, Any]) -> None:
-        if "countries" not in record:
-            return
-
-        if not (raw := record.get("countries") or []):
-            office.countries.clear()
-            return
-
-        pks = {by_iso2.get((item.get("iso_code2") or "").upper()) for item in raw if isinstance(item, dict)}
-        office.countries.set(pk for pk in pks if pk)
-
-    return m2m_hook
-
-
-def sync_offices(delta_sync: bool = False) -> Stats:
-    return sync_entity(
-        SyncConfig[Office](
-            model=Office,
-            reference_id=HOPE_ID,
-            endpoint=build_endpoint(BUSINESS_AREAS, Office, ParamDateName.UPDATED, delta_sync),
-            prepare_defaults=get_field_extractor(OFFICE_FIELDS),
-            should_process=should_process_office,
-            m2m_hook=make_office_countries_m2m_hook(),
-            delta_sync=delta_sync,
-        )
+def should_process_program(record: Record, options: Options | None = None) -> bool:
+    office: Office | None = (options or {}).get(LIMIT_TO_OFFICE)
+    return record.get("status") in [Program.ACTIVE, Program.DRAFT] and (
+        not office or record["business_area_code"] == office.code
     )
-
-
-def sync_beneficiary_groups(delta_sync: bool = False) -> Stats:
-    return sync_entity(
-        SyncConfig[BeneficiaryGroup](
-            model=BeneficiaryGroup,
-            reference_id=HOPE_ID,
-            endpoint=build_endpoint(BENEFICIARY_GROUPS, BeneficiaryGroup, ParamDateName.UPDATED, delta_sync),
-            prepare_defaults=get_field_extractor(BENEFICIARY_GROUP_FIELDS),
-            delta_sync=delta_sync,
-        )
-    )
-
-
-def get_should_process_program(programs_limit_to_office: Office | None) -> Callable[[dict[str, Any]], bool]:
-    def should_process_program(record: dict[str, Any]) -> bool:
-        return record.get("status") in [Program.ACTIVE, Program.DRAFT] and (
-            not programs_limit_to_office or record["business_area_code"] == programs_limit_to_office.code
-        )
-
-    return should_process_program
-
-
-def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
-    try:
-        office = Office.objects.get(code=record["business_area_code"])
-    except Office.DoesNotExist as e:
-        raise SkipRecordError("Office not found") from e
-
-    try:
-        bg = BeneficiaryGroup.objects.get(hope_id=record["beneficiary_group"])
-    except BeneficiaryGroup.DoesNotExist as e:
-        raise SkipRecordError("Beneficiary group not found") from e
-
-    is_social_worker_program = record.get("is_social_worker_program")
-    if not isinstance(is_social_worker_program, bool):
-        raise HopeSyncError("Missing or invalid is_social_worker_program value")
-
-    program = (
-        Program.objects.select_for_update()
-        .filter(hope_id=record["id"])
-        .exclude(is_social_worker_program=is_social_worker_program)
-        .first()
-    )
-    if program is not None and (
-        program.cleanup_in_progress
-        or Batch.objects.filter(program=program).exists()
-        or Rdp.objects.filter(program=program).exists()
-        or Rdi.objects.filter(program=program).exists()
-        or program.jobs.exclude(action="country_workspace.tasks.clean_program_data").exists()
-    ):
-        raise HopeSyncError(
-            f"Program type mismatch: CW is_social_worker_program={program.is_social_worker_program}, "
-            f"HOPE is_social_worker_program={is_social_worker_program}. "
-            "Program has existing data, non-cleanup jobs or cleanup in progress."
-        )
-
-    defaults: dict[str, Any] = {
-        "beneficiary_group": bg,
-        "biometric_deduplication_enabled": record["biometric_deduplication_enabled"],
-        "code": record["code"],
-        "country_office": office,
-        "is_social_worker_program": is_social_worker_program,
-        "name": record["name"],
-        "start_date": record["start_date"],
-        "status": record["status"],
-        "sector": record["sector"],
-    }
-    if program is not None:
-        defaults.update(household_checker=None, individual_checker=None)
-
-    return defaults
 
 
 def get_default_ignored_fields(entity_type: Literal["ind", "hh"]) -> str | None:
@@ -212,15 +113,99 @@ def post_process_program(program: Program, created: bool) -> None:
         program.save(update_fields=update_fields)
 
 
-def sync_programs(delta_sync: bool = False, programs_limit_to_office: Office | None = None) -> Stats:
-    return sync_entity(
-        SyncConfig[Program](
-            model=Program,
-            reference_id=HOPE_ID,
-            endpoint=build_endpoint(PROGRAMS, Program, ParamDateName.UPDATED, delta_sync),
-            prepare_defaults=prepare_program_defaults,
-            should_process=get_should_process_program(programs_limit_to_office),
-            post_process=post_process_program,
-            delta_sync=delta_sync,
+def prepare_program(record: Record, defaults: dict[str, Any]) -> dict[str, Any]:
+    """Set the program type from HOPE; refuse a type change for a program that already has data.
+
+    Runs in the record's transaction, so the existing program is locked while it is checked. When the type
+    changes, the data checkers are cleared, since they depend on the type.
+
+    Raises:
+        HopeSyncError: the flag is missing or not a boolean, or the type changes for a program that has
+            batches, RDPs, RDIs, non-cleanup jobs or a cleanup in progress.
+
+    """
+    is_social_worker_program = record.get("is_social_worker_program")
+    if not isinstance(is_social_worker_program, bool):
+        raise HopeSyncError("Missing or invalid is_social_worker_program value")
+
+    program = (
+        Program.objects.select_for_update()
+        .filter(hope_id=record["id"])
+        .exclude(is_social_worker_program=is_social_worker_program)
+        .first()
+    )
+    if program is not None and (
+        program.cleanup_in_progress
+        or Batch.objects.filter(program=program).exists()
+        or Rdp.objects.filter(program=program).exists()
+        or Rdi.objects.filter(program=program).exists()
+        or program.jobs.exclude(action="country_workspace.tasks.clean_program_data").exists()
+    ):
+        raise HopeSyncError(
+            f"Program type mismatch: CW is_social_worker_program={program.is_social_worker_program}, "
+            f"HOPE is_social_worker_program={is_social_worker_program}. "
+            "Program has existing data, non-cleanup jobs or cleanup in progress."
         )
+
+    defaults = {**defaults, "is_social_worker_program": is_social_worker_program}
+    if program is not None:
+        defaults.update(household_checker=None, individual_checker=None)
+    return defaults
+
+
+def _endpoint(path: str) -> Endpoint:
+    return Endpoint(path, params={"format": "json"}, delta_param=DELTA_PARAM)
+
+
+OFFICES_MAPPING: Final = SyncMapping(
+    name="offices",
+    model=Office,
+    endpoint=_endpoint(BUSINESS_AREAS),
+    reference_id=HOPE_ID,
+    depends_on=("countries",),
+    fields={
+        **copy_fields(*OFFICE_FIELDS),
+        "countries": ManyToMany(
+            Country, source="countries", item_key="iso_code2", lookup="iso_code2", case_insensitive=True
+        ),
+    },
+    should_process=should_process_office,
+)
+
+BENEFICIARY_GROUPS_MAPPING: Final = SyncMapping(
+    name="beneficiary_groups",
+    model=BeneficiaryGroup,
+    endpoint=_endpoint(BENEFICIARY_GROUPS),
+    reference_id=HOPE_ID,
+    fields=copy_fields(*BENEFICIARY_GROUP_FIELDS),
+)
+
+PROGRAMS_MAPPING: Final = SyncMapping(
+    name="programs",
+    model=Program,
+    endpoint=_endpoint(PROGRAMS),
+    reference_id=HOPE_ID,
+    depends_on=("offices", "beneficiary_groups"),
+    fields={
+        "country_office": ForeignKey(Office, source="business_area_code", lookup="code", required=True),
+        "beneficiary_group": ForeignKey(BeneficiaryGroup, source="beneficiary_group", lookup=HOPE_ID, required=True),
+        **{name: Field(required=True) for name in PROGRAM_REQUIRED_FIELDS},
+    },
+    should_process=should_process_program,
+    prepare=prepare_program,
+    post_process=post_process_program,
+)
+
+
+def sync_offices(delta_sync: bool = False) -> Stats:
+    return make_engine(HopeClient(), SOURCE).run(OFFICES_MAPPING, delta=delta_sync)
+
+
+def sync_beneficiary_groups(delta_sync: bool = False) -> Stats:
+    return make_engine(HopeClient(), SOURCE).run(BENEFICIARY_GROUPS_MAPPING, delta=delta_sync)
+
+
+def sync_programs(delta_sync: bool = False, programs_limit_to_office: Office | None = None) -> Stats:
+    return make_engine(HopeClient(), SOURCE).run(
+        PROGRAMS_MAPPING, delta=delta_sync, options={LIMIT_TO_OFFICE: programs_limit_to_office}
     )
