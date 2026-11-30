@@ -1,3 +1,4 @@
+import hope_sync
 from requests import Response
 
 from country_workspace.exceptions import RemoteError
@@ -20,9 +21,9 @@ class HopeResponseError(RemoteError):
         return error if isinstance(error, str) else None
 
 
-class HopeSyncError(Exception):
+class HopeSyncError(hope_sync.SyncError):
     """Exception raised for errors during the synchronization process."""
 
 
-class SkipRecordError(Exception):
+class SkipRecordError(hope_sync.SkipRecordError):
     """Exception raised when a record should be skipped during synchronization process."""
