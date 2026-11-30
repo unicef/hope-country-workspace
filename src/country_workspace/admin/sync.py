@@ -9,6 +9,7 @@ from django.contrib import messages
 from django.http import HttpRequest
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
+from hope_sync import Stats
 from strategy_field.utils import fqn
 
 from country_workspace.models import AsyncJob
@@ -37,12 +38,6 @@ class TargetConfig(TypedDict):
 
 class SyncAdminConfig(TypedDict):
     targets: list[TargetConfig]
-
-
-class Stats(TypedDict):
-    errors: list[str]
-    add: int
-    upd: int
 
 
 class SyncAdminMixin(ExtraButtonsMixin):
