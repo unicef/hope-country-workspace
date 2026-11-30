@@ -1,9 +1,13 @@
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cache
 from typing import Any
 
 from constance import config as constance_config
+from django import forms
+from hope_flex_fields.models import DataChecker
 
 from country_workspace.models import Batch, Household, Individual, Program
 from country_workspace.utils.fields import TO_UPPERCASE_FIELDS, clean_field_names
@@ -13,6 +17,34 @@ from .document_columns import expand_document_columns
 from .normalization import get_normalizable_field_types
 
 Processor = Callable[[dict[str, Any]], dict[str, Any]]
+type FieldTypes = dict[str, type[forms.Field]]
+
+_field_types_cache: ContextVar[dict[int, tuple[DataChecker | None, FieldTypes]] | None] = ContextVar(
+    "import_field_types_cache", default=None
+)
+
+
+@contextmanager
+def import_processor_context(*, reuse: bool = False) -> Generator[None]:
+    """Share field metadata within an import operation."""
+    if reuse and _field_types_cache.get() is not None:
+        yield
+        return
+    token = _field_types_cache.set({})
+    try:
+        yield
+    finally:
+        _field_types_cache.reset(token)
+
+
+def _get_field_types(checker: DataChecker | None) -> FieldTypes:
+    """Reuse field metadata for the same checker instance within the active context."""
+    if (field_types_cache := _field_types_cache.get()) is None:
+        return get_normalizable_field_types(checker)
+    key = id(checker)
+    if key not in field_types_cache:
+        field_types_cache[key] = checker, get_normalizable_field_types(checker)
+    return field_types_cache[key][1]
 
 
 def _split_ignored_fields(value: str | None) -> set[str]:
@@ -110,7 +142,7 @@ def build_import_processor(  # noqa: PLR0913
     ignored_fields: Iterable[str] | None = None,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     """Build a record processor with final type normalization and cached field metadata."""
-    get_field_types = cache(lambda: get_normalizable_field_types(program.get_checker_for(model)))
+    get_field_types = cache(lambda: _get_field_types(program.get_checker_for(model)))
 
     def processor(raw: Mapping[str, Any]) -> dict[str, Any]:
         data = process_import_record(
@@ -130,13 +162,3 @@ def build_import_processor(  # noqa: PLR0913
         return normalize_field_types(data, field_types) if field_types else data
 
     return processor
-
-
-def lazy_processor[T](builder: Callable[[], Callable[[T], dict[str, Any]]]) -> Callable[[T], dict[str, Any]]:
-    """Build a record processor on first use and reuse it for subsequent records."""
-    get_processor = cache(builder)
-
-    def process(raw: T) -> dict[str, Any]:
-        return get_processor()(raw)
-
-    return process

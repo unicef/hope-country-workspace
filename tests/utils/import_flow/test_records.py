@@ -1,6 +1,10 @@
+from functools import partial
+
 import pytest
 from constance.test.unittest import override_config
 from django import forms
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from hope_flex_fields.fields import IdentityField
 from pytest_mock import MockerFixture
 from testutils.factories import DataCheckerFactory, MappingImporterFactory, ProgramFactory
@@ -13,7 +17,7 @@ from country_workspace.utils.import_flow.records import (
     _split_ignored_fields,
     build_import_processor,
     get_ignored_fields,
-    lazy_processor,
+    import_processor_context,
     process_import_record,
 )
 
@@ -300,15 +304,89 @@ def test_build_import_processor_caches_missing_checker(mocker: MockerFixture) ->
     program.get_checker_for.assert_called_once_with(Individual)
 
 
-def test_lazy_processor_builds_once_and_processes_each_record(mocker: MockerFixture) -> None:
-    processor = mocker.Mock(side_effect=dict)
-    builder = mocker.Mock(return_value=processor)
+@pytest.mark.django_db
+def test_import_processor_context_shares_metadata(mocker: MockerFixture) -> None:
+    household_checker = DataCheckerFactory(fields=[("address", forms.CharField)])
+    individual_checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
+    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    build = partial(
+        build_import_processor, program=program, apply_mapping=False, apply_defaults=False, ignored_fields=()
+    )
+    raw = {"address": 42, "phone_no": 123}
+    household = {**raw, "address": "42"}
+    individual = {**raw, "phone_no": "123"}
 
-    process = lazy_processor(builder)
-    builder.assert_not_called()
+    with import_processor_context():
+        first = build(model=Individual)
+        second = build(model=Individual)
+        get_field_types.assert_not_called()
+        assert first(raw) == individual
+        with import_processor_context(reuse=True):
+            with CaptureQueriesContext(connection) as queries:
+                assert second(raw) == individual
+            assert len(queries) == 0
+            assert build(model=Household)(raw) == household
+        assert get_field_types.call_args_list == [mocker.call(individual_checker), mocker.call(household_checker)]
+        with import_processor_context():
+            assert build(model=Individual)(raw) == individual
+        assert build(model=Individual)(raw) == individual
+        assert get_field_types.call_count == 3
 
-    data = {"phone_no": 42}
-    assert process(data) == data
-    assert process(data) == data
-    builder.assert_called_once_with()
-    assert processor.call_args_list == [mocker.call(data), mocker.call(data)]
+    with import_processor_context():
+        assert build(model=Individual)(raw) == individual
+    assert get_field_types.call_count == 4
+
+
+@pytest.mark.django_db
+def test_import_processor_context_distinguishes_checker_instances(mocker: MockerFixture) -> None:
+    checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
+    reloaded_checker = type(checker).objects.get(pk=checker.pk)
+    program = ProgramFactory(individual_checker=checker)
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    build = partial(
+        build_import_processor,
+        program=program,
+        model=Individual,
+        apply_mapping=False,
+        apply_defaults=False,
+        ignored_fields=(),
+    )
+
+    with import_processor_context():
+        assert build()({"phone_no": 42}) == {"phone_no": "42"}
+        program.individual_checker = reloaded_checker
+        assert build()({"phone_no": 43}) == {"phone_no": "43"}
+    assert get_field_types.call_count == 2
+    assert get_field_types.call_args_list[0].args[0] is checker
+    assert get_field_types.call_args_list[1].args[0] is reloaded_checker
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_import_processor_context_resets_after_exception(mocker: MockerFixture, reuse: bool) -> None:
+    program = mocker.Mock()
+    program.get_checker_for.return_value = None
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    build = partial(
+        build_import_processor,
+        program=program,
+        model=Individual,
+        apply_mapping=False,
+        apply_defaults=False,
+        ignored_fields=(),
+    )
+    raw = {"phone_no": 42}
+
+    @import_processor_context(reuse=reuse)
+    def fail() -> None:
+        assert build()(raw) == raw
+        assert build()(raw) == raw
+        get_field_types.assert_called_once_with(None)
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        fail()
+
+    assert build()(raw) == raw
+    assert build()(raw) == raw
+    assert get_field_types.call_count == 3

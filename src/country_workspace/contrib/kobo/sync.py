@@ -38,7 +38,7 @@ from country_workspace.utils.import_flow import (
     get_or_create_collector,
     run_batch_postprocessing,
 )
-from country_workspace.utils.import_flow.records import lazy_processor
+from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.utils.sync_log import get_kobo_sync_log_name
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
 from country_workspace.models.jobs import GracefulJobCancellationError
@@ -180,6 +180,7 @@ class ImportedIndividual:
     created: bool = True
 
 
+@import_processor_context(reuse=True)
 def create_individuals(  # noqa: PLR0913
     batch: Batch,
     household: Household,
@@ -187,8 +188,6 @@ def create_individuals(  # noqa: PLR0913
     config: Config,
     asset_uid: str,
     job: AsyncJob | None = None,
-    *,
-    processor: Callable[[Raw], Raw] | None = None,
 ) -> list[ImportedIndividual]:
     individuals: list[ImportedIndividual] = []
     individual_mapping_id = config.get("individual_mapping_id")
@@ -196,9 +195,10 @@ def create_individuals(  # noqa: PLR0913
     for idx, raw_individual in enumerate(submission.get(config["individual_records_field"], []), start=1):
         if job:
             job.ensure_not_cancelled(refresh=True)
-        if processor is None:
-            processor = build_individual_processor(batch.program, individual_mapping_id)
-        individual_fields = processor(raw_individual)
+        individual_fields = build_individual_processor(
+            batch.program,
+            individual_mapping_id,
+        )(raw_individual)
         fullname = get_fullname_key(cast("Iterable[str]", individual_fields.keys()))
         name = individual_fields.get(fullname, "") if fullname else ""
         ind_originating_id = get_kobo_originating_id(asset_uid, submission.id, f"{idx:04d}", epoch=epoch_ms)
@@ -231,20 +231,19 @@ def create_individuals(  # noqa: PLR0913
     return individuals
 
 
-def create_household(  # noqa: PLR0913
+def create_household(
     batch: Batch,
     submission: Submission,
     config: Config,
     id_generator: Callable[[], int],
     originating_id: str,
-    *,
-    processor: Callable[[Raw], Raw] | None = None,
 ) -> Household:
     household_mapping_id = config.get("household_mapping_id")
     raw_household_fields = extract_household_data(submission, config["individual_records_field"])
-    if processor is None:
-        processor = build_household_processor(batch.program, household_mapping_id)
-    household_fields = processor(raw_household_fields)
+    household_fields = build_household_processor(
+        batch.program,
+        household_mapping_id,
+    )(raw_household_fields)
     household_fields["household_id"] = id_generator()
     household = cast(
         "Household",
@@ -288,6 +287,7 @@ def set_roles_and_relationships(household: Household, individuals: list[Imported
     household.save(update_fields=["flex_fields"])
 
 
+@import_processor_context()
 def import_asset(  # noqa: PLR0913
     batch: Batch,
     asset: Asset,
@@ -313,12 +313,6 @@ def import_asset(  # noqa: PLR0913
     epoch_ms = int(batch.import_date.timestamp() * 1000)
 
     submissions_iterator = asset.submissions(min_id=last_id)
-    household_processor = lazy_processor(
-        lambda: build_household_processor(batch.program, config.get("household_mapping_id"))
-    )
-    individual_processor = lazy_processor(
-        lambda: build_individual_processor(batch.program, config.get("individual_mapping_id"))
-    )
 
     try:
         for submission in submissions_iterator:
@@ -329,12 +323,8 @@ def import_asset(  # noqa: PLR0913
             # One transaction per submission: if this block fails, only this
             # submission is rolled back; previously committed data stays.
             with transaction.atomic():
-                household = create_household(
-                    batch, submission, config, id_generator, originating_id, processor=household_processor
-                )
-                individuals = create_individuals(
-                    batch, household, submission, config, asset.uid, job=job, processor=individual_processor
-                )
+                household = create_household(batch, submission, config, id_generator, originating_id)
+                individuals = create_individuals(batch, household, submission, config, asset.uid, job=job)
                 set_roles_and_relationships(household, individuals)
 
                 household_counter += 1

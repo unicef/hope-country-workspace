@@ -39,7 +39,7 @@ from country_workspace.utils.import_flow import (
     get_or_create_collector,
     run_batch_postprocessing,
 )
-from country_workspace.utils.import_flow.records import lazy_processor
+from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
 
 logger = logging.getLogger(__name__)
@@ -180,6 +180,7 @@ def import_data(job: AsyncJob) -> ImportResult:
     return result
 
 
+@import_processor_context()
 def import_submissions(
     batch: Batch,
     client: OnaClient,
@@ -199,12 +200,6 @@ def import_submissions(
     current_submission_id: int | None = None
     start_time = timezone.now()
     time_exhausted = False
-    household_processor = lazy_processor(
-        lambda: build_household_processor(batch.program, mapping_id=config.get("household_mapping_id"))
-    )
-    individual_processor = lazy_processor(
-        lambda: build_individual_processor(batch.program, mapping_id=config.get("individual_mapping_id"))
-    )
 
     try:
         for raw_submission in client.iter_submissions(config["form_id"], last_id=last_id):
@@ -215,14 +210,7 @@ def import_submissions(
 
             submission, files = download_attachments(client.download, raw_submission)
             # import_submission commits the whole submission before returning.
-            imported = import_submission(
-                batch=batch,
-                submission=submission,
-                config=config,
-                files=files,
-                household_processor=household_processor,
-                individual_processor=individual_processor,
-            )
+            imported = import_submission(batch=batch, submission=submission, config=config, files=files)
             total_people += imported.people
             total_households += imported.households
             last_successful_id = current_submission_id
@@ -257,14 +245,13 @@ def import_submissions(
     return ImportResult(people=total_people, households=total_households, completed=not time_exhausted)
 
 
-def import_submission(  # noqa: PLR0913
+@import_processor_context(reuse=True)
+def import_submission(
     *,
     batch: Batch,
     submission: Mapping[str, Any],
     config: Config,
     files: Mapping[str, FlexFileContent] | None = None,
-    household_processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
-    individual_processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> ImportResult:
     originating_id = get_ona_originating_id(submission)
 
@@ -275,10 +262,6 @@ def import_submission(  # noqa: PLR0913
     )
 
     with transaction.atomic():
-        if individual_processor is None:
-            individual_processor = lazy_processor(
-                lambda: build_individual_processor(batch.program, mapping_id=config.get("individual_mapping_id"))
-            )
         if config.get("master_detail"):
             household_record = transformed["household"] or {"fields": {}, "raw_data": {}}
             individual_records = transformed["individuals"]
@@ -290,7 +273,6 @@ def import_submission(  # noqa: PLR0913
                 config=config,
                 originating_id=f"{originating_id}#HH0",
                 files=files,
-                processor=household_processor,
             )
 
             people_counter = 0
@@ -304,7 +286,6 @@ def import_submission(  # noqa: PLR0913
                     originating_id=f"{originating_id}#IND{index}",
                     household=household,
                     files=files,
-                    processor=individual_processor,
                 )
                 imported_individuals.append(imported_individual)
                 people_counter += 1
@@ -324,7 +305,6 @@ def import_submission(  # noqa: PLR0913
                 config=config,
                 originating_id=f"{originating_id}#IND{index}",
                 files=files,
-                processor=individual_processor,
             )
             people_counter += 1
 
@@ -343,11 +323,12 @@ def create_individual(  # noqa: PLR0913
     originating_id: str,
     household: Household | None = None,
     files: Mapping[str, FlexFileContent] | None = None,
-    processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> ImportedIndividual:
-    if processor is None:
-        processor = build_individual_processor(batch.program, mapping_id=config.get("individual_mapping_id"))
-    individual_fields = processor(row)
+    individual_row_processor = build_individual_processor(
+        batch.program,
+        mapping_id=config.get("individual_mapping_id"),
+    )
+    individual_fields = individual_row_processor(row)
 
     if individual_fields.get("relationship") == RELATIONSHIP_NON_BENEFICIARY:
         individual, created = get_or_create_collector(
@@ -421,11 +402,13 @@ def create_household(  # noqa: PLR0913
     config: Config,
     originating_id: str,
     files: Mapping[str, FlexFileContent] | None = None,
-    processor: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> Household:
-    if processor is None:
-        processor = build_household_processor(batch.program, mapping_id=config.get("household_mapping_id"))
-    flex_fields = processor(row)
+    household_row_processor = build_household_processor(
+        batch.program,
+        mapping_id=config.get("household_mapping_id"),
+    )
+
+    flex_fields = household_row_processor(row)
     flex_fields["household_id"] = batch.household_set.count() + 1
 
     household = Household.objects.create(
