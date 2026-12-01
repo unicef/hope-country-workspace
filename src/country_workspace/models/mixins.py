@@ -21,15 +21,21 @@ class HopeBlobMixin:
     HOPE_BLOB_ENTITY: str = "obj"
 
     @staticmethod
-    def _sanitize(value: str) -> str:
-        return re.sub(r"[^A-Za-z0-9._-]", "_", (value or "").strip())
+    def _sanitize(value: str, *, allow_dots: bool = True) -> str:
+        """Sanitize a path component."""
+        pattern = r"[^A-Za-z0-9._-]" if allow_dots else r"[^A-Za-z0-9_-]"
+        return re.sub(pattern, "_", (value or "").strip())
 
     def _hope_blob_directory(self) -> str:
         program = self.program
         office_slug = self.country_office.slug
         if not program.start_date or not office_slug:
             raise ImproperlyConfigured("HOPE blob key requires Program.start_date and country_office.slug")
-        return f"{program.start_date.year}/{self._sanitize(office_slug)}/{self._sanitize(program.code)}/"
+        return (
+            f"{program.start_date.year}/"
+            f"{self._sanitize(office_slug, allow_dots=False)}/"
+            f"{self._sanitize(program.code, allow_dots=False)}/"
+        )
 
     def hope_blob_key(self, name: str) -> str:
         return f"{self._hope_blob_directory()}CW_{self.HOPE_BLOB_ENTITY}_{self.pk}_{self._sanitize(name)}.png"

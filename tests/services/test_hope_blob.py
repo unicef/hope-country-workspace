@@ -19,6 +19,7 @@ from country_workspace.services.hope_blob import (
 from country_workspace.storages import HOPE_STORAGE
 from country_workspace.utils.flex_fields import Base64ImageField
 from country_workspace.utils.flex_files import prefetch_flex_files, write_flex_file
+from country_workspace.workspaces.models import CountryIndividual
 from testutils.factories import (
     CountryIndividualFactory,
     DataCheckerFactory,
@@ -106,6 +107,16 @@ def test_hope_blob_key_layout(individual) -> None:
     code = individual.program.code
 
     assert individual.hope_blob_key("photo") == f"2024/{slug}/{code}/CW_ind_{individual.pk}_photo.png"
+
+
+def test_hope_blob_keys_sanitize_directory_segments_only(individual: CountryIndividual) -> None:
+    individual.country_office.slug = "office.test_1"
+    individual.program.code = "a.b-"
+    file_id = uuid4()
+    prefix = f"2024/office_test_1/a_b-/CW_ind_{individual.pk}_"
+
+    assert individual.hope_blob_key("document.photo") == f"{prefix}document.photo.png"
+    assert individual.hope_attachment_key(file_id, ".pdf") == f"{prefix}attachment_{file_id.hex}.pdf"
 
 
 @pytest.mark.parametrize("missing", ["start_date", "slug"])
