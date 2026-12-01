@@ -375,9 +375,55 @@ def test_get_or_create_biometric_set_state_rejects_active_set(
     processor = mocker.patch.object(workflow, "BiometricDedupProcessor")
     processor.return_value.has_images.return_value = True
 
+    recover = mocker.patch.object(workflow, "recover_pending_deduplication_approvals", return_value=False)
+
     with pytest.raises(RemoteError, match="another deduplication set"):
         workflow._get_or_create_biometric_set_state(client=client, operation=biometric_operation)
 
+    recover.assert_called_once_with(program=biometric_operation.rdp.program)
+    client.create_deduplication_set.assert_not_called()
+
+
+def test_get_or_create_biometric_set_state_recovers_unapproved_set(
+    biometric_operation: RdpOperation,
+    mocker: MockerFixture,
+) -> None:
+    client = mocker.MagicMock()
+    client.retrieve_deduplication_set_or_none.return_value = None
+    client.can_create_deduplication_set.side_effect = [False, True]
+    client.create_deduplication_set.return_value = {
+        "id": str(biometric_operation.id),
+        "state": DeduplicationSetState.EMPTY,
+    }
+    processor = mocker.patch.object(workflow, "BiometricDedupProcessor")
+    processor.return_value.has_images.return_value = True
+    recover = mocker.patch.object(workflow, "recover_pending_deduplication_approvals", return_value=True)
+    mocker.patch.object(workflow, "_build_dedup_operation_callback_url", return_value="https://example.org/callback")
+
+    assert (
+        workflow._get_or_create_biometric_set_state(client=client, operation=biometric_operation)
+        == DeduplicationSetState.EMPTY
+    )
+
+    recover.assert_called_once_with(program=biometric_operation.rdp.program)
+    client.create_deduplication_set.assert_called_once()
+
+
+def test_get_or_create_biometric_set_state_rejects_set_still_blocked_after_recovery(
+    biometric_operation: RdpOperation,
+    mocker: MockerFixture,
+) -> None:
+    client = mocker.MagicMock()
+    client.retrieve_deduplication_set_or_none.return_value = None
+    client.can_create_deduplication_set.return_value = False
+    processor = mocker.patch.object(workflow, "BiometricDedupProcessor")
+    processor.return_value.has_images.return_value = True
+    mocker.patch.object(workflow, "recover_pending_deduplication_approvals", return_value=True)
+
+    with pytest.raises(RemoteError, match="another deduplication set"):
+        workflow._get_or_create_biometric_set_state(client=client, operation=biometric_operation)
+
+    assert client.can_create_deduplication_set.call_count == 2
     client.create_deduplication_set.assert_not_called()
 
 

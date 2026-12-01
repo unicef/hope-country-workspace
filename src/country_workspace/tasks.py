@@ -2,6 +2,7 @@ import contextlib
 import logging
 from datetime import timedelta
 from typing import Any, Generator
+from uuid import UUID
 
 import sentry_sdk
 from celery.exceptions import Ignore
@@ -24,6 +25,32 @@ from country_workspace.models.jobs import GracefulJobCancellationError
 from country_workspace.models.rdp import NON_TERMINAL_RDP_STATUSES
 
 logger = logging.getLogger(__name__)
+
+DEDUP_APPROVAL_RETRY_DELAY = 60
+DEDUP_APPROVAL_RETRY_MAX_DELAY = 60 * 60
+DEDUP_APPROVAL_MAX_RETRIES = 8
+
+
+@app.task(bind=True)
+def approve_deduplication_set_task(task: Any, operation_id: str, group_reference_id: str) -> str:
+    """Approve a DedupEngine set after a successful push, retrying with backoff while DedupEngine fails.
+
+    A set that stays unapproved blocks further deduplication of the program, so a temporary DedupEngine
+    failure must not be final. If retries run out, the approval is recovered the next time the program
+    starts a deduplication (see `recover_pending_deduplication_approvals`).
+    """
+    from country_workspace.rdp.deduplication.actions import ApprovalOutcome, approve_deduplication_set
+
+    outcome = approve_deduplication_set(operation_id=UUID(operation_id), group_reference_id=group_reference_id)
+    if outcome == ApprovalOutcome.RETRY:
+        retries = task.request.retries
+        if retries >= DEDUP_APPROVAL_MAX_RETRIES:
+            logger.error("DedupEngine set %s was not approved after %s retries.", operation_id, retries)
+            sentry_sdk.capture_message(f"DedupEngine set {operation_id} was not approved after {retries} retries.")
+        else:
+            countdown = min(DEDUP_APPROVAL_RETRY_DELAY * 2**retries, DEDUP_APPROVAL_RETRY_MAX_DELAY)
+            raise task.retry(countdown=countdown, max_retries=DEDUP_APPROVAL_MAX_RETRIES)
+    return outcome.value
 
 
 @app.task()
