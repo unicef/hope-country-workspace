@@ -38,6 +38,7 @@ from country_workspace.utils.import_flow import (
     get_or_create_collector,
     run_batch_postprocessing,
 )
+from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.utils.sync_log import get_kobo_sync_log_name
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
 from country_workspace.models.jobs import GracefulJobCancellationError
@@ -179,6 +180,7 @@ class ImportedIndividual:
     created: bool = True
 
 
+@import_processor_context(reuse=True)
 def create_individuals(  # noqa: PLR0913
     batch: Batch,
     household: Household,
@@ -285,6 +287,7 @@ def set_roles_and_relationships(household: Household, individuals: list[Imported
     household.save(update_fields=["flex_fields"])
 
 
+@import_processor_context()
 def import_asset(  # noqa: PLR0913
     batch: Batch,
     asset: Asset,

@@ -16,6 +16,7 @@ from country_workspace.models import AsyncJob, Batch, Individual, SyncLog, Progr
 from country_workspace.utils.config import BatchNameConfig, ValidateModeConfig
 from country_workspace.utils.imports import get_aurora_originating_id
 from country_workspace.utils.import_flow import build_import_processor, run_batch_postprocessing
+from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.utils.sync_log import get_aurora_sync_log_name
 from country_workspace.notifications.signals import data_imported_signal
 
@@ -78,6 +79,7 @@ def prepare_record(record: Mapping[str, Any], private_key: str) -> dict[str, Any
     return result
 
 
+@import_processor_context()
 def import_data(job: AsyncJob) -> ImportResult:
     config: Config = job.config
     job.ensure_not_cancelled(refresh=True)
@@ -230,6 +232,7 @@ def create_household(batch: Batch, record: Mapping[str, Any], config: Config, or
     )
 
 
+@import_processor_context(reuse=True)
 def create_household_and_individuals(
     batch: Batch,
     record: Mapping[str, Any],

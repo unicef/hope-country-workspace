@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 from constance.test.unittest import override_config
+from django import forms
 from django.contrib.contenttypes.models import ContentType
 from pytest_mock import MockerFixture
 
@@ -27,10 +28,13 @@ from country_workspace.contrib.kobo.sync import (
 )
 from country_workspace.models import Program, SyncLog
 from country_workspace.models.jobs import GracefulJobCancellationError
+from country_workspace.utils.import_flow import records
 from testutils.factories import (
     BatchFactory,
+    DataCheckerFactory,
     HouseholdFactory,
     IndividualFactory,
+    MappingImporterFactory,
     ProgramFactory,
     SyncLogFactory,
 )
@@ -480,6 +484,60 @@ def test_import_asset(mocker: MockerFixture, config: Config, submission) -> None
 
     sync_log.refresh_from_db()
     assert sync_log.last_id == "102"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("submission_count", "members_per_submission"),
+    [(2, 2), (2, 0), (0, 0)],
+    ids=["master_detail", "households_only", "empty_stream"],
+)
+def test_import_asset_reuses_field_metadata(
+    mocker: MockerFixture, config: Config, submission_count: int, members_per_submission: int
+) -> None:
+    household_checker = DataCheckerFactory(fields=[("address", forms.CharField)])
+    individual_checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
+    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    batch = BatchFactory(program=program)
+    config = {
+        **config,
+        "household_mapping_id": MappingImporterFactory(
+            office=program.country_office, data_checker=household_checker, rules="legacy_address=address"
+        ).pk,
+        "individual_mapping_id": MappingImporterFactory(
+            office=program.country_office, data_checker=individual_checker, rules="legacy_phone=phone_no"
+        ).pk,
+    }
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    households = [{"legacy_address": pk} for pk in range(1, submission_count + 1)]
+    people = []
+    submissions = []
+    for pk, household in enumerate(households, start=1):
+        members = [{"legacy_phone": pk * 10 + idx} for idx in range(members_per_submission)]
+        people.extend(members)
+        data = {**household, INDIVIDUAL_RECORDS_FIELD: members}
+        submission = mocker.MagicMock(id=pk, files={})
+        submission.items.side_effect = data.items
+        submission.get.side_effect = data.get
+        submissions.append(submission)
+    asset = mocker.MagicMock(uid="asset-id")
+    asset.submissions.return_value = iter(submissions)
+
+    assert import_asset(batch, asset, config, get_id_generator()) == ImportResult(
+        households=len(households), individuals=len(people), completed=True
+    )
+    expected_checkers = ([household_checker] if households else []) + ([individual_checker] if people else [])
+    assert get_field_types.call_args_list == [mocker.call(checker) for checker in expected_checkers]
+    imported_households = list(batch.household_set.order_by("pk"))
+    imported_people = list(batch.individual_set.order_by("pk"))
+    assert [record.flex_fields["address"] for record in imported_households] == [
+        str(row["legacy_address"]) for row in households
+    ]
+    assert [record.flex_fields["phone_no"] for record in imported_people] == [
+        str(row["legacy_phone"]) for row in people
+    ]
+    assert [record.raw_data for record in imported_households] == households
+    assert [record.raw_data for record in imported_people] == people
 
 
 @pytest.mark.django_db

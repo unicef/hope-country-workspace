@@ -2,11 +2,16 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import ANY
 
 import pytest
+from django import forms
 from pytest_mock import MockerFixture
+from testutils.factories import BatchFactory, DataCheckerFactory, MappingImporterFactory, ProgramFactory
 
+from country_workspace.contrib.ona import import_processing
 from country_workspace.contrib.ona.exceptions import OnaNotFoundError
+from country_workspace.models import AsyncJob
 from country_workspace.models.jobs import GracefulJobCancellationError
 from country_workspace.utils.flex_files import FlexFileContent, pending_marker
+from country_workspace.utils.import_flow import records
 
 from country_workspace.contrib.ona.import_processing import (
     Config,
@@ -239,6 +244,71 @@ def test_import_data_calls_client_and_aggregates(
 
     batch_cls.objects.create.assert_called_once()
     batch.save.assert_called_once_with(update_fields=["status"])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("master_detail", "members_per_submission", "submission_count"),
+    [(False, 1, 2), (True, 2, 2), (True, 0, 2), (True, 0, 0)],
+    ids=["people_only", "master_detail", "households_only", "empty_stream"],
+)
+def test_import_submissions_reuses_field_metadata(
+    mocker: MockerFixture,
+    job: AsyncJob,
+    config: Config,
+    master_detail: bool,
+    members_per_submission: int,
+    submission_count: int,
+) -> None:
+    household_checker = DataCheckerFactory(fields=[("address", forms.CharField)])
+    individual_checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
+    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    batch = BatchFactory(program=program)
+    job.program = batch.program
+    config = {
+        **config,
+        "master_detail": master_detail,
+        "individuals_key": "individuals",
+        "household_mapping_id": MappingImporterFactory(
+            office=program.country_office, data_checker=household_checker, rules="legacy_address=address"
+        ).pk,
+        "individual_mapping_id": MappingImporterFactory(
+            office=program.country_office, data_checker=individual_checker, rules="legacy_phone=phone_no"
+        ).pk,
+    }
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    households = []
+    people = []
+    submissions = []
+    for pk in range(1, submission_count + 1):
+        members = [{"legacy_phone": pk * 10 + idx} for idx in range(members_per_submission)]
+        if master_detail:
+            household = {"_id": pk, "legacy_address": pk}
+            households.append(household)
+            people.extend(members)
+            submissions.append({**household, "individuals": members})
+        else:
+            person = {"_id": pk, **members[0]}
+            people.append(person)
+            submissions.append(person)
+    client = mocker.MagicMock()
+    client.iter_submissions.return_value = submissions
+
+    assert import_processing.import_submissions(batch, client, config, job=job) == ImportResult(
+        people=len(people), households=len(households)
+    )
+    expected_checkers = ([household_checker] if households else []) + ([individual_checker] if people else [])
+    assert get_field_types.call_args_list == [mocker.call(checker) for checker in expected_checkers]
+    imported_households = list(batch.household_set.order_by("pk"))
+    imported_people = list(batch.individual_set.order_by("pk"))
+    assert [record.flex_fields["address"] for record in imported_households] == [
+        str(row["legacy_address"]) for row in households
+    ]
+    assert [record.flex_fields["phone_no"] for record in imported_people] == [
+        str(row["legacy_phone"]) for row in people
+    ]
+    assert [record.raw_data for record in imported_households] == households
+    assert [record.raw_data for record in imported_people] == people
 
 
 def test_import_data_skips_submissions_up_to_synclog_last_id(

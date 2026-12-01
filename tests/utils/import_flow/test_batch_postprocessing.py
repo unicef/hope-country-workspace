@@ -34,6 +34,7 @@ def test_run_batch_postprocessing_runs_all_steps_for_master_detail(mocker: Mocke
         batch,
         household_transformer_id=10,
         individual_transformer_id=20,
+        normalize_types=True,
     )
 
 
@@ -50,6 +51,7 @@ def test_run_batch_postprocessing_skips_household_refs_without_syncer(mocker: Mo
         batch,
         household_transformer_id=None,
         individual_transformer_id=None,
+        normalize_types=True,
     )
 
 

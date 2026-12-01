@@ -39,6 +39,7 @@ from country_workspace.utils.import_flow import (
     get_or_create_collector,
     run_batch_postprocessing,
 )
+from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,7 @@ def import_data(job: AsyncJob) -> ImportResult:
     return result
 
 
+@import_processor_context()
 def import_submissions(
     batch: Batch,
     client: OnaClient,
@@ -243,6 +245,7 @@ def import_submissions(
     return ImportResult(people=total_people, households=total_households, completed=not time_exhausted)
 
 
+@import_processor_context(reuse=True)
 def import_submission(
     *,
     batch: Batch,

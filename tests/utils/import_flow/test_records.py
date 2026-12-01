@@ -1,13 +1,23 @@
+from functools import partial
+
 import pytest
 from constance.test.unittest import override_config
+from django import forms
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from hope_flex_fields.fields import IdentityField
 from pytest_mock import MockerFixture
+from testutils.factories import DataCheckerFactory, MappingImporterFactory, ProgramFactory
 
+from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
 from country_workspace.models import Batch, Household, Individual
+from country_workspace.utils.import_flow import records
 from country_workspace.utils.import_flow.records import (
     _normalize_source,
     _split_ignored_fields,
     build_import_processor,
     get_ignored_fields,
+    import_processor_context,
     process_import_record,
 )
 
@@ -174,6 +184,7 @@ def test_build_import_processor_binds_arguments(mocker: MockerFixture) -> None:
         return_value={"processed": True},
     )
     program = mocker.MagicMock()
+    program.get_checker_for.return_value = None
 
     processor = build_import_processor(
         program=program,
@@ -204,3 +215,178 @@ def test_build_import_processor_binds_arguments(mocker: MockerFixture) -> None:
         source=Batch.BatchSource.KOBO,
         ignored_fields={"ignored"},
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("model", [Household, Individual])
+def test_build_import_processor_normalizes_final_fields(
+    mocker: MockerFixture, model: type[Household | Individual]
+) -> None:
+    checker = DataCheckerFactory(
+        fields=[
+            ("phone_no", PhoneNumberField),
+            ("default_text", forms.CharField),
+            ("post_text", forms.CharField),
+            ("age", forms.IntegerField),
+            ("individual_id", forms.CharField),
+            ("head_of_household_id", forms.CharField),
+            ("uid", IdentityField),
+            ("ignored", forms.CharField),
+        ],
+    )
+    program = ProgramFactory(
+        household_checker=checker if model is Household else None,
+        individual_checker=checker if model is Individual else None,
+    )
+    mapping = MappingImporterFactory(
+        office=program.country_office,
+        data_checker=checker,
+        rules="legacy_phone=phone_no",
+    )
+    program.save_default_fields_for(model, {"default_text": 123})
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    post_processor = mocker.Mock(side_effect=lambda data: {**data, "post_text": 456})
+    processor = build_import_processor(
+        program=program,
+        model=model,
+        mapping_id=mapping.pk,
+        post_processors=(post_processor,),
+        ignored_fields={"ignored"},
+    )
+    get_field_types.assert_not_called()
+
+    raw = {
+        "legacy_phone": 9328772,
+        "default_text": None,
+        "age": 35,
+        "individual_id": 42.0,
+        "head_of_household_id": 42,
+        "uid": 0,
+        "unknown": 789,
+        "ignored": 999,
+    }
+    original = dict(raw)
+    expected = {
+        "phone_no": "9328772",
+        "default_text": "123",
+        "post_text": "456",
+        "age": 35,
+        "individual_id": 42.0,
+        "head_of_household_id": 42,
+        "uid": 0,
+        "unknown": 789,
+    }
+
+    result = processor(raw)
+    assert expected.items() <= result.items()
+    assert "ignored" not in result
+    assert post_processor.call_args.args[0]["phone_no"] == 9328772
+    assert raw == original
+
+    assert processor({**raw, "legacy_phone": 123})["phone_no"] == "123"
+    get_field_types.assert_called_once_with(checker)
+
+
+def test_build_import_processor_caches_missing_checker(mocker: MockerFixture) -> None:
+    program = mocker.Mock()
+    program.get_checker_for.return_value = None
+    processor = build_import_processor(
+        program=program,
+        model=Individual,
+        apply_mapping=False,
+        apply_defaults=False,
+        ignored_fields=(),
+    )
+    program.get_checker_for.assert_not_called()
+
+    assert processor({"phone_no": 42}) == {"phone_no": 42}
+    assert processor({"phone_no": 43}) == {"phone_no": 43}
+    program.get_checker_for.assert_called_once_with(Individual)
+
+
+@pytest.mark.django_db
+def test_import_processor_context_shares_metadata(mocker: MockerFixture) -> None:
+    household_checker = DataCheckerFactory(fields=[("address", forms.CharField)])
+    individual_checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
+    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    build = partial(
+        build_import_processor, program=program, apply_mapping=False, apply_defaults=False, ignored_fields=()
+    )
+    raw = {"address": 42, "phone_no": 123}
+    household = {**raw, "address": "42"}
+    individual = {**raw, "phone_no": "123"}
+
+    with import_processor_context():
+        first = build(model=Individual)
+        second = build(model=Individual)
+        get_field_types.assert_not_called()
+        assert first(raw) == individual
+        with import_processor_context(reuse=True):
+            with CaptureQueriesContext(connection) as queries:
+                assert second(raw) == individual
+            assert len(queries) == 0
+            assert build(model=Household)(raw) == household
+        assert get_field_types.call_args_list == [mocker.call(individual_checker), mocker.call(household_checker)]
+        with import_processor_context():
+            assert build(model=Individual)(raw) == individual
+        assert build(model=Individual)(raw) == individual
+        assert get_field_types.call_count == 3
+
+    with import_processor_context():
+        assert build(model=Individual)(raw) == individual
+    assert get_field_types.call_count == 4
+
+
+@pytest.mark.django_db
+def test_import_processor_context_distinguishes_checker_instances(mocker: MockerFixture) -> None:
+    checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
+    reloaded_checker = type(checker).objects.get(pk=checker.pk)
+    program = ProgramFactory(individual_checker=checker)
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    build = partial(
+        build_import_processor,
+        program=program,
+        model=Individual,
+        apply_mapping=False,
+        apply_defaults=False,
+        ignored_fields=(),
+    )
+
+    with import_processor_context():
+        assert build()({"phone_no": 42}) == {"phone_no": "42"}
+        program.individual_checker = reloaded_checker
+        assert build()({"phone_no": 43}) == {"phone_no": "43"}
+    assert get_field_types.call_count == 2
+    assert get_field_types.call_args_list[0].args[0] is checker
+    assert get_field_types.call_args_list[1].args[0] is reloaded_checker
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_import_processor_context_resets_after_exception(mocker: MockerFixture, reuse: bool) -> None:
+    program = mocker.Mock()
+    program.get_checker_for.return_value = None
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+    build = partial(
+        build_import_processor,
+        program=program,
+        model=Individual,
+        apply_mapping=False,
+        apply_defaults=False,
+        ignored_fields=(),
+    )
+    raw = {"phone_no": 42}
+
+    @import_processor_context(reuse=reuse)
+    def fail() -> None:
+        assert build()(raw) == raw
+        assert build()(raw) == raw
+        get_field_types.assert_called_once_with(None)
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        fail()
+
+    assert build()(raw) == raw
+    assert build()(raw) == raw
+    assert get_field_types.call_count == 3

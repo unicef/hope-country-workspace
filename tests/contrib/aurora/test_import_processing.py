@@ -1,7 +1,9 @@
 from typing import Any
 
 import pytest
+from django import forms
 from pytest_mock import MockerFixture
+from testutils.factories import DataCheckerFactory, MappingImporterFactory, UserFactory
 
 from country_workspace.contrib.aurora import import_processing
 from country_workspace.contrib.aurora.import_processing import (
@@ -15,7 +17,9 @@ from country_workspace.contrib.aurora.import_processing import (
     prepare_record,
     _validation_queryset,
 )
+from country_workspace.models import AsyncJob
 from country_workspace.models.jobs import GracefulJobCancellationError
+from country_workspace.utils.import_flow import records
 from tests.contrib.aurora.test_crypto import PRIVATE, _encrypt_fields
 from tests.extras.testutils.factories.aurora import RegistrationFactory
 from tests.extras.testutils.factories.program import ProgramFactory
@@ -135,6 +139,68 @@ def test_import_data_calls_client_and_aggregates(
         household_transformer_id=None,
         individual_transformer_id=None,
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("master_detail", "members_per_submission", "submission_count"),
+    [(False, 1, 2), (True, 2, 2), (True, 0, 2), (True, 0, 0)],
+    ids=["people_only", "master_detail", "households_only", "empty_stream"],
+)
+def test_import_data_reuses_field_metadata(
+    mocker: MockerFixture,
+    job: AsyncJob,
+    config: Config,
+    master_detail: bool,
+    members_per_submission: int,
+    submission_count: int,
+) -> None:
+    household_checker = DataCheckerFactory(fields=[("address", forms.CharField)])
+    individual_checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
+    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    job.program = program
+    job.owner = UserFactory()
+    config = {
+        **config,
+        "master_detail": master_detail,
+        "household_mapping_id": MappingImporterFactory(
+            office=program.country_office, data_checker=household_checker, rules="legacy_address=address"
+        ).pk,
+        "individual_mapping_id": MappingImporterFactory(
+            office=program.country_office, data_checker=individual_checker, rules="legacy_phone=phone_no"
+        ).pk,
+    }
+    job.config = config
+    mocker.patch.object(import_processing, "_load_rsa_private_key", return_value="")
+    mocker.patch.object(import_processing, "run_batch_postprocessing")
+    get_field_types = mocker.spy(records, "get_normalizable_field_types")
+
+    households = [{"legacy_address": pk} for pk in range(1, submission_count + 1)] if master_detail else []
+    members = [
+        [{"legacy_phone": pk * 10 + idx} for idx in range(members_per_submission)]
+        for pk in range(1, submission_count + 1)
+    ]
+    submissions = [
+        {"pk": str(pk), "fields": {"household": households[pk - 1], "individuals": rows} if master_detail else rows[0]}
+        for pk, rows in enumerate(members, start=1)
+    ]
+    mocker.patch.object(import_processing, "AuroraClient").return_value.get.return_value = submissions
+    people = [row for rows in members for row in rows]
+
+    assert import_data(job) == ImportResult(people=len(people), households=len(households))
+    expected_checkers = ([household_checker] if households else []) + ([individual_checker] if people else [])
+    assert get_field_types.call_args_list == [mocker.call(checker) for checker in expected_checkers]
+    assert job.batch is not None
+    imported_households = list(job.batch.household_set.order_by("pk"))
+    imported_people = list(job.batch.individual_set.order_by("pk"))
+    assert [record.flex_fields["address"] for record in imported_households] == [
+        str(row["legacy_address"]) for row in households
+    ]
+    assert [record.flex_fields["phone_no"] for record in imported_people] == [
+        str(row["legacy_phone"]) for row in people
+    ]
+    assert [record.raw_data for record in imported_households] == households
+    assert [record.raw_data for record in imported_people] == (people if master_detail else submissions)
 
 
 @pytest.mark.django_db

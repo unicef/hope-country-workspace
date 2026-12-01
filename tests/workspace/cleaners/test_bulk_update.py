@@ -305,14 +305,17 @@ def test_import_bulk_update_file_stores_prefixed_date_fields_as_dates(
     column: str,
 ) -> None:
     from django.forms.fields import DateField
+    from testutils.factories.smart_fields import (
+        DataCheckerFactory,
+        DataCheckerFieldsetFactory,
+        FieldsetFactory,
+        FlexFieldFactory,
+    )
 
-    fieldset = Mock(prefix=prefix)
-    date_field = Mock()
-    date_field.name = "issuance_date"
-    date_field.definition.field_type = DateField
-    checker = Mock()
-    checker.get_fields.return_value = [(fieldset, date_field)]
-    checker.get_file_field_names.return_value = set()
+    fieldset = FieldsetFactory()
+    FlexFieldFactory(fieldset=fieldset, name="issuance_date", definition__field_type=DateField)
+    checker = DataCheckerFactory()
+    DataCheckerFieldsetFactory(checker=checker, fieldset=fieldset, prefix=prefix)
     mocker.patch.object(type(job.program), "get_checker_for", return_value=checker)
 
     entity = test_data["valid_entity"]
@@ -331,6 +334,111 @@ def test_import_bulk_update_file_stores_prefixed_date_fields_as_dates(
     entity.refresh_from_db()
     assert result["processed"] == 1
     assert entity.flex_fields[column] == "2020-01-02"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("prefix", "column"),
+    [("national_passport_", "national_passport_document_number"), ("%s_passport", "document_number_passport")],
+    ids=["plain_prefix", "template_prefix"],
+)
+def test_import_bulk_update_file_normalizes_only_imported_fields(
+    mocker: MockerFixture, job: AsyncJob, program, households, individuals, prefix: str, column: str
+) -> None:
+    from django import forms
+    from django.utils import timezone
+    from hope_flex_fields.fields import IdentityField
+    from openpyxl import Workbook
+    from testutils.factories.smart_fields import (
+        DataCheckerFactory,
+        DataCheckerFieldsetFactory,
+        FieldsetFactory,
+        FlexFieldFactory,
+    )
+
+    from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
+    from country_workspace.workspaces.admin.cleaners import bulk_update
+
+    master_detail = program.is_master_detail
+    entities = households if master_detail else individuals
+    identifier = "household_id" if master_detail else "individual_id"
+    reference = "head_of_household_id" if master_detail else "collector_id"
+    checker = DataCheckerFactory(
+        fields=[
+            ("phone_no", PhoneNumberField),
+            ("untouched", forms.CharField),
+            ("age", forms.IntegerField),
+            ("uid", IdentityField),
+            (identifier, forms.CharField),
+            (reference, forms.CharField),
+        ],
+    )
+    fieldset = FieldsetFactory()
+    FlexFieldFactory(fieldset=fieldset, name="document_number", definition__field_type=forms.CharField)
+    DataCheckerFieldsetFactory(checker=checker, fieldset=fieldset, prefix=prefix)
+    checker_attr = "household_checker" if master_detail else "individual_checker"
+    setattr(job.program, checker_attr, checker)
+    job.program.save(update_fields=[checker_attr])
+    get_field_types = mocker.spy(bulk_update, "get_normalizable_field_types")
+
+    original = {"untouched": 789, "phone_no": "old"}
+    for entity in entities:
+        entity.flex_fields = dict(original)
+        entity.raw_data = dict(original)
+        entity.errors = {"old": ["error"]}
+        entity.last_checked = timezone.now()
+        entity.save(update_fields=["flex_fields", "raw_data", "errors", "last_checked"])
+        entity.refresh_from_db()
+
+    first, second, stale = entities
+    workbook = Workbook()
+    for row in (
+        ["id", "version", "phone_no", column, "age", "uid", identifier, reference, "unknown"],
+        [stale.pk, str(stale.version + 1), 111, 111, 20, 11, 1, 2, 3],
+        [first.pk, str(first.version), 9328772, 123, 30, 42, 7, 8, 9],
+        [second.pk, str(second.version), "00123", "00042", 31, "42", 10, 11, 12],
+    ):
+        workbook.active.append(row)
+    job.file = io.BytesIO()
+    workbook.save(job.file)
+    workbook.close()
+    job.file.seek(0)
+
+    import_function = import_household_updates if master_detail else import_individual_updates
+    with override_config(CONCURRENCY_GUARD=True):
+        result = import_function(job=job)
+
+    assert result == {"processed": 2, "not_found": [], "errors": {}, "version_mismatch": [stale.pk]}
+    get_field_types.assert_called_once_with(checker)
+    for entity in entities:
+        entity.refresh_from_db()
+    assert first.flex_fields == {
+        "untouched": 789,
+        "phone_no": "9328772",
+        column: "123",
+        "age": 30,
+        "uid": 42,
+        identifier: 7,
+        reference: 8,
+        "unknown": 9,
+    }
+    assert second.flex_fields == {
+        "untouched": 789,
+        "phone_no": "00123",
+        column: "00042",
+        "age": 31,
+        "uid": "42",
+        identifier: 10,
+        reference: 11,
+        "unknown": 12,
+    }
+    for entity in (first, second):
+        assert entity.raw_data == original
+        assert entity.errors == {}
+        assert entity.last_checked is None
+    assert stale.flex_fields == stale.raw_data == original
+    assert stale.errors == {"old": ["error"]}
+    assert stale.last_checked is not None
 
 
 def test_validate_date_datetime_fields_with_empty_values():

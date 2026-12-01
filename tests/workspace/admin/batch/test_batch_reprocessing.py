@@ -641,6 +641,7 @@ def test_reprocess_batch_creates_validation_jobs_for_people_only_batch(
 
 
 @pytest.mark.parametrize("passed_on_job", [True, False])
+@pytest.mark.parametrize("phone_no", ["555", 555])
 def test_reprocess_people_only_batch_normalizes_prefixed_fields(
     people_program,
     user: User,
@@ -648,14 +649,16 @@ def test_reprocess_people_only_batch_normalizes_prefixed_fields(
     validation_jobs,
     postprocessing,
     passed_on_job: bool,
+    phone_no: str | int,
 ) -> None:
     from strategy_field.utils import fqn
 
+    from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
     from country_workspace.datasources.rdi.processors import import_from_rdi
     from country_workspace.utils.imports import validate_alien_fields
     from testutils.factories import AsyncJobFactory, CountryBatchFactory, CountryIndividualFactory, DataCheckerFactory
 
-    checker = DataCheckerFactory(fields=["admin1", "admin2", "email", "phone_no"])
+    checker = DataCheckerFactory(fields=["admin1", "admin2", "email", ("phone_no", PhoneNumberField)])
     people_program.individual_checker = checker
     people_program.save(update_fields=["individual_checker"])
 
@@ -663,7 +666,7 @@ def test_reprocess_people_only_batch_normalizes_prefixed_fields(
         "pp_admin1": "Region",
         "pp_admin2": "District",
         "pp_email": "person@example.com",
-        "pp_phone_no": "555",
+        "pp_phone_no": phone_no,
     }
     batch = CountryBatchFactory(
         program=people_program,
@@ -683,7 +686,7 @@ def test_reprocess_people_only_batch_normalizes_prefixed_fields(
         batch=batch,
         household=None,
         raw_data=raw_data,
-        flex_fields={"admin1": "Region", "admin2": "District", "email": "person@example.com", "phone_no": "555"},
+        flex_fields={"admin1": "Region", "admin2": "District", "email": "person@example.com", "phone_no": phone_no},
     )
 
     job = job_factory(batch, people_prefix="pp_") if passed_on_job else job_factory(batch)
@@ -700,6 +703,77 @@ def test_reprocess_people_only_batch_normalizes_prefixed_fields(
     validate_alien_fields(individual)
     validation_jobs.assert_called_once()
     postprocessing.assert_called_once()
+
+
+@pytest.mark.parametrize("source", [Batch.BatchSource.KOBO, Batch.BatchSource.ONA])
+def test_reprocess_batch_normalizes_fields_and_preserves_external_collector_refs(
+    source: Batch.BatchSource, job_factory, validation_jobs
+) -> None:
+    from django import forms
+    from testutils.factories import (
+        CountryBatchFactory,
+        CountryHouseholdFactory,
+        CountryIndividualFactory,
+        DataCheckerFactory,
+        CountryProgramFactory,
+    )
+
+    from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
+
+    refs = HOUSEHOLD_ROLE_REF_FIELDS
+    program = CountryProgramFactory(
+        beneficiary_group=None,
+        household_checker=DataCheckerFactory(
+            fields=[(name, forms.CharField) for name in ("household_id", "address", *refs)]
+        ),
+        individual_checker=DataCheckerFactory(
+            fields=[
+                ("individual_id", forms.CharField),
+                ("full_name", forms.CharField),
+                ("relationship", forms.CharField),
+                ("phone_no", PhoneNumberField),
+            ]
+        ),
+        system_fields={},
+    )
+    batch = CountryBatchFactory(program=program, country_office=program.country_office, source=source)
+    collector_fields = {"relationship": "NON_BENEFICIARY", "full_name": "Collector", "phone_no": 3456789}
+    collector = CountryIndividualFactory(
+        batch=CountryBatchFactory(program=program, country_office=program.country_office, source=source),
+        household=None,
+        raw_data=collector_fields,
+        flex_fields=collector_fields,
+        identity_hash=compute_collector_hash(collector_fields),
+    )
+    household_raw = {"address": 123, "household_id": 42, refs.primary_collector: "old-reference"}
+    household = CountryHouseholdFactory(
+        batch=batch,
+        individuals=0,
+        raw_data=household_raw,
+        flex_fields={"address": 456, "household_id": 7, refs.primary_collector: collector.pk},
+    )
+    member_raw = {"individual_id": 42, "full_name": "Member", "relationship": "HEAD", "phone_no": 9328772}
+    member = CountryIndividualFactory(batch=batch, household=household, raw_data=member_raw, flex_fields=member_raw)
+
+    reprocess_batch(job_factory(batch))
+
+    household.refresh_from_db()
+    member.refresh_from_db()
+    collector.refresh_from_db()
+    assert household.raw_data == household_raw
+    assert household.flex_fields == {
+        "address": "123",
+        "household_id": 7,
+        refs.primary_collector: collector.pk,
+        refs.head_of_household: member.pk,
+    }
+    assert member.raw_data == member_raw
+    assert member.flex_fields == {**member_raw, "phone_no": "9328772"}
+    assert member.household_id == household.pk
+    assert collector.household_id is None
+    assert collector.raw_data == collector.flex_fields == collector_fields
+    assert collector.identity_hash == compute_collector_hash(collector_fields)
+    validation_jobs.assert_called_once()
 
 
 # --- apply_batch_transformers ----------------------------------------------------
