@@ -1,5 +1,4 @@
 import re
-from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from django import forms
@@ -7,7 +6,7 @@ from django.db import transaction
 
 from country_workspace.utils.flex_fields import get_checker_fields
 
-from .base import BaseActionForm
+from .base import BaseActionForm, update_checksum
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
@@ -68,15 +67,6 @@ def update_json(json: dict[str, Any], key: str, pattern: re.Pattern[str], replac
     json[key] = updated_value
 
     return UpdateResult(original_value, updated_value, data_type, get_json_type_label(updated_value))
-
-
-def update_checksum(records: "QuerySet[Beneficiary]", initial_fields: set[str]) -> Iterable[str]:
-    """Update checksum for all records in the queryset."""
-    fields = initial_fields.copy()
-    for record in records:
-        if update_fields := record.update_checksum(initial_fields):
-            fields.update(update_fields)
-    return fields
 
 
 def regex_update_impl(

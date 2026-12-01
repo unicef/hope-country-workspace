@@ -5,13 +5,13 @@ from unittest.mock import MagicMock
 import pytest
 from pytest_mock import MockerFixture
 
+from country_workspace.workspaces.admin.cleaners.base import update_checksum
 from country_workspace.workspaces.admin.cleaners.concatenate import (
     ConcatenateFieldForm,
     concatenate_field_impl,
     concatenate_value,
     extract_field_names,
     normalize_whitespace,
-    update_checksum,
 )
 
 

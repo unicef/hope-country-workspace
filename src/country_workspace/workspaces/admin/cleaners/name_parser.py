@@ -6,11 +6,9 @@ from django.db import transaction
 from country_workspace.contrib.name_parser.parser import NAME_TYPES, Parser, get_parser, has_name_parser_model
 from country_workspace.utils.flex_fields import get_checker_fields
 
-from .base import BaseActionForm
+from .base import BaseActionForm, update_checksum
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from django.db.models import QuerySet
     from hope_flex_fields.models import DataChecker
 
@@ -90,15 +88,6 @@ class NameParserForm(BaseActionForm):
             )
 
         return cleaned_data
-
-
-def update_checksum(records: "Iterable[Beneficiary]", initial_fields: set[str]) -> set[str]:
-    """Update checksum for changed records and return the fields to persist."""
-    fields = set(initial_fields)
-    for record in records:
-        if update_fields := record.update_checksum(initial_fields):
-            fields.update(update_fields)
-    return fields
 
 
 def apply_parsed_name(
