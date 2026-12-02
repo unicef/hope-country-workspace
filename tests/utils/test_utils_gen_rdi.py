@@ -4,13 +4,14 @@ import json
 import random
 
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from uuid import uuid4
 from faker import Faker
-from io import BytesIO
 from pathlib import Path
 
 from django import forms
+from django.core.files.storage import FileSystemStorage
+from openpyxl import load_workbook
 from PIL import Image
 from pytest_mock import MockerFixture
 from contextlib import nullcontext
@@ -54,6 +55,77 @@ def image_file_factory(tmp_path: Path) -> Callable[..., Path]:
     return _make
 
 
+# ---------- GenerationMode.get_sheets ----------
+
+
+@pytest.mark.parametrize(
+    ("mode", "is_people"),
+    [
+        (rdi.GenerationMode.PEOPLE, True),
+        (rdi.GenerationMode.HH_IND, False),
+    ],
+)
+def test_generation_mode_get_sheets_min(
+    mocker: MockerFixture, mode: rdi.GenerationMode, is_people: bool, rng: random.Random
+) -> None:
+    """Validate sheets assembly for PEOPLE and HH_IND modes with minimal stubs."""
+    mocker.patch.object(rdi, "get_form", side_effect=[object(), object()])
+    spy_uc = mocker.patch.object(rdi, "update_collectors")
+
+    def gen_data(fn):
+        match fn.__name__:
+            case "generate_people_data":
+                return lambda *_a, **_k: [{"index_id": 1}]
+            case "generate_households_data":
+                return lambda *_a, **_k: [{"household_id": 1, "individuals_start": 1, "individuals_count": 1}]
+            case "generate_individuals_data":
+                return lambda hh, *_a, **_k: [{"individual_id": 1, "household_id": hh[0]["household_id"]}]
+
+    cfg = rdi.GeneratorConfig(mode=mode, office_slug="afghanistan", hh_amount=1, inds_per_hh=(1, 1), people=1)
+    sheets = mode.get_sheets(cfg, gen_data, rng)
+
+    if is_people:
+        assert sheets == [(rdi.PEOPLE_SPEC, [{"index_id": 1}])]
+        rdi.get_form.assert_called_once_with(rdi.PEOPLE_CHECKER_NAME, "afghanistan")
+        spy_uc.assert_not_called()
+    else:
+        assert sheets[0][0] is rdi.HOUSEHOLDS_SPEC
+        assert sheets[1][0] is rdi.INDIVIDUALS_SPEC
+        assert sheets[0][1]
+        assert sheets[1][1]
+        spy_uc.assert_called_once()
+
+
+def test_generation_mode_get_sheets_unknown_raises(rng: random.Random) -> None:
+    cfg = rdi.GeneratorConfig(office_slug="afghanistan")
+
+    class Unknown: ...
+
+    with pytest.raises(ValueError, match="Unknown generation mode"):
+        rdi.GenerationMode.get_sheets(Unknown(), cfg, gen_data=lambda *_: None, rng=rng)
+
+
+# ---------- get_form ----------
+
+
+def test_get_form_min(mocker: MockerFixture) -> None:
+    """Fetch DC & Office, enter tenant ctx, return prefixed Form instance."""
+    form_type = type("FlexFormStub", (forms.Form,), {})
+    dc_stub = type("DC", (), {"get_form_class": lambda self: form_type})()
+
+    dc_mgr = mocker.Mock(spec=["get"], **{"get.return_value": dc_stub})
+    off_mgr = mocker.Mock(spec=["get"], **{"get.return_value": object()})
+
+    mocker.patch.object(rdi.DataChecker, "objects", dc_mgr)
+    mocker.patch.object(rdi.Office, "objects", off_mgr)
+    mocker.patch.object(rdi.state, "set", side_effect=lambda **_: nullcontext())
+
+    form = rdi.get_form(dc_name="PEOPLE_CHECKER", office_slug="afghanistan")
+
+    assert isinstance(form, form_type)
+    assert form.prefix == "flex_field"
+
+
 # ---------- column spec / naming / exclude ----------
 
 
@@ -80,206 +152,16 @@ def test__effective_exclude_respects_protected_ids() -> None:
     assert out == ["index_id", "pp_given_name_i_c"]
 
 
-# ---------- choices / resolve / writers ----------
-
-
-def test_pick_from_choices_single_and_multi(rng: random.Random) -> None:
-    # single
-    fld = forms.ChoiceField(choices=[("", "—"), ("A", "A"), ("B", "B")])
-    v = rdi.pick_from_choices(fld, rng)
-    assert v in {"A", "B"}
-    # multi
-    fld_multi = forms.MultipleChoiceField(choices=[("x", "x"), ("y", "y"), ("z", "z")])
-    v2 = rdi.pick_from_choices(fld_multi, rng)
-    assert isinstance(v2, str)
-    assert len(v2) >= 1
-
-
-def test_resolve_field_value_prefers_choices_over_patterns(fake: Faker, rng: random.Random) -> None:
-    fld = forms.BooleanField(required=False)
-    # choices handler must be preferred over BooleanField pattern
-    got = rdi.resolve_field_value("consent_i_c", fld, fake, rng)
-    assert got in {True, False}
-
-
-def test_resolve_field_value_uses_disk_image_iter(
-    fake: Faker,
-    rng: random.Random,
-    image_file_factory: Callable[..., Path],
-) -> None:
-    field = forms.CharField(required=False)
-    image = image_file_factory()
-
-    got = rdi.resolve_field_value("photo_i_c", field, fake, rng, iter([image]))
-
-    assert got == image
-
-
-def test_make_field_writers_special_handlers_for_ids(
-    fake: Faker, rng: random.Random, flexform_factory: Callable[[dict[str, forms.Field]], forms.Form]
-) -> None:
-    # Individuals: individual_id and household_id have special handlers
-    fields = ["individual_id", "household_id", "given_name"]
-    form = flexform_factory({k: forms.CharField(required=False) for k in fields})
-    writers = rdi.make_field_writers(fields, rdi.SheetName.INDIVIDUALS, form, fake, rng)
-
-    row = {
-        fields[0]: writers[0](123, 7, name_parts=None),
-        fields[1]: writers[1](123, 7, name_parts=None),
-        fields[2]: writers[2](123, 7, name_parts={"given_name": "John"}),
-    }
-    assert row["individual_id"] == 123
-    assert row["household_id"] == 7
-    assert row["given_name"] == "John"
-
-
-def test_make_field_writers_none_field_returns_noop(fake: Faker, rng: random.Random) -> None:
-    """Returns noop when form.base_fields[name] is None."""
-    import country_workspace.utils.gen_rdi as rdi
-
-    form = type("Stub", (), {"base_fields": {"ghost_field": None}})()
-    writers = rdi.make_field_writers(["ghost_field"], rdi.SheetName.PEOPLE, form, fake, rng)
-    assert callable(writers[0])
-    assert writers[0]() is None
-
-
-# ---------- sheet-specific handlers ----------
-
-
-def test__get_sheet_specific_handler_count_branch(rng: random.Random) -> None:
-    """HOUSEHOLDS: *_count should return a callable producing None|1|2|3."""
-    h = rdi._get_sheet_specific_handler("individuals_count", rdi.SheetName.HOUSEHOLDS, rng)
-    assert callable(h)
-    vals = {h()} | {h()} | {h()}
-    assert vals.issubset({None, 1, 2, 3})
-
-
-# ---------- data generation (people / hh+ind) ----------
-
-
-def test_generate_people_data_basic(
-    fake: Faker, rng: random.Random, flexform_factory: Callable[[dict[str, forms.Field]], forms.Form]
-) -> None:
-    fields = {"index_id": forms.IntegerField(), "pp_given_name_i_c": forms.CharField(required=False)}
-    pp_form = flexform_factory(fields)
-    cfg = rdi.GeneratorConfig(mode=rdi.GenerationMode.PEOPLE, people=3)
-    rows = rdi.generate_people_data(pp_form, cfg, fake, rng)
-    assert [r["index_id"] for r in rows] == [1, 2, 3]
-    assert len(rows) == 3
-
-
-def test_generate_households_and_individuals_linkage(
-    fake: Faker, rng: random.Random, flexform_factory: Callable[[dict[str, forms.Field]], forms.Form]
-) -> None:
-    hh_fields = {
-        "household_id": forms.IntegerField(),
-        "head_of_household_id": forms.IntegerField(required=False),
-        "size": forms.IntegerField(required=False),
-    }
-    ind_fields = {"individual_id": forms.IntegerField(), "household_id": forms.IntegerField()}
-    hh_form = flexform_factory(hh_fields)
-    ind_form = flexform_factory(ind_fields)
-
-    cfg = rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, hh_amount=2, inds_per_hh=(2, 2))
-    households = rdi.generate_households_data(hh_form, cfg, fake, rng)
-    individuals = rdi.generate_individuals_data(households, ind_form, cfg, fake, rng)
-
-    assert households[0]["household_id"] == 1
-    assert households[1]["household_id"] == 2
-    h1_inds = [row for row in individuals if row["household_id"] == 1]
-    h2_inds = [row for row in individuals if row["household_id"] == 2]
-    assert len(h1_inds) == 2
-    assert len(h2_inds) == 2
-
-
-# ---------- collectors ----------
-
-
-def test_update_collectors_primary_and_alternate_valid(rng: random.Random) -> None:
-    households = [{"primary_collector_id": None, "alternate_collector_id": None} for _ in range(3)]
-    rdi.update_collectors(households, total_individuals=10, rng=rng)
-    for hh in households:
-        # primary in 1..total
-        assert 1 <= hh["primary_collector_id"] <= 10
-        # alternate either None or != primary and in range 1..total
-        alt = hh["alternate_collector_id"]
-        assert (alt is None) or (1 <= alt <= 10 and alt != hh["primary_collector_id"])
-
-
-def test_update_collectors_no_total_keeps_households_intact(rng: random.Random) -> None:
-    households = [{"primary_collector_id": None, "alternate_collector_id": None} for _ in range(2)]
-    snapshot = [h.copy() for h in households]
-    rdi.update_collectors(households, total_individuals=0, rng=rng)
-    assert households == snapshot  # no changes
-
-
-def test_update_collectors_sets_alternate_none_when_total_lt_2(rng: random.Random) -> None:
-    households = [{"primary_collector_id": None, "alternate_collector_id": None} for _ in range(3)]
-    rdi.update_collectors(households, total_individuals=1, rng=rng)
-    for hh in households:
-        assert hh["primary_collector_id"] == 1  # only possible pick in [1..1]
-        assert hh["alternate_collector_id"] is None  # branch: total_individuals >= 2 is False
-
-
-# ---------- writing (cell/row/excel) ----------
-
-
-def test_write_cell_writes_date_and_bytes(mocker: MockerFixture) -> None:
-    ws = mocker.MagicMock()
-    dt = date(2020, 5, 6)
-    # date → write_datetime with UTC
-    rdi.write_cell(ws, 1, 2, dt, date_fmt="FMT")
-    ws.write_datetime.assert_called_once()
-    # bytes → insert_image
-    ws.reset_mock()
-    rdi.write_cell(ws, 0, 0, b"\x89PNG", date_fmt="FMT")
-    ws.insert_image.assert_called_once()
-    # str → write
-    ws.reset_mock()
-    rdi.write_cell(ws, 0, 0, "x", date_fmt="FMT")
-    ws.write.assert_called_once()
-
-
-def test_write_cell_writes_path_image(
-    mocker: MockerFixture,
-    image_file_factory: Callable[..., Path],
-) -> None:
-    ws = mocker.MagicMock()
-    image = image_file_factory()
-
-    rdi.write_cell(ws, 1, 2, image, date_fmt="FMT")
-
-    ws.insert_image.assert_called_once_with(1, 2, str(image), {"x_scale": 0.5, "y_scale": 0.5})
-
-
-def test_write_row_calls_cell_writer_in_field_order(mocker: MockerFixture) -> None:
-    ws = mocker.MagicMock()
-    fields = ["a", "b"]
-    rows = [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
-    cw = mocker.MagicMock()
-    rdi.write_row(ws, fields, rows, cell_writer=cw)
-    # 2 rows * 2 fields = 4 calls
-    assert cw.call_count == 4
-
-
-def test_write_excel_skips_empty_and_persists_file(mocker: MockerFixture) -> None:
-    """Non-empty sheets → storage.open is used."""
-    m_open = mocker.patch.object(rdi.default_storage, "open")
-    m_open.return_value.__enter__.return_value = BytesIO()
-    mocker.patch.object(rdi, "Workbook")
-    spec = rdi.PEOPLE_SPEC
-    sheets = [(spec, [{"index_id": 1, "pp_given_name_i_c": "A"}])]
-    rdi.write_excel(sheets, filename="file.xlsx")
-    m_open.assert_called_once()
-
-
-def test_write_excel_no_sheets_exits_early(mocker: MockerFixture) -> None:
-    """No sheets → no Workbook/IO calls."""
-    wb = mocker.patch.object(rdi, "Workbook")
-    storage = mocker.patch.object(rdi, "default_storage")
-    rdi.write_excel([], filename="x.xlsx")
-    wb.assert_not_called()
-    storage.open.assert_not_called()
+@pytest.mark.parametrize(
+    ("field_name", "excluded"),
+    [("Photo", "photo"), ("photo", "PHOTO"), ("pp_Photo_i_c", "PP_PHOTO_I_C")],
+)
+def test__effective_exclude_is_case_insensitive(field_name: str, excluded: str) -> None:
+    names = ["pp_index_id", field_name, "pp_given_name_i_c"]
+    assert rdi._effective_exclude(names, ("PP_INDEX_ID", excluded), rdi.SheetName.PEOPLE) == [
+        "pp_index_id",
+        "pp_given_name_i_c",
+    ]
 
 
 # ---------- primitive generators (json/png/phone/disk images) ----------
@@ -361,23 +243,386 @@ def test__fake_value_field_patterns_value(fake: Faker, rng: random.Random, mocke
     assert len(v) >= 42
 
 
-def test__fake_value_fieldset_prefix_document(fake: Faker, rng: random.Random) -> None:
-    """Matches FIELDSET_PREFIXES_PATTERNS for 'document' group."""
-    v = rdi._fake_value("national_passport_document_number", fake, rdi.FIELD_PATTERNS, rng)
-    assert isinstance(v, str)
-    assert v.startswith("DOC-")
-
-
-def test__fake_value_fieldset_prefix_account_number(fake: Faker, rng: random.Random) -> None:
-    """Matches FIELDSET_PREFIXES_PATTERNS for 'account' group."""
-    v = rdi._fake_value("mobile_number", fake, rdi.FIELD_PATTERNS, rng)
-    assert isinstance(v, str)
-    assert v.startswith("ACC-")
+@pytest.mark.parametrize(
+    ("field_name", "prefix"), [("national_passport_document_number", "DOC-"), ("mobile_number", "ACC-")]
+)
+def test__fake_value_fieldset_prefixes(fake: Faker, rng: random.Random, field_name: str, prefix: str) -> None:
+    assert rdi._fake_value(field_name, fake, rdi.FIELD_PATTERNS, rng).startswith(prefix)
 
 
 def test__fake_value_no_match_returns_none(fake: Faker, rng: random.Random) -> None:
     """Returns None when no pattern/prefix match found."""
     assert rdi._fake_value("some_unknown_field", fake, rdi.FIELD_PATTERNS, rng) is None
+
+
+# ---------- choices / resolve / writers ----------
+
+
+def test_pick_from_choices_single_and_multi(rng: random.Random) -> None:
+    # single
+    fld = forms.ChoiceField(choices=[("", "—"), ("A", "A"), ("B", "B")])
+    v = rdi.pick_from_choices(fld, rng)
+    assert v in {"A", "B"}
+    # multi
+    fld_multi = forms.MultipleChoiceField(choices=[("x", "x"), ("y", "y"), ("z", "z")])
+    v2 = rdi.pick_from_choices(fld_multi, rng)
+    values = v2.split(", ")
+    assert 1 <= len(values) == len(set(values)) <= 3
+    assert set(values) <= {"x", "y", "z"}
+
+
+def test_resolve_field_value_prefers_choices_over_patterns(fake: Faker, rng: random.Random) -> None:
+    field = forms.ChoiceField(choices=[("A", "A")])
+    assert rdi.resolve_field_value("wallet_address", field, fake, rng) == "A"
+    assert isinstance(rdi.resolve_field_value("consent_i_c", forms.BooleanField(required=False), fake, rng), bool)
+
+
+def test_resolve_field_value_uses_disk_image_iter(
+    fake: Faker,
+    rng: random.Random,
+    image_file_factory: Callable[..., Path],
+) -> None:
+    field = forms.CharField(required=False)
+    image = image_file_factory()
+
+    got = rdi.resolve_field_value("photo_i_c", field, fake, rng, iter([image]))
+
+    assert got == image
+
+
+def test__get_sheet_specific_handler_count_branch(rng: random.Random) -> None:
+    """HOUSEHOLDS: *_count should return a callable producing None|1|2|3."""
+    h = rdi._get_sheet_specific_handler("individuals_count", rdi.SheetName.HOUSEHOLDS, rng)
+    assert callable(h)
+    vals = {h()} | {h()} | {h()}
+    assert vals.issubset({None, 1, 2, 3})
+
+
+def test_make_field_writers_special_handlers_for_ids(
+    fake: Faker, rng: random.Random, flexform_factory: Callable[[dict[str, forms.Field]], forms.Form]
+) -> None:
+    # Individuals: individual_id and household_id have special handlers
+    fields = ["individual_id", "household_id", "given_name"]
+    form = flexform_factory({k: forms.CharField(required=False) for k in fields})
+    writers = rdi.make_field_writers(fields, rdi.SheetName.INDIVIDUALS, form, fake, rng)
+
+    row = {
+        fields[0]: writers[0](123, 7, name_parts=None),
+        fields[1]: writers[1](123, 7, name_parts=None),
+        fields[2]: writers[2](123, 7, name_parts={"given_name": "John"}),
+    }
+    assert row["individual_id"] == 123
+    assert row["household_id"] == 7
+    assert row["given_name"] == "John"
+
+
+def test_make_field_writers_none_field_returns_noop(fake: Faker, rng: random.Random) -> None:
+    """Returns noop when form.base_fields[name] is None."""
+    form = type("Stub", (), {"base_fields": {"ghost_field": None}})()
+    writers = rdi.make_field_writers(["ghost_field"], rdi.SheetName.PEOPLE, form, fake, rng)
+    assert callable(writers[0])
+    assert writers[0]() is None
+
+
+# ---------- data generation (hh+ind / people) ----------
+
+
+def test_generate_households_and_individuals_linkage(
+    fake: Faker, rng: random.Random, flexform_factory: Callable[[dict[str, forms.Field]], forms.Form]
+) -> None:
+    hh_fields = {
+        "household_id": forms.IntegerField(),
+        "head_of_household_id": forms.IntegerField(required=False),
+        "size": forms.IntegerField(required=False),
+    }
+    ind_fields = {"individual_id": forms.IntegerField(), "household_id": forms.IntegerField()}
+    hh_form = flexform_factory(hh_fields)
+    ind_form = flexform_factory(ind_fields)
+
+    cfg = rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, hh_amount=2, inds_per_hh=(2, 2))
+    households = rdi.generate_households_data(hh_form, cfg, fake, rng)
+    individuals = rdi.generate_individuals_data(households, ind_form, cfg, fake, rng)
+
+    assert [row["household_id"] for row in households] == [1, 2]
+    assert [(row["individual_id"], row["household_id"]) for row in individuals] == [(1, 1), (2, 1), (3, 2), (4, 2)]
+
+
+@pytest.mark.parametrize("members_per_household", [1, 3])
+@pytest.mark.parametrize("grouped_choices", [False, True])
+def test_generate_individuals_relationship_matches_head(
+    fake: Faker,
+    rng: random.Random,
+    flexform_factory: Callable[[dict[str, forms.Field]], forms.Form],
+    members_per_household: int,
+    grouped_choices: bool,
+) -> None:
+    hh_form = flexform_factory({"primary_collector_id": forms.IntegerField(required=False)})
+    choices = [("", "Empty"), (rdi.RELATIONSHIP_HEAD, "Head"), (rdi.RELATIONSHIP_NON_BENEFICIARY, "External")]
+    if members_per_household > 1:
+        choices.extend([("CHILD", "Child"), ("SPOUSE", "Spouse")])
+    relationship_choices = [("Group", choices)] if grouped_choices else choices
+    ind_form = flexform_factory(
+        {
+            "individual_id": forms.IntegerField(),
+            "household_id": forms.IntegerField(),
+            rdi.RELATIONSHIP_FIELDNAME: forms.ChoiceField(choices=relationship_choices),
+            "photo": forms.CharField(required=False),
+        }
+    )
+    cfg = rdi.GeneratorConfig(
+        mode=rdi.GenerationMode.HH_IND,
+        hh_amount=4,
+        inds_per_hh=(members_per_household, members_per_household),
+        generate_images=False,
+    )
+    households = rdi.generate_households_data(hh_form, cfg, fake, rng)
+    individuals = rdi.generate_individuals_data(households, ind_form, cfg, fake, rng)
+    rdi.update_collectors(households, len(individuals), rng)
+
+    for hh in households:
+        members = [row for row in individuals if row["household_id"] == hh["household_id"]]
+        assert len(members) == members_per_household
+        heads = [row["individual_id"] for row in members if row[rdi.RELATIONSHIP_FIELDNAME] == rdi.RELATIONSHIP_HEAD]
+        assert heads == [hh["head_of_household_id"]]
+        assert all(row[rdi.RELATIONSHIP_FIELDNAME] in {rdi.RELATIONSHIP_HEAD, "CHILD", "SPOUSE"} for row in members)
+        assert hh["primary_collector_id"] in {row["individual_id"] for row in members}
+        assert all(row["photo"] is None for row in members)
+
+
+def test_generate_individuals_excludes_relationship(
+    fake: Faker, rng: random.Random, flexform_factory: Callable[[dict[str, forms.Field]], forms.Form]
+) -> None:
+    hh_form = flexform_factory({})
+    ind_form = flexform_factory(
+        {
+            "individual_id": forms.IntegerField(),
+            "household_id": forms.IntegerField(),
+            rdi.RELATIONSHIP_FIELDNAME: forms.ChoiceField(choices=[("CHILD", "Child")]),
+        }
+    )
+    cfg = rdi.GeneratorConfig(
+        mode=rdi.GenerationMode.HH_IND, hh_amount=1, inds_per_hh=(2, 2), exclude_fields=(rdi.RELATIONSHIP_FIELDNAME,)
+    )
+    households = rdi.generate_households_data(hh_form, cfg, fake, rng)
+    individuals = rdi.generate_individuals_data(households, ind_form, cfg, fake, rng)
+
+    assert individuals == [{"individual_id": 1, "household_id": 1}, {"individual_id": 2, "household_id": 1}]
+
+
+@pytest.mark.parametrize(
+    ("choices", "error"),
+    [
+        ([("CHILD", "Child")], "Relationship choices must include HEAD"),
+        (
+            [(rdi.RELATIONSHIP_HEAD, "Head"), (rdi.RELATIONSHIP_NON_BENEFICIARY, "External"), ("", "Empty")],
+            "No relationship choices for non-head household members",
+        ),
+    ],
+)
+def test_generate_individuals_rejects_invalid_relationship_choices(
+    fake: Faker,
+    rng: random.Random,
+    flexform_factory: Callable[[dict[str, forms.Field]], forms.Form],
+    choices: list[tuple[str, str]],
+    error: str,
+) -> None:
+    hh_form = flexform_factory({})
+    ind_form = flexform_factory({rdi.RELATIONSHIP_FIELDNAME: forms.ChoiceField(choices=choices)})
+    cfg = rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, hh_amount=1, inds_per_hh=(2, 2))
+    households = rdi.generate_households_data(hh_form, cfg, fake, rng)
+
+    with pytest.raises(ValueError, match=error):
+        rdi.generate_individuals_data(households, ind_form, cfg, fake, rng)
+
+
+def test_generate_people_data_basic(
+    fake: Faker, rng: random.Random, flexform_factory: Callable[[dict[str, forms.Field]], forms.Form]
+) -> None:
+    fields = {
+        "index_id": forms.IntegerField(),
+        "pp_given_name_i_c": forms.CharField(required=False),
+        "birth_date": forms.DateField(required=False),
+    }
+    pp_form = flexform_factory(fields)
+    cfg = rdi.GeneratorConfig(mode=rdi.GenerationMode.PEOPLE, people=3)
+    rows = rdi.generate_people_data(pp_form, cfg, fake, rng)
+    assert [r["index_id"] for r in rows] == [1, 2, 3]
+    assert all(isinstance(row["birth_date"], date) for row in rows)
+
+
+# ---------- collectors ----------
+
+
+def test_update_collectors_primary_and_alternate_valid(rng: random.Random) -> None:
+    households = [
+        {
+            "individuals_start": start,
+            "individuals_count": count,
+            "primary_collector_id": None,
+            "alternate_collector_id": None,
+        }
+        for start, count in ((1, 3), (4, 3), (7, 4))
+    ]
+    rdi.update_collectors(households, total_individuals=10, rng=rng)
+    for hh in households:
+        members = range(hh["individuals_start"], hh["individuals_start"] + hh["individuals_count"])
+        assert hh["primary_collector_id"] in members
+        alt = hh["alternate_collector_id"]
+        assert (alt is None) or (1 <= alt <= 10 and alt != hh["primary_collector_id"])
+
+    assert households[1]["alternate_collector_id"] in {1, 2, 3, 7, 8, 9, 10}
+
+
+def test_update_collectors_no_total_keeps_households_intact(rng: random.Random) -> None:
+    households = [{"primary_collector_id": None, "alternate_collector_id": None} for _ in range(2)]
+    snapshot = [h.copy() for h in households]
+    rdi.update_collectors(households, total_individuals=0, rng=rng)
+    assert households == snapshot  # no changes
+
+
+def test_update_collectors_sets_alternate_none_when_total_lt_2(rng: random.Random) -> None:
+    households = [
+        {"individuals_start": 1, "individuals_count": 1, "primary_collector_id": None, "alternate_collector_id": None},
+    ]
+    rdi.update_collectors(households, total_individuals=1, rng=rng)
+    assert households[0]["primary_collector_id"] == 1
+    assert households[0]["alternate_collector_id"] is None
+
+
+@pytest.mark.parametrize("total_individuals", [1, 2])
+def test_update_collectors_alternate_without_primary_can_use_last_individual(total_individuals: int) -> None:
+    households = [{"individuals_start": 1, "individuals_count": total_individuals, "alternate_collector_id": None}]
+    rdi.update_collectors(households, total_individuals=total_individuals, rng=random.Random(0))
+    assert households[0]["alternate_collector_id"] == total_individuals
+    assert "primary_collector_id" not in households[0]
+
+
+def test_update_collectors_does_not_add_excluded_fields(rng: random.Random) -> None:
+    households = [
+        {"individuals_start": 1, "individuals_count": 1, "primary_collector_id": None},
+        {"individuals_start": 2, "individuals_count": 1},
+    ]
+    rdi.update_collectors(households, total_individuals=2, rng=rng)
+    assert households == [
+        {"individuals_start": 1, "individuals_count": 1, "primary_collector_id": 1},
+        {"individuals_start": 2, "individuals_count": 1},
+    ]
+
+
+# ---------- writing (cell/row/excel) ----------
+
+
+def test_write_cell_writes_date_and_bytes(mocker: MockerFixture) -> None:
+    ws = mocker.MagicMock()
+    ws.write_datetime.return_value = ws.insert_image.return_value = ws.write.return_value = 0
+    date_fmt = mocker.Mock(spec=rdi.Format)
+    rdi.write_cell(ws, 1, 2, date(2020, 5, 6), date_fmt=date_fmt)
+    ws.write_datetime.assert_called_once_with(1, 2, datetime(2020, 5, 6, tzinfo=UTC), date_fmt)
+    rdi.write_cell(ws, 0, 0, b"\x89PNG", date_fmt=None)
+    ws.insert_image.assert_called_once()
+    rdi.write_cell(ws, 0, 0, "x", date_fmt=None)
+    ws.write.assert_called_once_with(0, 0, "x")
+
+
+def test_write_cell_writes_path_image(mocker: MockerFixture) -> None:
+    ws = mocker.MagicMock()
+    ws.insert_image.return_value = 0
+    image = Path("image.png")
+
+    rdi.write_cell(ws, 1, 2, image, date_fmt=None)
+
+    ws.insert_image.assert_called_once_with(1, 2, str(image), {"x_scale": 0.5, "y_scale": 0.5})
+
+
+@pytest.mark.parametrize(
+    ("value", "method"),
+    [(date(2020, 5, 6), "write_datetime"), (Path("image.png"), "insert_image"), (b"\x89PNG", "insert_image")],
+)
+def test_write_cell_rejects_failed_write(mocker: MockerFixture, value: date | Path | bytes, method: str) -> None:
+    ws = mocker.MagicMock()
+    ws.get_name.return_value = "People"
+    getattr(ws, method).return_value = -1
+
+    with pytest.raises(ValueError, match=r"People!C2.*-1"):
+        rdi.write_cell(ws, 1, 2, value, date_fmt=None)
+
+
+def test_write_row_calls_cell_writer_in_field_order(mocker: MockerFixture) -> None:
+    ws = mocker.MagicMock()
+    fields = ["a", "b"]
+    rows = [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
+    cw = mocker.MagicMock()
+    rdi.write_row(ws, fields, rows, cell_writer=cw)
+    assert cw.call_args_list == [
+        mocker.call(ws, 1, 0, 1),
+        mocker.call(ws, 1, 1, 2),
+        mocker.call(ws, 2, 0, 3),
+        mocker.call(ws, 2, 1, 4),
+    ]
+
+
+@pytest.mark.parametrize("header", [False, True])
+def test_write_excel_rejects_truncated_cell(mocker: MockerFixture, header: bool) -> None:
+    storage = mocker.patch.object(rdi, "default_storage")
+    text = "x" * 32_768
+    row = {"index_id": 1, text if header else "value": "value" if header else text}
+    cell = "B1" if header else "B2"
+
+    with pytest.raises(ValueError, match=rf"People!{cell}.*-2"):
+        rdi.write_excel([(rdi.PEOPLE_SPEC, [row])], filename="x.xlsx")
+
+    storage.open.assert_not_called()
+
+
+@pytest.mark.parametrize("sheets", [[], [(rdi.PEOPLE_SPEC, [])]])
+def test_write_excel_no_sheets_raises(mocker: MockerFixture, sheets: list[tuple[rdi.SheetSpec, list[dict]]]) -> None:
+    wb = mocker.patch.object(rdi, "Workbook")
+    storage = mocker.patch.object(rdi, "default_storage")
+
+    with pytest.raises(ValueError, match="No data to export"):
+        rdi.write_excel(sheets, filename="x.xlsx")
+
+    wb.assert_not_called()
+    storage.open.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        ([{"index_id": 1}, {"index_id": 2}, {"index_id": 3}], "2 records"),
+        ([{"index_id": 1, "a": 2, "b": 3}], "2 columns"),
+    ],
+)
+def test_write_excel_rejects_oversized_sheets(mocker: MockerFixture, rows: list[dict[str, int]], message: str) -> None:
+    mocker.patch.object(rdi, "MAX_XLSX_RECORDS", 2)
+    mocker.patch.object(rdi, "MAX_XLSX_COLUMNS", 2)
+    wb = mocker.patch.object(rdi, "Workbook")
+    storage = mocker.patch.object(rdi, "default_storage")
+    sheets = [(rdi.HOUSEHOLDS_SPEC, [{"household_id": 1}]), (rdi.PEOPLE_SPEC, rows)]
+
+    with pytest.raises(ValueError, match=f"People exceeds the XLSX limit of {message}"):
+        rdi.write_excel(sheets, filename="x.xlsx")
+
+    wb.assert_not_called()
+    storage.open.assert_not_called()
+
+
+def test_write_excel_accepts_limits_after_exclude(mocker: MockerFixture, tmp_path: Path) -> None:
+    mocker.patch.object(rdi, "MAX_XLSX_RECORDS", 2)
+    mocker.patch.object(rdi, "MAX_XLSX_COLUMNS", 2)
+    mocker.patch.object(rdi, "default_storage", FileSystemStorage(location=tmp_path))
+    sheets = [
+        (rdi.HOUSEHOLDS_SPEC, []),
+        (rdi.PEOPLE_SPEC, [{"index_id": 1, "a": 2, "b": 3}, {"index_id": 2, "a": 4, "b": 5}]),
+    ]
+    rdi.write_excel(sheets, filename="x.xlsx", with_postfix=False, exclude_fields=("b",))
+
+    workbook = load_workbook(tmp_path / "x.xlsx", read_only=True)
+    try:
+        assert workbook.sheetnames == ["People"]
+        assert list(workbook["People"].values) == [("pp_index_id", "pp_a"), (1, 2), (2, 4)]
+    finally:
+        workbook.close()
 
 
 # ---------- filename build ----------
@@ -401,39 +646,168 @@ def test__build_filename_composition(mode: rdi.GenerationMode, expected_token: s
         seed=42,
         exclude_fields=("a", "b"),
     )
-    name = rdi._build_filename(cfg)
-    assert name.endswith(".xlsx")
-    stem = name[:-5]
-    parts = stem.split("_")
-    assert parts[0] == "rdi"
-    assert parts[1] == "afghanistan"
-    assert parts[2] == expected_token
-    assert parts[3] == "enUS"
-    assert parts[4] == "s42"
-    assert parts[5] == "excl2flds"
-    assert re.fullmatch(r"\d{14}", parts[6]), "timestamp must be YYYYMMDDhhmmss"
+    pattern = rf"rdi_afghanistan_{expected_token}_enUS_s42_excl2flds_\d{{14}}\.xlsx"
+    assert re.fullmatch(pattern, rdi._build_filename(cfg))
 
 
-def test__build_filename_includes_img_token() -> None:
-    cfg = rdi.GeneratorConfig(image_dir="/tmp/images")
-    name = rdi._build_filename(cfg)
+@pytest.mark.parametrize("generate_images", [True, False])
+def test__build_filename_image_token(generate_images: bool) -> None:
+    name = rdi._build_filename(rdi.GeneratorConfig(image_dir="/tmp/images", generate_images=generate_images))
 
-    assert "_img_" in name
+    assert ("_img_" in name) is generate_images
+    assert ("_noimg_" in name) is not generate_images
 
 
 # ---------- end-to-end generate ----------
 
 
-def test_generate_end_to_end_calls_pipeline(mocker: MockerFixture) -> None:
-    cfg = rdi.GeneratorConfig(mode=rdi.GenerationMode.PEOPLE, people=2, seed=123, filename="X.xlsx")
-    spy_sheets = mocker.patch.object(
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        (rdi.GeneratorConfig(people=0), "--people must be > 0"),
+        (rdi.GeneratorConfig(people=-1), "--people must be > 0"),
+        (rdi.GeneratorConfig(people=rdi.MAX_XLSX_RECORDS + 1), "People count exceeds"),
+        (rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, hh_amount=0), "--households must be > 0"),
+        (rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, hh_amount=-1), "--households must be > 0"),
+        (
+            rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, hh_amount=rdi.MAX_XLSX_RECORDS + 1),
+            "Household count exceeds",
+        ),
+        (rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, inds_per_hh=(0, 2)), "--inds-min must be"),
+        (rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, inds_per_hh=(3, 2)), "--inds-min must be"),
+        (
+            rdi.GeneratorConfig(mode=rdi.GenerationMode.HH_IND, hh_amount=rdi.MAX_XLSX_RECORDS, inds_per_hh=(2, 2)),
+            "Minimum total number of individuals exceeds",
+        ),
+    ],
+)
+def test_generate_rejects_invalid_config(mocker: MockerFixture, config: rdi.GeneratorConfig, message: str) -> None:
+    load_images = mocker.patch.object(rdi, "_load_disk_images")
+    get_sheets = mocker.patch.object(rdi.GenerationMode, "get_sheets")
+    write = mocker.patch.object(rdi, "write_excel")
+
+    with pytest.raises(ValueError, match=message):
+        rdi.generate(config._replace(image_dir="/tmp/images"))
+
+    load_images.assert_not_called()
+    get_sheets.assert_not_called()
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        rdi.GeneratorConfig(people=rdi.MAX_XLSX_RECORDS, hh_amount=0, inds_per_hh=(0, 0)),
+        rdi.GeneratorConfig(
+            mode=rdi.GenerationMode.HH_IND, hh_amount=rdi.MAX_XLSX_RECORDS, inds_per_hh=(1, 2), people=0
+        ),
+    ],
+)
+def test_generate_accepts_limit_for_selected_mode(mocker: MockerFixture, config: rdi.GeneratorConfig) -> None:
+    get_sheets = mocker.patch.object(
         rdi.GenerationMode, "get_sheets", return_value=[(rdi.PEOPLE_SPEC, [{"index_id": 1}])]
     )
-    spy_write = mocker.patch.object(rdi, "write_excel")
-    out = rdi.generate(cfg)
-    assert out == "X.xlsx"
-    spy_sheets.assert_called_once()
-    spy_write.assert_called_once()
+    write = mocker.patch.object(rdi, "write_excel")
+
+    assert rdi.generate(config._replace(filename="x.xlsx")) == "x.xlsx"
+    get_sheets.assert_called_once()
+    write.assert_called_once()
+
+
+@pytest.mark.parametrize("first_count", [1, 2])
+def test_generate_checks_actual_individual_count(
+    mocker: MockerFixture,
+    rng: random.Random,
+    flexform_factory: Callable[[dict[str, forms.Field]], forms.Form],
+    first_count: int,
+) -> None:
+    hh_form = flexform_factory({"household_id": forms.IntegerField()})
+    ind_form = flexform_factory({"individual_id": forms.IntegerField(), "household_id": forms.IntegerField()})
+    mocker.patch.object(rdi, "MAX_XLSX_RECORDS", 3)
+    mocker.patch.object(rdi, "Random", return_value=rng)
+    mocker.patch.object(rng, "randint", side_effect=[first_count, 0, 2, 0])
+    mocker.patch.object(rdi, "get_form", side_effect=[hh_form, ind_form])
+    generate_individuals = mocker.spy(rdi, "generate_individuals_data")
+    write = mocker.patch.object(rdi, "write_excel")
+    config = rdi.GeneratorConfig(
+        mode=rdi.GenerationMode.HH_IND, hh_amount=2, inds_per_hh=(1, 2), filename="x.xlsx", generate_images=False
+    )
+
+    if first_count == 1:
+        assert rdi.generate(config) == "x.xlsx"
+        assert len(generate_individuals.spy_return) == 3
+        write.assert_called_once()
+    else:
+        with pytest.raises(ValueError, match="Total number of individuals exceeds"):
+            rdi.generate(config)
+        generate_individuals.assert_not_called()
+        write.assert_not_called()
+
+
+def test_generate_raises_when_no_data(mocker: MockerFixture) -> None:
+    mocker.patch.object(rdi.GenerationMode, "get_sheets", return_value=[(rdi.PEOPLE_SPEC, [])])
+    storage = mocker.patch.object(rdi, "default_storage")
+
+    with pytest.raises(ValueError, match="No data to export"):
+        rdi.generate(rdi.GeneratorConfig(filename="x.xlsx"))
+
+    storage.open.assert_not_called()
+
+
+@pytest.mark.parametrize("with_postfix", [False, True])
+def test_generate_excludes_fields_from_excel(
+    mocker: MockerFixture,
+    tmp_path: Path,
+    flexform_factory: Callable[[dict[str, forms.Field]], forms.Form],
+    with_postfix: bool,
+) -> None:
+    hh_form = flexform_factory(
+        {
+            "household_id": forms.IntegerField(),
+            "size": forms.IntegerField(),
+            "head_of_household_id": forms.IntegerField(),
+            "primary_collector_id": forms.IntegerField(required=False),
+        }
+    )
+    ind_form = flexform_factory(
+        {
+            "individual_id": forms.IntegerField(),
+            "household_id": forms.IntegerField(),
+            rdi.RELATIONSHIP_FIELDNAME: forms.ChoiceField(
+                choices=[(rdi.RELATIONSHIP_HEAD, "Head"), ("CHILD", "Child")]
+            ),
+            "Photo": forms.CharField(required=False),
+        }
+    )
+    mocker.patch.object(rdi, "get_form", side_effect=[hh_form, ind_form])
+    mocker.patch.object(rdi, "default_storage", FileSystemStorage(location=tmp_path))
+    spy_households = mocker.spy(rdi, "generate_households_data")
+    cfg = rdi.GeneratorConfig(
+        mode=rdi.GenerationMode.HH_IND,
+        hh_amount=1,
+        inds_per_hh=(2, 2),
+        filename="output.xlsx",
+        seed=123,
+        with_postfix=with_postfix,
+        exclude_fields=("SIZE", "head_of_household_id_h_c", "HOUSEHOLD_ID", "INDIVIDUAL_ID", "photo"),
+        generate_images=False,
+    )
+    filename = rdi.generate(cfg)
+    hh_data = spy_households.spy_return[0]
+    workbook = load_workbook(tmp_path / filename, read_only=True)
+    try:
+        hh_rows = list(workbook["Households"].values)
+        ind_rows = list(workbook["Individuals"].values)
+    finally:
+        workbook.close()
+
+    hh_suffix = "_h_c" if with_postfix else ""
+    ind_suffix = "_i_c" if with_postfix else ""
+    assert hh_rows == [("household_id", f"primary_collector_id{hh_suffix}"), (1, hh_data["primary_collector_id"])]
+    assert ind_rows[0] == ("individual_id", "household_id", f"relationship{ind_suffix}")
+    assert [row[0] for row in ind_rows[1:]] == [1, 2]
+    assert [row[0] for row in ind_rows[1:] if row[2] == rdi.RELATIONSHIP_HEAD] == [hh_data["head_of_household_id"]]
+    assert hh_data["size"] == 2
 
 
 def test_generate_defaults_min(mocker: MockerFixture) -> None:
@@ -446,86 +820,18 @@ def test_generate_defaults_min(mocker: MockerFixture) -> None:
     w.assert_called_once()
 
 
-def test_generate_loads_images_when_image_dir_is_set(mocker: MockerFixture) -> None:
-    """image_dir should trigger disk image loading before sheet generation."""
-    cfg = rdi.GeneratorConfig(image_dir="/tmp/images", filename="x.xlsx")
-    mocker.patch.object(rdi, "_load_disk_images", return_value=(Path("/tmp/images/a.png"),))
+@pytest.mark.parametrize("generate_images", [True, False])
+def test_generate_loads_disk_images_only_when_enabled(mocker: MockerFixture, generate_images: bool) -> None:
+    cfg = rdi.GeneratorConfig(image_dir="/tmp/images", filename="x.xlsx", generate_images=generate_images)
+    load_images = mocker.patch.object(rdi, "_load_disk_images", return_value=(Path("/tmp/images/a.png"),))
     mocker.patch.object(rdi.GenerationMode, "get_sheets", return_value=[(rdi.PEOPLE_SPEC, [{"index_id": 1}])])
     w = mocker.patch.object(rdi, "write_excel")
 
     out = rdi.generate(cfg)
 
     assert out == "x.xlsx"
-    rdi._load_disk_images.assert_called_once_with("/tmp/images")
-    w.assert_called_once()
-
-
-# ---------- get_form ----------
-
-
-def test_get_form_min(mocker: MockerFixture) -> None:
-    """Fetch DC & Office, enter tenant ctx, return prefixed Form instance."""
-    form_type = type("FlexFormStub", (forms.Form,), {})
-    dc_stub = type("DC", (), {"get_form_class": lambda self: form_type})()
-
-    dc_mgr = mocker.Mock(spec=["get"], **{"get.return_value": dc_stub})
-    off_mgr = mocker.Mock(spec=["get"], **{"get.return_value": object()})
-
-    mocker.patch.object(rdi.DataChecker, "objects", dc_mgr)
-    mocker.patch.object(rdi.Office, "objects", off_mgr)
-    mocker.patch.object(rdi.state, "set", side_effect=lambda **_: nullcontext())
-
-    form = rdi.get_form(dc_name="PEOPLE_CHECKER", office_slug="afghanistan")
-
-    assert isinstance(form, form_type)
-    assert form.prefix == "flex_field"
-
-
-# ---------- GenerationMode.get_sheets ----------
-
-
-@pytest.mark.parametrize(
-    ("mode", "is_people"),
-    [
-        (rdi.GenerationMode.PEOPLE, True),
-        (rdi.GenerationMode.HH_IND, False),
-    ],
-)
-def test_generation_mode_get_sheets_min(
-    mocker: MockerFixture, mode: rdi.GenerationMode, is_people: bool, rng: random.Random
-) -> None:
-    """Validate sheets assembly for PEOPLE and HH_IND modes with minimal stubs."""
-    mocker.patch.object(rdi, "get_form", side_effect=[object(), object()])
-    spy_uc = mocker.patch.object(rdi, "update_collectors")
-
-    def gen_data(fn):
-        match fn.__name__:
-            case "generate_people_data":
-                return lambda *_a, **_k: [{"index_id": 1}]
-            case "generate_households_data":
-                return lambda *_a, **_k: [{"household_id": 1, "individuals_start": 1, "individuals_count": 1}]
-            case "generate_individuals_data":
-                return lambda hh, *_a, **_k: [{"individual_id": 1, "household_id": hh[0]["household_id"]}]
-
-    cfg = rdi.GeneratorConfig(mode=mode, office_slug="afghanistan", hh_amount=1, inds_per_hh=(1, 1), people=1)
-    sheets = mode.get_sheets(cfg, gen_data, rng)
-
-    if is_people:
-        assert sheets == [(rdi.PEOPLE_SPEC, [{"index_id": 1}])]
-        rdi.get_form.assert_called_once_with(rdi.PEOPLE_CHECKER_NAME, "afghanistan")
-        spy_uc.assert_not_called()
+    if generate_images:
+        load_images.assert_called_once_with("/tmp/images")
     else:
-        assert sheets[0][0] is rdi.HOUSEHOLDS_SPEC
-        assert sheets[1][0] is rdi.INDIVIDUALS_SPEC
-        assert sheets[0][1]
-        assert sheets[1][1]
-        spy_uc.assert_called_once()
-
-
-def test_generation_mode_get_sheets_unknown_raises(rng: random.Random) -> None:
-    cfg = rdi.GeneratorConfig(office_slug="afghanistan")
-
-    class Unknown: ...
-
-    with pytest.raises(ValueError, match="Unknown generation mode"):
-        rdi.GenerationMode.get_sheets(Unknown(), cfg, gen_data=lambda *_: None, rng=rng)
+        load_images.assert_not_called()
+    w.assert_called_once()
