@@ -589,6 +589,7 @@ def test_build_processors_use_ona_preprocessors(mocker: MockerFixture) -> None:
         "pre_processors": pre_processors,
         "post_processors": (),
         "source": import_processing.Batch.BatchSource.ONA,
+        "check_files": False,
     }
     assert build_import_processor.call_args_list[1].kwargs == {
         "program": program,
@@ -598,6 +599,7 @@ def test_build_processors_use_ona_preprocessors(mocker: MockerFixture) -> None:
         "pre_processors": pre_processors,
         "post_processors": (),
         "source": import_processing.Batch.BatchSource.ONA,
+        "check_files": False,
     }
 
 

@@ -10,6 +10,7 @@ from pytest_mock import MockerFixture
 from testutils.factories import DataCheckerFactory, MappingImporterFactory, ProgramFactory
 
 from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
+from country_workspace.exceptions import InvalidFlexFileValueError
 from country_workspace.models import Batch, Household, Individual
 from country_workspace.utils.import_flow import records
 from country_workspace.utils.import_flow.records import (
@@ -390,3 +391,33 @@ def test_import_processor_context_resets_after_exception(mocker: MockerFixture, 
     assert build()(raw) == raw
     assert build()(raw) == raw
     assert get_field_types.call_count == 3
+
+
+@pytest.mark.parametrize("check_files", [True, False])
+def test_build_import_processor_checks_file_fields_on_request(mocker: MockerFixture, check_files: bool) -> None:
+    program = mocker.MagicMock()
+    program.get_checker_for.return_value.get_file_field_names.return_value = {"photo"}
+    mocker.patch(f"{MOD}.process_import_record", side_effect=lambda raw, **_: dict(raw))
+    mocker.patch(f"{MOD}._get_field_types", return_value={})
+    processor = build_import_processor(program=program, model=Individual, check_files=check_files)
+
+    assert processor({"photo": ""}) == {"photo": ""}
+    if check_files:
+        with pytest.raises(InvalidFlexFileValueError, match="field 'photo' holds '#VALUE!'"):
+            processor({"photo": "#VALUE!"})
+    else:
+        assert processor({"photo": "#VALUE!"}) == {"photo": "#VALUE!"}
+
+
+def test_build_import_processor_reads_file_fields_once(mocker: MockerFixture) -> None:
+    program = mocker.MagicMock()
+    get_file_field_names = program.get_checker_for.return_value.get_file_field_names
+    get_file_field_names.return_value = {"photo"}
+    mocker.patch(f"{MOD}.process_import_record", side_effect=lambda raw, **_: dict(raw))
+    mocker.patch(f"{MOD}._get_field_types", return_value={})
+    processor = build_import_processor(program=program, model=Individual, check_files=True)
+
+    processor({"photo": ""})
+    processor({"photo": None})
+
+    get_file_field_names.assert_called_once_with()

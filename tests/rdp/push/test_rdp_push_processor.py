@@ -1,7 +1,12 @@
 import pytest
 from pytest_mock import MockerFixture
 
-from country_workspace.exceptions import BlobStorageError, RemoteError
+from country_workspace.exceptions import (
+    BlobStorageError,
+    InvalidFlexFileValueError,
+    MissingFlexFileError,
+    RemoteError,
+)
 from country_workspace.models import Individual
 from country_workspace.rdp.push import processor as processor_mod
 from country_workspace.rdp.push.processor import ERROR_CONFIG, PushProcessor
@@ -455,6 +460,31 @@ def test_push_batched_collects_blob_storage_failure(
     assert "prepare failed. blob sync failed" in push_processor.total["errors"][0]
     post.assert_not_called()
     process.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        InvalidFlexFileValueError("CountryIndividual #1: field 'photo' holds '#VALUE!', which is not an image"),
+        MissingFlexFileError("CountryIndividual #1: field 'photo' references missing file flexfile:x"),
+    ],
+    ids=["invalid_value", "missing_file"],
+)
+def test_push_batched_collects_flex_file_failure(
+    push_processor: PushProcessor,
+    mocker: MockerFixture,
+    error: Exception,
+) -> None:
+    push_processor.hope_rdi_id = "RID"
+    push_processor.queryset = mocker.MagicMock()
+    push_processor.queryset.iterator.return_value = iter([1])
+    prepare = mocker.Mock(side_effect=error)
+    post = mocker.Mock()
+
+    push_processor._push_batched("Individuals", prepare, post, mocker.Mock())
+
+    assert push_processor.total["errors"] == [f"HopePush: Individuals: prepare failed. {error}"]
+    post.assert_not_called()
 
 
 def test_push_batched_stops_on_remote_failure(

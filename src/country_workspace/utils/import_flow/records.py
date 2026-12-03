@@ -12,6 +12,7 @@ from hope_flex_fields.models import DataChecker
 from country_workspace.models import Batch, Household, Individual, Program
 from country_workspace.utils.fields import TO_UPPERCASE_FIELDS, clean_field_names
 from country_workspace.utils.flex_fields import normalize_field_types
+from country_workspace.utils.flex_files import ensure_import_file_values
 from .account_columns import expand_account_columns
 from .document_columns import expand_document_columns
 from .normalization import get_normalizable_field_types
@@ -140,9 +141,18 @@ def build_import_processor(  # noqa: PLR0913
     apply_mapping: bool = True,
     source: str | None = None,
     ignored_fields: Iterable[str] | None = None,
+    check_files: bool = False,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
-    """Build a record processor with final type normalization and cached field metadata."""
-    get_field_types = cache(lambda: _get_field_types(program.get_checker_for(model)))
+    """Build a record processor with final type normalization and cached field metadata.
+
+    With `check_files`, the processor raises InvalidFlexFileValueError when a file
+    field holds anything other than nothing or a file the importer found. Importers
+    that turn source files into pending markers enable it, so that a file the
+    source lost fails the record the way its other errors do.
+    """
+    get_checker = cache(lambda: program.get_checker_for(model))
+    get_field_types = cache(lambda: _get_field_types(get_checker()))
+    get_file_fields = cache(lambda: checker.get_file_field_names() if (checker := get_checker()) else set())
 
     def processor(raw: Mapping[str, Any]) -> dict[str, Any]:
         data = process_import_record(
@@ -159,6 +169,10 @@ def build_import_processor(  # noqa: PLR0913
             ignored_fields=ignored_fields,
         )
         field_types = get_field_types()
-        return normalize_field_types(data, field_types) if field_types else data
+        if field_types:
+            data = normalize_field_types(data, field_types)
+        if check_files:
+            ensure_import_file_values(data, get_file_fields())
+        return data
 
     return processor

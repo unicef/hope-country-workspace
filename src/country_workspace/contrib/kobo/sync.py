@@ -114,13 +114,14 @@ def normalize_json(data: dict[str, Any]) -> dict[str, Any]:
 type Raw = dict[str, Any]
 
 
-def build_household_processor(
+def build_household_processor(  # noqa: PLR0913
     program: Program,
     mapping_id: int | None,
     *,
     apply_defaults: bool = True,
     apply_mapping: bool = True,
     post_processors: Iterable[Callable[[Raw], Raw]] | None = None,
+    check_files: bool = False,
 ) -> Callable[[Raw], Raw]:
     return cast(
         "Callable[[Raw], Raw]",
@@ -134,17 +135,19 @@ def build_household_processor(
             apply_defaults=apply_defaults,
             apply_mapping=apply_mapping,
             source=Batch.BatchSource.KOBO,
+            check_files=check_files,
         ),
     )
 
 
-def build_individual_processor(
+def build_individual_processor(  # noqa: PLR0913
     program: Program,
     mapping_id: int | None,
     *,
     apply_defaults: bool = True,
     apply_mapping: bool = True,
     post_processors: Iterable[Callable[[Raw], Raw]] | None = None,
+    check_files: bool = False,
 ) -> Callable[[Raw], Raw]:
     return cast(
         "Callable[[Raw], Raw]",
@@ -158,6 +161,7 @@ def build_individual_processor(
             apply_defaults=apply_defaults,
             apply_mapping=apply_mapping,
             source=Batch.BatchSource.KOBO,
+            check_files=check_files,
         ),
     )
 
@@ -198,6 +202,7 @@ def create_individuals(  # noqa: PLR0913
         individual_fields = build_individual_processor(
             batch.program,
             individual_mapping_id,
+            check_files=True,
         )(raw_individual)
         fullname = get_fullname_key(cast("Iterable[str]", individual_fields.keys()))
         name = individual_fields.get(fullname, "") if fullname else ""
@@ -243,6 +248,7 @@ def create_household(
     household_fields = build_household_processor(
         batch.program,
         household_mapping_id,
+        check_files=True,
     )(raw_household_fields)
     household_fields["household_id"] = id_generator()
     household = cast(
