@@ -7,12 +7,13 @@ from django.utils.functional import empty
 from hope_flex_fields.registry import field_registry
 from pytest_mock import MockerFixture
 
-from country_workspace.exceptions import MissingFlexFileError
+from country_workspace.exceptions import InvalidFlexFileValueError, MissingFlexFileError
 from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.services.hope_blob import (
     RECORD_SELECT_RELATED,
     decode_data_uri,
     image_field_names,
+    invalid_image_values,
     is_data_uri,
     sync_record_blobs,
 )
@@ -271,3 +272,47 @@ def test_sync_record_blobs_raises_for_a_reference_owned_by_someone_else(offloade
 
     with pytest.raises(MissingFlexFileError, match="field 'photo' references missing file"):
         sync_record_blobs(other, ["photo"])
+
+
+# ------------------------- values that are not images -------------------------
+
+NOT_IMAGES = ["#VALUE!", "photo.jpg", "flexfile:not-a-uuid", "data:image/png,not-base64"]
+
+
+@pytest.mark.parametrize("value", NOT_IMAGES)
+def test_sync_record_blobs_raises_for_a_value_that_is_not_an_image(value: str) -> None:
+    individual = CountryIndividualFactory(household=None, flex_fields={"photo": value})
+
+    with pytest.raises(InvalidFlexFileValueError, match=r"field 'photo' holds .* which is not an image"):
+        sync_record_blobs(individual, ["photo"])
+
+    assert not HOPE_STORAGE.exists(individual.hope_blob_key("photo"))
+
+
+@pytest.mark.parametrize("value", ["", None])
+def test_sync_record_blobs_skips_an_empty_image(value: str | None) -> None:
+    individual = CountryIndividualFactory(household=None, flex_fields={"photo": value})
+
+    assert sync_record_blobs(individual, ["photo"]) == {}
+
+
+def test_sync_record_blobs_empties_an_image_of_whitespace() -> None:
+    individual = CountryIndividualFactory(household=None, flex_fields={"photo": " \n"})
+
+    assert sync_record_blobs(individual, ["photo"]) == {"photo": ""}
+
+
+def test_invalid_image_values_keeps_only_values_that_are_not_images() -> None:
+    flex_fields = {
+        "empty": "",
+        "whitespace": " ",
+        "missing_is_absent": None,
+        "reference": "flexfile:%s" % uuid4(),
+        "legacy": DATA_URI,
+        "excel": "#VALUE!",
+        "name": "photo.jpg",
+        "not_an_image_field": "#VALUE!",
+    }
+    image_fields = {"empty", "whitespace", "missing_is_absent", "absent", "reference", "legacy", "excel", "name"}
+
+    assert invalid_image_values(flex_fields, image_fields) == {"excel": "#VALUE!", "name": "photo.jpg"}

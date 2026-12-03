@@ -327,6 +327,7 @@ def create_individual(  # noqa: PLR0913
     individual_row_processor = build_individual_processor(
         batch.program,
         mapping_id=config.get("individual_mapping_id"),
+        check_files=True,
     )
     individual_fields = individual_row_processor(row)
 
@@ -406,6 +407,7 @@ def create_household(  # noqa: PLR0913
     household_row_processor = build_household_processor(
         batch.program,
         mapping_id=config.get("household_mapping_id"),
+        check_files=True,
     )
 
     flex_fields = household_row_processor(row)
@@ -451,6 +453,8 @@ def get_ona_originating_id(submission: Mapping[str, Any]) -> str:
 def build_individual_processor(
     program: Program,
     mapping_id: int | None = None,
+    *,
+    check_files: bool = False,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     return build_import_processor(
         program=program,
@@ -460,12 +464,15 @@ def build_individual_processor(
         pre_processors=(flatten_ona_data, filter_ona_sys_fields, normalize_ona_field_names),
         post_processors=(),
         source=Batch.BatchSource.ONA,
+        check_files=check_files,
     )
 
 
 def build_household_processor(
     program: Program,
     mapping_id: int | None = None,
+    *,
+    check_files: bool = False,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     return build_import_processor(
         program=program,
@@ -475,6 +482,7 @@ def build_household_processor(
         pre_processors=(flatten_ona_data, filter_ona_sys_fields, normalize_ona_field_names),
         post_processors=(),
         source=Batch.BatchSource.ONA,
+        check_files=check_files,
     )
 
 

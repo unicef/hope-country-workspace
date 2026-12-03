@@ -33,6 +33,7 @@ from country_workspace.datasources.rdi.processors import (
     _sync_ind_pks,
 )
 from country_workspace.datasources.rdi.utils import date_to_iso_string, datetime_to_date
+from country_workspace.exceptions import InvalidFlexFileValueError
 from country_workspace.models import Batch, Household, Individual
 from country_workspace.utils.flex_files import FlexFileContent, pending_marker
 from country_workspace.models.jobs import GracefulJobCancellationError
@@ -305,6 +306,7 @@ def test_process_households(
         model=Household,
         mapping_id=config.get("household_mapping_id"),
         source=Batch.BatchSource.RDI,
+        check_files=True,
     )
     processor_mock.assert_has_calls([mocker.call(row) for row in household_sheet])
 
@@ -376,6 +378,7 @@ def test_process_beneficiaries_with_households(
         model=Individual,
         mapping_id=config.get("individual_mapping_id"),
         source=Batch.BatchSource.RDI,
+        check_files=True,
     )
     processor_mock.assert_has_calls([mocker.call(row) for row in individual_sheet])
 
@@ -680,6 +683,7 @@ def test_process_beneficiaries_people_only(
         model=Individual,
         mapping_id=config.get("individual_mapping_id"),
         source=Batch.BatchSource.RDI,
+        check_files=True,
     )
 
     expected_calls = []
@@ -761,6 +765,53 @@ def test_process_beneficiaries_failed_to_transform(
     assert exc_info.value.sheet_name == expected_sheet_name
     assert exc_info.value.object_id == expected_object_id
     mock_create.assert_not_called()
+
+
+def test_process_beneficiaries_reports_a_file_field_that_holds_no_file(
+    mocker: MockerFixture,
+    config: Config,
+    individual_sheet: Sheet,
+    people_sheet: Sheet,
+    household_mapping: Mapping[int, Any],
+) -> None:
+    job = mocker.MagicMock()
+    job.file.name = "uploads/rdi.xlsx"
+    batch = mocker.MagicMock()
+    reason = "field 'photo' holds '#VALUE!' instead of a file"
+    mocker.patch(
+        "country_workspace.datasources.rdi.processors.build_import_processor",
+        return_value=mocker.MagicMock(side_effect=InvalidFlexFileValueError(reason)),
+    )
+    mock_create = mocker.patch("country_workspace.datasources.rdi.processors.Individual.objects.create")
+    sheet = individual_sheet if config["master_detail"] else people_sheet
+    household_map = household_mapping if config["master_detail"] else None
+
+    with pytest.raises(SheetProcessingError) as exc_info:
+        process_beneficiaries(sheet, job, batch, config, household_map)
+
+    assert exc_info.value.reason == reason
+    assert str(exc_info.value).endswith(f": {reason}")
+    mock_create.assert_not_called()
+
+
+def test_process_households_reports_a_file_field_that_holds_no_file(
+    mocker: MockerFixture, config: Config, household_sheet: Sheet
+) -> None:
+    job = mocker.MagicMock()
+    job.file.name = "uploads/rdi.xlsx"
+    batch = mocker.MagicMock()
+    reason = "field 'photo' holds 'photo.jpg' instead of a file"
+    mocker.patch(
+        "country_workspace.datasources.rdi.processors.build_import_processor",
+        return_value=mocker.MagicMock(side_effect=InvalidFlexFileValueError(reason)),
+    )
+    mocker.patch("country_workspace.datasources.rdi.processors.Household.objects.create")
+
+    with pytest.raises(SheetProcessingError) as exc_info:
+        process_households(household_sheet, job, batch, config)
+
+    assert exc_info.value.sheet_name == SheetName.HOUSEHOLDS
+    assert exc_info.value.reason == reason
 
 
 def test_import_from_rdi(  # noqa: PLR0915
@@ -1077,3 +1128,13 @@ def test_duplicate_keys(
             process_beneficiaries(duplicate_people_sheet, job_mock, mocker.MagicMock(), config, None)
         assert exc_info.value.sheet_name == SheetName.PEOPLE
         assert exc_info.value.object_id == INDIVIDUAL_1_PK
+
+
+def test_extract_images_names_the_cell_of_a_picture_that_cannot_be_read(
+    mocker: MockerFixture, workbook_with_image: str
+) -> None:
+    mocker.patch("country_workspace.datasources.rdi.processors.image_content", side_effect=OSError("broken"))
+
+    expected = r"Sheet 'first', cell A2: the picture cannot be read \(broken\)"
+    with pytest.raises(InvalidFlexFileValueError, match=expected):
+        list(extract_images(workbook_with_image, "first"))

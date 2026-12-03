@@ -1,5 +1,5 @@
 from base64 import b64encode
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
 from typing import TYPE_CHECKING, Any
@@ -10,7 +10,7 @@ from django.db import transaction
 from django.db.models import Prefetch
 from hope_flex_fields.references import DATA_URI_FORMAT, DEFAULT_MIMETYPE
 
-from country_workspace.exceptions import MissingFlexFileError
+from country_workspace.exceptions import InvalidFlexFileValueError, MissingFlexFileError
 from country_workspace.models.flex_file import FlexFieldFile
 
 if TYPE_CHECKING:
@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 PREFETCH_NAME = "flex_field_files"
 PENDING_PREFIX = "flexfile-pending:"
+VALUE_PREVIEW_LENGTH = 50
+# What openpyxl reads for a picture placed in a cell: Excel stores it as an error cell.
+EXCEL_IN_CELL_PICTURE = "#VALUE!"
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +135,50 @@ def _parse_pending_marker(value: Any) -> str | None:
     if isinstance(value, str) and value.startswith(PENDING_PREFIX):
         return value.removeprefix(PENDING_PREFIX)
     return None
+
+
+def preview_value(value: Any) -> str:
+    """Return `value` for an error message, cut short: a file field may hold a whole inline image."""
+    text = repr(value)
+    return text if len(text) <= VALUE_PREVIEW_LENGTH else f"{text[: VALUE_PREVIEW_LENGTH - 1]}…"
+
+
+def is_blank_file_value(value: Any) -> bool:
+    """Whether a file field holding `value` holds nothing: no value, or only whitespace."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _is_import_file_value(value: Any) -> bool:
+    return (
+        is_blank_file_value(value)
+        or _parse_pending_marker(value) is not None
+        or FlexFieldFile.parse_reference(value) is not None
+    )
+
+
+def invalid_import_file_values(data: Mapping[str, Any], file_field_names: Iterable[str]) -> dict[str, Any]:
+    """Return the file fields of an imported record that hold something other than a file.
+
+    An importer leaves a file field empty, or puts a pending marker there for a
+    file it found. Anything else is source data that should have been a file but
+    did not become one: an Excel picture placed in a cell is read as `#VALUE!`,
+    and a Kobo or ONA answer whose attachment is not in the submission keeps the
+    attachment name.
+    """
+    return {name: value for name in file_field_names if not _is_import_file_value(value := data.get(name))}
+
+
+def ensure_import_file_values(data: Mapping[str, Any], file_field_names: Iterable[str]) -> None:
+    """Raise InvalidFlexFileValueError when a file field of an imported record holds no file."""
+    if not (invalid := invalid_import_file_values(data, file_field_names)):
+        return
+    problems = []
+    for name, value in sorted(invalid.items()):
+        problem = f"field {name!r} holds {preview_value(value)} instead of a file"
+        if value == EXCEL_IN_CELL_PICTURE:
+            problem += " (a picture placed in an Excel cell: place it over the cells instead)"
+        problems.append(problem)
+    raise InvalidFlexFileValueError("; ".join(problems))
 
 
 def materialize_pending_files(

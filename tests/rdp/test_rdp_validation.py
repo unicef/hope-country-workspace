@@ -65,3 +65,50 @@ def test_preflight_errors_master_detail_includes_households_members_and_collecto
     assert any(f"HH #{household.pk}" in error and "invalid" in error for error in errors)
     assert any(f"Ind #{member.pk}" in error and "invalid" in error for error in errors)
     assert any(f"Ind #{collector.pk}" in error and "invalid" in error for error in errors)
+
+
+def _with_image_field(checker) -> None:
+    from hope_flex_fields.fields import FlexImageField
+    from testutils.factories import (
+        DataCheckerFieldsetFactory,
+        FieldDefinitionFactory,
+        FieldsetFactory,
+        FlexFieldFactory,
+    )
+
+    fieldset = FieldsetFactory()
+    FlexFieldFactory(fieldset=fieldset, name="photo", definition=FieldDefinitionFactory(field_type=FlexImageField))
+    DataCheckerFieldsetFactory(checker=checker, fieldset=fieldset, prefix="")
+
+
+def test_preflight_errors_reports_image_fields_that_hold_no_image() -> None:
+    from testutils.factories import CountryIndividualFactory
+
+    broken = CountryIndividualFactory(household=None, last_checked=timezone.now(), errors={})
+    _with_image_field(broken.program.individual_checker)
+    type(broken).objects.filter(pk=broken.pk).update(
+        flex_fields={"photo": "#VALUE!"}, last_checked=timezone.now(), errors={}
+    )
+    fine = []
+    for value in ("", "flexfile:5b3f8c1e-6a7d-4b9e-9f3a-2c1d0e8f7a6b", "data:image/png;base64,iVBORw0KGgo="):
+        ind = CountryIndividualFactory(household=None, batch=broken.batch)
+        type(ind).objects.filter(pk=ind.pk).update(flex_fields={"photo": value}, last_checked=timezone.now(), errors={})
+        fine.append(ind)
+
+    errors = preflight_errors(pks=[broken.pk, *(ind.pk for ind in fine)], master_detail=False)
+
+    assert errors == [f"Ind #{broken.pk} has an invalid image: field 'photo' holds '#VALUE!'"]
+
+
+def test_preflight_errors_reports_household_image_fields_that_hold_no_image() -> None:
+    from testutils.factories import CountryHouseholdFactory
+
+    household = CountryHouseholdFactory(individuals=0, last_checked=timezone.now(), errors={})
+    _with_image_field(household.program.household_checker)
+    type(household).objects.filter(pk=household.pk).update(
+        flex_fields={"photo": "photo.jpg"}, last_checked=timezone.now(), errors={}
+    )
+
+    errors = preflight_errors(pks=[household.pk], master_detail=True)
+
+    assert errors == [f"HH #{household.pk} has an invalid image: field 'photo' holds 'photo.jpg'"]
