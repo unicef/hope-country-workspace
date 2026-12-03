@@ -20,6 +20,7 @@ from django.utils.html import format_html
 from django.utils.safestring import SafeString
 
 from country_workspace.state import state
+from country_workspace.workspaces.permissions import can_view_admin_link
 from country_workspace.workspaces.templatetags.workspace_app import icon
 
 logger = logging.getLogger(__name__)
@@ -38,8 +39,11 @@ def admin_link_html(url: str, query: str) -> SafeString:
 
 
 def _admin_link(obj: Model | ModelAdmin | str | None, extra: dict[str, Any]) -> tuple[str, str] | None:
-    """Return the admin URL and query for `obj`, or None when the user isn't staff or there is no admin page."""
-    if not (state.request.user.is_staff and obj):
+    """Return the admin URL and query for `obj`.
+
+    None when the user isn't staff, lacks the `view_admin_link` permission, or there is no admin page.
+    """
+    if not (obj and state.request.user.is_staff and can_view_admin_link(state.request, state.program or state.tenant)):
         return None
     try:
         if isinstance(obj, Model):

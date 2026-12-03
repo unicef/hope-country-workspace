@@ -82,6 +82,14 @@ def test_admin_url_user_is_not_staff(user: User, model: Model) -> None:
     assert admin_url(model) == ""
 
 
+def test_admin_url_user_without_view_admin_link_permission(state: State, user: User, model: Model) -> None:
+    user.is_staff = True
+    user.has_perm.return_value = False
+    assert admin_url(model) == ""
+    assert admin_href(model) == ""
+    user.has_perm.assert_called_with("country_workspace.view_admin_link", state.program or state.tenant)
+
+
 @pytest.mark.parametrize("has_proxy", [True, False])
 def test_admin_url_user_is_staff_model_passed(
     has_proxy: bool, user: User, model: Model, options: Options, reverse_mock: MockType

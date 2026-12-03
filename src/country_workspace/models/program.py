@@ -141,6 +141,7 @@ class Program(BaseModel):
         permissions = (
             ("import_program_data", "Can Import beneficiaries"),
             ("export_import_template", "Can Export import template"),
+            ("view_admin_link", "Can see admin links"),
         )
 
     @property
