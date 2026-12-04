@@ -235,6 +235,8 @@ class TenantAdminSite(ProgramCleanupSiteMixin, admin.AdminSite):
         program = get_selected_program()
         if program:
             bg = program.beneficiary_group
+            master_detail = not program.is_social_worker_program
+
             items.append(
                 {
                     "name": program._meta.verbose_name,
@@ -244,51 +246,25 @@ class TenantAdminSite(ProgramCleanupSiteMixin, admin.AdminSite):
                 },
             )
 
-            if bg and bg.master_detail:
-                items.extend(
-                    (
-                        {
-                            "name": bg.group_label_plural,
-                            "url": reverse("workspace:workspaces_countryhousehold_changelist"),
-                            "icon": "households",
-                            "selected": current_admin == "CountryHouseholdAdmin",
-                        },
-                        {
-                            "name": bg.member_label_plural,
-                            "url": reverse("workspace:workspaces_countryindividual_changelist"),
-                            "icon": "individuals",
-                            "selected": current_admin == "CountryIndividualAdmin",
-                            "indent": True,
-                        },
-                    )
-                )
-            elif bg:
+            if master_detail:
                 items.append(
                     {
-                        "name": bg.member_label_plural,
-                        "url": reverse("workspace:workspaces_countryindividual_changelist"),
-                        "icon": "individuals",
-                        "selected": current_admin == "CountryIndividualAdmin",
+                        "name": bg.group_label_plural if bg else _("Households"),
+                        "url": reverse("workspace:workspaces_countryhousehold_changelist"),
+                        "icon": "households",
+                        "selected": current_admin == "CountryHouseholdAdmin",
                     }
                 )
-            else:
-                items.extend(
-                    (
-                        {
-                            "name": _("Households"),
-                            "url": reverse("workspace:workspaces_countryhousehold_changelist"),
-                            "icon": "households",
-                            "selected": current_admin == "CountryHouseholdAdmin",
-                        },
-                        {
-                            "name": _("Individuals"),
-                            "url": reverse("workspace:workspaces_countryindividual_changelist"),
-                            "icon": "individuals",
-                            "selected": current_admin == "CountryIndividualAdmin",
-                            "indent": True,
-                        },
-                    )
-                )
+
+            items.append(
+                {
+                    "name": bg.member_label_plural if bg else _("Individuals"),
+                    "url": reverse("workspace:workspaces_countryindividual_changelist"),
+                    "icon": "individuals",
+                    "selected": current_admin == "CountryIndividualAdmin",
+                    **({"indent": True} if master_detail else {}),
+                }
+            )
 
             items.extend(
                 (

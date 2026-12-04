@@ -69,17 +69,14 @@ class BatchAdmin(BaseModelAdmin):
     def households(self, button: LinkButton) -> None:
         obj: Batch = button.context["original"]
 
-        if not obj.household_set.exists():
+        if not obj.household_set.exists() or (obj.program and obj.program.is_social_worker_program):
             button.visible = False
             return
 
         if obj.program and obj.program.beneficiary_group:
-            if not obj.program.beneficiary_group.master_detail:
-                button.visible = False
-                return
-
             group_label, _ = self._get_beneficiary_labels(obj)
             button.label = group_label
+
         base = reverse("admin:country_workspace_household_changelist")
         button.href = f"{base}?batch__exact={obj.pk}"
 

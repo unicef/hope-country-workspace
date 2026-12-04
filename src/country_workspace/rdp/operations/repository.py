@@ -104,7 +104,9 @@ def _operation_scope_by_individual(
     ).values_list("operation_id", "individual_id"):
         result[operation_id].add(individual_id)
 
-    biometric_membership = "rdp__households__members__pk" if program.is_master_detail else "rdp__individuals__pk"
+    biometric_membership = (
+        "rdp__individuals__pk" if program.is_social_worker_program else "rdp__households__members__pk"
+    )
     for operation_id, individual_id in operations.filter(
         operation_type=RdpOperation.Type.BIOMETRIC_DEDUPLICATION,
         **{f"{biometric_membership}__in": individual_ids},
@@ -191,7 +193,7 @@ def _latest_relevant_operation_id(*, program: Program, operation_type: RdpOperat
 
     relevant = Q(_has_unit=True) | Q(_has_finding=True)
     if operation_type == RdpOperation.Type.BIOMETRIC_DEDUPLICATION:
-        membership = "rdp__households__members__pk" if program.is_master_detail else "rdp__individuals__pk"
+        membership = "rdp__individuals__pk" if program.is_social_worker_program else "rdp__households__members__pk"
         relevant |= Q(**{membership: OuterRef("pk")})
 
     return Subquery(operations.filter(relevant).order_by("-rdp__push_date", "-rdp_id").values("pk")[:1])

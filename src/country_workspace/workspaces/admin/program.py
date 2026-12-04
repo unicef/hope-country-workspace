@@ -203,7 +203,7 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
                     {"fields": ("dedup_settings",)},
                 )
             )
-        if obj and obj.beneficiary_group and not obj.beneficiary_group.master_detail:
+        if obj and obj.is_social_worker_program:
             fieldsets[1][1]["fields"] = ("beneficiary_validator", "alien_validation_enabled", "individual_checker")
             fieldsets[2][1]["fields"] = ("individual_columns",)
 
@@ -247,7 +247,7 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
 
         bg = obj.beneficiary_group
         match db_field.name.split("_"):
-            case ["household", suffix] if bg.master_detail:
+            case ["household", suffix] if not obj.is_social_worker_program:
                 label_prefix = bg.group_label or _("Household")
                 field.label = f"{label_prefix} {suffix}"
             case ["individual", suffix]:
@@ -286,7 +286,7 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
             dynamic_labels = {
                 "individual_columns": f"{member_label}",
             }
-            if obj.beneficiary_group.master_detail:
+            if not obj.is_social_worker_program:
                 dynamic_labels["household_columns"] = f"{group_label}"
             extra_context = {
                 **extra_context,
@@ -306,8 +306,9 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
     ) -> bool:
         if not (program := button.context.get("original")):
             return False
-        bg = getattr(program, "beneficiary_group", None)
-        if not bg or (require_master_detail and not bg.master_detail):
+        if not getattr(program, "beneficiary_group", None) or (
+            require_master_detail and program.is_social_worker_program
+        ):
             return False
         return program.get_checker_for(model) is not None
 
@@ -540,7 +541,7 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         context["selected_program"] = context["original"]
         function_map = {"hh": fqn(import_household_updates), "ind": fqn(import_individual_updates)}
         if request.method == "POST":
-            form = BulkUpdateImportForm(request.POST, request.FILES, beneficiary_group=program.beneficiary_group)
+            form = BulkUpdateImportForm(request.POST, request.FILES, program=program)
             if form.is_valid():
                 job = AsyncJob.objects.create(
                     description=form.cleaned_data["description"] or context["title"],
@@ -557,7 +558,7 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
                 return HttpResponseRedirect(reverse("workspace:workspaces_countryasyncjob_changelist"))
 
         else:
-            form = BulkUpdateImportForm(beneficiary_group=program.beneficiary_group)
+            form = BulkUpdateImportForm(program=program)
         context["form"] = form
         return render(request, "workspace/actions/bulk_update_import.html", context)
 

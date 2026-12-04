@@ -16,7 +16,7 @@ def run_batch_postprocessing(
     sync_household_refs: HouseholdRefsSyncer | None = None,
 ) -> dict[str, int]:
     """Apply generated links and batch transformers after record import processing."""
-    if sync_household_refs and batch.program.is_master_detail:
+    if sync_household_refs and not batch.program.is_social_worker_program:
         sync_household_refs(batch)
 
     return {
