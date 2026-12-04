@@ -54,7 +54,7 @@ class RunTransformerForm(forms.Form):
             ]
             return
 
-        if program.is_master_detail:
+        if not program.is_social_worker_program:
             self.fields["apply_to"].choices = [
                 (self.ApplyToOptions.HOUSEHOLDS, self.ApplyToOptions.HOUSEHOLDS.label),
                 (self.ApplyToOptions.INDIVIDUALS, self.ApplyToOptions.INDIVIDUALS.label),
@@ -72,7 +72,7 @@ class RunTransformerForm(forms.Form):
 
         if (
             batch
-            and not batch.program.is_master_detail
+            and batch.program.is_social_worker_program
             and apply_to in (self.ApplyToOptions.HOUSEHOLDS, self.ApplyToOptions.BOTH)
         ):
             self.add_error(
@@ -166,7 +166,7 @@ class CountryTransformerAdmin(WorkspaceModelAdmin):
                     return HttpResponseRedirect(self.get_change_url(request, obj))
 
                 config: dict[str, int] = {"batch_id": batch.pk}
-                if batch.program.is_master_detail and apply_to in (
+                if not batch.program.is_social_worker_program and apply_to in (
                     RunTransformerForm.ApplyToOptions.HOUSEHOLDS,
                     RunTransformerForm.ApplyToOptions.BOTH,
                 ):

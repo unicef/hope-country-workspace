@@ -119,13 +119,7 @@ class Rdp(BaseModel):
         return self.name or f"RDP {self.pk} ({self.country_office})"
 
     def add_beneficiaries(self, pks: list[int], is_household: bool = True) -> None:
-        """Add beneficiaries to this RDP.
-
-        Args:
-            pks: List of beneficiary IDs to add
-            is_household: Value corresponds to BeneficiaryGroup.master_detail field
-
-        """
+        """Add household or individual beneficiaries to this RDP."""
         if not pks:
             return
         beneficiaries = "households" if is_household else "individuals"

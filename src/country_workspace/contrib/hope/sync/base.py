@@ -184,7 +184,7 @@ def sync_entity[T: Model](config: SyncConfig[T], client: HopeClient | None = Non
                         post_process(instance, created)
             except SkipRecordError as e:
                 logger.warning(format_msg("RECORD_SKIPPED", reference_id_val=reference_id_val, error=str(e)))
-            except (DatabaseError, KeyError, AttributeError) as e:
+            except (DatabaseError, KeyError, AttributeError, HopeSyncError) as e:
                 error = format_msg("RECORD_SYNC_FAILURE", reference_id_val=reference_id_val, error=str(e))
                 add_error(stats, error)
                 logger.error(error)

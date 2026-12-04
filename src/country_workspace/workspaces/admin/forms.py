@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, Any, cast
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
-from country_workspace.models import BeneficiaryGroup, Program
+from country_workspace.models import Program
 from country_workspace.workspaces.admin.cleaners.base import BaseActionForm
 from country_workspace.workspaces.validators import ValidatableFileValidator
 
@@ -39,9 +39,9 @@ class BulkUpdateImportForm(forms.Form):
         help_text=".xlsx file with the updates",
     )
 
-    def __init__(self, *args: Any, beneficiary_group: BeneficiaryGroup | None = None, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, program: Program | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        if beneficiary_group and beneficiary_group.master_detail is False:
+        if program and program.is_social_worker_program:
             self.fields["target"].initial = "ind"
             self.fields["target"].help_text = "Only Individual updates are allowed for this program."
             self.fields["target"].widget.attrs.update(
@@ -115,7 +115,7 @@ class BaseImportForm(forms.Form):
             self.fields["household_transformer"].queryset = transformer_qs
             self.fields["individual_transformer"].queryset = transformer_qs
 
-            if program.beneficiary_group and not program.beneficiary_group.master_detail:
+            if program.is_social_worker_program:
                 self.fields.pop("household_mapping", None)
                 self.fields.pop("household_transformer", None)
         else:
@@ -160,17 +160,14 @@ class ImportFileForm(BaseImportForm):
     def __init__(
         self,
         *args: Any,
-        beneficiary_group: BeneficiaryGroup | None = None,
         program: Program | None = None,
         **kwargs: Any,
     ) -> None:
-        kwargs["program"] = program
-
-        super().__init__(*args, **kwargs)
-        if not beneficiary_group:
+        super().__init__(*args, program=program, **kwargs)
+        if not program:
             return
 
-        is_md = beneficiary_group.master_detail
+        is_md = not program.is_social_worker_program
         fields_to_exclude = ("people_prefix",) if is_md else ("household_id_column", "household_label")
         field_cfg = {
             "label": "Individual id column" if is_md else "People id column",
@@ -183,8 +180,10 @@ class ImportFileForm(BaseImportForm):
             ),
         }
 
-        [self.fields.pop(field_name, None) for field_name in fields_to_exclude]
-        [setattr(self.fields["beneficiary_id_column"], attr, v) for attr, v in field_cfg.items()]
+        for field_name in fields_to_exclude:
+            self.fields.pop(field_name, None)
+        for attr, value in field_cfg.items():
+            setattr(self.fields["beneficiary_id_column"], attr, value)
 
 
 class MassDefaultsForm(forms.Form):

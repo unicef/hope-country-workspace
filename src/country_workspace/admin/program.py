@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 @admin.register(Program)
 class ProgramAdmin(SyncAdminMixin, BaseModelAdmin):
-    readonly_fields = ("cleanup_in_progress",)
+    readonly_fields = ("cleanup_in_progress", "is_social_worker_program")
     list_display = (
         "name",
         "sector",
