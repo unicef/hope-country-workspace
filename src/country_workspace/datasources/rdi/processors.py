@@ -118,11 +118,6 @@ def merge_images(
         yield set_pending_files(merged, files)
 
 
-def _reason(error: Exception) -> str | None:
-    """Return the part of `error` worth showing with the row that failed, if any."""
-    return str(error) if isinstance(error, InvalidFlexFileValueError) else None
-
-
 def get_value(row: Record, column_name: str) -> Any:
     if column_name in row:
         return row[column_name]
@@ -216,13 +211,15 @@ def process_households(sheet: Sheet, job: AsyncJob, batch: Batch, config: Config
             )
             materialize_pending_files(household, files)
             mapping[household_key] = household
+        except InvalidFlexFileValueError as e:
+            raise SheetProcessingError(SheetName.HOUSEHOLDS, household_key, str(e)) from e
         except Exception as e:
-            raise SheetProcessingError(SheetName.HOUSEHOLDS, household_key, _reason(e)) from e
+            raise SheetProcessingError(SheetName.HOUSEHOLDS, household_key) from e
 
     return mapping
 
 
-def process_beneficiaries(
+def process_beneficiaries(  # noqa: C901
     sheet: Sheet, job: AsyncJob, batch: Batch, config: Config, household_mapping: Mapping[int, Household] | None = None
 ) -> BeneficiaryImportResult:
     file_name = normalize_file_name(job.file.name)
@@ -291,8 +288,10 @@ def process_beneficiaries(
                 created = True
             # a reused collector keeps the files of the import that created it
             materialize_pending_files(individual, files if created else {})
+        except InvalidFlexFileValueError as e:
+            raise SheetProcessingError(sheet_name, beneficiary_key, str(e)) from e
         except Exception as e:
-            raise SheetProcessingError(sheet_name, beneficiary_key, _reason(e)) from e
+            raise SheetProcessingError(sheet_name, beneficiary_key) from e
 
         mapping[beneficiary_key] = individual
         # index by this sheet's id, which a reused collector does not carry itself

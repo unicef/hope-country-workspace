@@ -12,7 +12,7 @@ from hope_flex_fields.models import DataChecker
 from country_workspace.models import Batch, Household, Individual, Program
 from country_workspace.utils.fields import TO_UPPERCASE_FIELDS, clean_field_names
 from country_workspace.utils.flex_fields import normalize_field_types
-from country_workspace.utils.flex_files import ensure_import_file_values
+from country_workspace.utils.flex_files import validate_import_file_values
 from .account_columns import expand_account_columns
 from .document_columns import expand_document_columns
 from .normalization import get_normalizable_field_types
@@ -172,7 +172,7 @@ def build_import_processor(  # noqa: PLR0913
         if field_types:
             data = normalize_field_types(data, field_types)
         if check_files:
-            ensure_import_file_values(data, get_file_fields())
+            validate_import_file_values(data, get_file_fields())
         return data
 
     return processor

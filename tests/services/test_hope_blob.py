@@ -276,20 +276,22 @@ def test_sync_record_blobs_raises_for_a_reference_owned_by_someone_else(offloade
 
 # ------------------------- values that are not images -------------------------
 
-NOT_IMAGES = ["#VALUE!", "photo.jpg", "flexfile:not-a-uuid", "data:image/png,not-base64"]
 
+@pytest.mark.parametrize(
+    "value",
+    ["#VALUE!", "photo.jpg", "flexfile:not-a-uuid", "data:image/png,not-base64"],
+    ids=["excel_error", "file_name", "malformed_reference", "data_uri_without_base64"],
+)
+def test_sync_record_blobs_raises_before_uploading_when_a_value_is_not_an_image(value: str) -> None:
+    individual = CountryIndividualFactory(household=None, flex_fields={"photo": DATA_URI, "id_image": value})
 
-@pytest.mark.parametrize("value", NOT_IMAGES)
-def test_sync_record_blobs_raises_for_a_value_that_is_not_an_image(value: str) -> None:
-    individual = CountryIndividualFactory(household=None, flex_fields={"photo": value})
-
-    with pytest.raises(InvalidFlexFileValueError, match=r"field 'photo' holds .* which is not an image"):
-        sync_record_blobs(individual, ["photo"])
+    with pytest.raises(InvalidFlexFileValueError, match=r"field 'id_image' holds .* instead of a file$"):
+        sync_record_blobs(individual, ["photo", "id_image"])
 
     assert not HOPE_STORAGE.exists(individual.hope_blob_key("photo"))
 
 
-@pytest.mark.parametrize("value", ["", None])
+@pytest.mark.parametrize("value", ["", None], ids=["empty", "none"])
 def test_sync_record_blobs_skips_an_empty_image(value: str | None) -> None:
     individual = CountryIndividualFactory(household=None, flex_fields={"photo": value})
 
@@ -306,13 +308,13 @@ def test_invalid_image_values_keeps_only_values_that_are_not_images() -> None:
     flex_fields = {
         "empty": "",
         "whitespace": " ",
-        "missing_is_absent": None,
+        "none": None,
         "reference": "flexfile:%s" % uuid4(),
         "legacy": DATA_URI,
-        "excel": "#VALUE!",
-        "name": "photo.jpg",
-        "not_an_image_field": "#VALUE!",
+        "excel_error": "#VALUE!",
+        "file_name": "photo.jpg",
+        "text_field": "#VALUE!",
     }
-    image_fields = {"empty", "whitespace", "missing_is_absent", "absent", "reference", "legacy", "excel", "name"}
+    image_fields = {"empty", "whitespace", "none", "unset", "reference", "legacy", "excel_error", "file_name"}
 
-    assert invalid_image_values(flex_fields, image_fields) == {"excel": "#VALUE!", "name": "photo.jpg"}
+    assert invalid_image_values(flex_fields, image_fields) == {"excel_error": "#VALUE!", "file_name": "photo.jpg"}
