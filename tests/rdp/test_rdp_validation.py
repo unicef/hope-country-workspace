@@ -67,48 +67,43 @@ def test_preflight_errors_master_detail_includes_households_members_and_collecto
     assert any(f"Ind #{collector.pk}" in error and "invalid" in error for error in errors)
 
 
-def _with_image_field(checker) -> None:
+@pytest.fixture
+def photo_batch():
+    """A batch whose Program has a 'photo' image field on both of its checkers."""
     from hope_flex_fields.fields import FlexImageField
-    from testutils.factories import (
-        DataCheckerFieldsetFactory,
-        FieldDefinitionFactory,
-        FieldsetFactory,
-        FlexFieldFactory,
-    )
+    from testutils.factories import CountryBatchFactory, DataCheckerFactory
 
-    fieldset = FieldsetFactory()
-    FlexFieldFactory(fieldset=fieldset, name="photo", definition=FieldDefinitionFactory(field_type=FlexImageField))
-    DataCheckerFieldsetFactory(checker=checker, fieldset=fieldset, prefix="")
+    checker = DataCheckerFactory(fields=[("photo", FlexImageField)])
+    return CountryBatchFactory(program__individual_checker=checker, program__household_checker=checker)
 
 
-def test_preflight_errors_reports_image_fields_that_hold_no_image() -> None:
+def test_preflight_errors_reports_image_fields_that_hold_no_image(photo_batch) -> None:
     from testutils.factories import CountryIndividualFactory
 
-    broken = CountryIndividualFactory(household=None, last_checked=timezone.now(), errors={})
-    _with_image_field(broken.program.individual_checker)
-    type(broken).objects.filter(pk=broken.pk).update(
-        flex_fields={"photo": "#VALUE!"}, last_checked=timezone.now(), errors={}
+    broken, *fine = (
+        CountryIndividualFactory(
+            household=None, batch=photo_batch, last_checked=timezone.now(), errors={}, flex_fields={"photo": value}
+        )
+        for value in (
+            "#VALUE!",
+            "",
+            "flexfile:5b3f8c1e-6a7d-4b9e-9f3a-2c1d0e8f7a6b",
+            "data:image/png;base64,iVBORw0KGgo=",
+        )
     )
-    fine = []
-    for value in ("", "flexfile:5b3f8c1e-6a7d-4b9e-9f3a-2c1d0e8f7a6b", "data:image/png;base64,iVBORw0KGgo="):
-        ind = CountryIndividualFactory(household=None, batch=broken.batch)
-        type(ind).objects.filter(pk=ind.pk).update(flex_fields={"photo": value}, last_checked=timezone.now(), errors={})
-        fine.append(ind)
 
     errors = preflight_errors(pks=[broken.pk, *(ind.pk for ind in fine)], master_detail=False)
 
-    assert errors == [f"Ind #{broken.pk} has an invalid image: field 'photo' holds '#VALUE!'"]
+    assert errors == [f"Ind #{broken.pk}: field 'photo' holds '#VALUE!' instead of a file"]
 
 
-def test_preflight_errors_reports_household_image_fields_that_hold_no_image() -> None:
+def test_preflight_errors_reports_household_image_fields_that_hold_no_image(photo_batch) -> None:
     from testutils.factories import CountryHouseholdFactory
 
-    household = CountryHouseholdFactory(individuals=0, last_checked=timezone.now(), errors={})
-    _with_image_field(household.program.household_checker)
-    type(household).objects.filter(pk=household.pk).update(
-        flex_fields={"photo": "photo.jpg"}, last_checked=timezone.now(), errors={}
+    household = CountryHouseholdFactory(
+        individuals=0, batch=photo_batch, last_checked=timezone.now(), errors={}, flex_fields={"photo": "photo.jpg"}
     )
 
     errors = preflight_errors(pks=[household.pk], master_detail=True)
 
-    assert errors == [f"HH #{household.pk} has an invalid image: field 'photo' holds 'photo.jpg'"]
+    assert errors == [f"HH #{household.pk}: field 'photo' holds 'photo.jpg' instead of a file"]

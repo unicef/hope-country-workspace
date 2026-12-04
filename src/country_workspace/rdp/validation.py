@@ -1,4 +1,5 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
+from functools import cache
 
 from django.db.models import Exists, OuterRef, QuerySet
 from hope_flex_fields.models import DataChecker
@@ -8,7 +9,8 @@ from country_workspace.models import Rdp
 from country_workspace.models.rdp import NON_TERMINAL_RDP_STATUSES
 from country_workspace.workspaces.models import CountryHousehold, CountryIndividual
 from country_workspace.rdp.repository import qs_individuals_for_push
-from country_workspace.services.hope_blob import describe_invalid_image_values, image_field_names, invalid_image_values
+from country_workspace.services.hope_blob import image_field_names, invalid_image_values
+from country_workspace.utils.flex_files import describe_invalid_file_values
 
 
 def _is_valid_row(*, last_checked: object, errors: object) -> bool | None:
@@ -17,17 +19,9 @@ def _is_valid_row(*, last_checked: object, errors: object) -> bool | None:
     return not bool(errors)
 
 
-def _image_fields_by_checker() -> Callable[[int | None], set[str]]:
-    """Return a lookup of the image field names of a checker, loading each checker once."""
-    cache: dict[int | None, set[str]] = {}
-
-    def lookup(checker_id: int | None) -> set[str]:
-        if checker_id not in cache:
-            checker = DataChecker.objects.filter(pk=checker_id).first() if checker_id else None
-            cache[checker_id] = image_field_names(checker) if checker else set()
-        return cache[checker_id]
-
-    return lookup
+def _checker_image_fields(checker_id: int | None) -> set[str]:
+    checker = DataChecker.objects.filter(pk=checker_id).first()
+    return image_field_names(checker) if checker else set()
 
 
 def preflight_errors(
@@ -43,7 +37,7 @@ def preflight_errors(
     if excluded := tuple(exclude_rdp_ids):
         rdp_qs = rdp_qs.exclude(pk__in=excluded)
 
-    image_fields = _image_fields_by_checker()
+    image_fields = cache(_checker_image_fields)
 
     def collect(rows: QuerySet, tag: str) -> list[str]:
         errors: list[str] = []
@@ -55,9 +49,8 @@ def preflight_errors(
                 errors.append(f"{base} invalid")
             if has_rdp:
                 errors.append(f"{base} already in another RDP(s) (open/success)")
-            # Validation accepts any text in an image field; pushed, HOPE would read it as a storage name.
             if invalid := invalid_image_values(flex_fields, image_fields(checker_id)):
-                errors.append(f"{base} has an invalid image: {describe_invalid_image_values(invalid)}")
+                errors.append(f"{base}: {describe_invalid_file_values(invalid)}")
         return errors
 
     def individual_rows() -> QuerySet:

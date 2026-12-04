@@ -444,33 +444,16 @@ def test_push_batched_stops_on_prepare_error(
     post.assert_not_called()
 
 
-def test_push_batched_collects_blob_storage_failure(
-    push_processor: PushProcessor,
-    mocker: MockerFixture,
-) -> None:
-    push_processor.hope_rdi_id = "RID"
-    push_processor.queryset = mocker.MagicMock()
-    push_processor.queryset.iterator.return_value = iter([1])
-    prepare = mocker.Mock(side_effect=BlobStorageError("blob sync failed for CountryHousehold #1"))
-    post = mocker.Mock()
-    process = mocker.Mock()
-
-    push_processor._push_batched("Households", prepare, post, process)
-
-    assert "prepare failed. blob sync failed" in push_processor.total["errors"][0]
-    post.assert_not_called()
-    process.assert_not_called()
-
-
 @pytest.mark.parametrize(
     "error",
     [
-        InvalidFlexFileValueError("CountryIndividual #1: field 'photo' holds '#VALUE!', which is not an image"),
-        MissingFlexFileError("CountryIndividual #1: field 'photo' references missing file flexfile:x"),
+        BlobStorageError("blob sync failed for CountryHousehold #1"),
+        InvalidFlexFileValueError("CountryHousehold #1: field 'photo' holds '#VALUE!' instead of a file"),
+        MissingFlexFileError("CountryHousehold #1: field 'photo' references missing file flexfile:x"),
     ],
-    ids=["invalid_value", "missing_file"],
+    ids=["blob_storage", "invalid_file_value", "missing_file"],
 )
-def test_push_batched_collects_flex_file_failure(
+def test_push_batched_collects_prepare_failure(
     push_processor: PushProcessor,
     mocker: MockerFixture,
     error: Exception,
@@ -480,11 +463,13 @@ def test_push_batched_collects_flex_file_failure(
     push_processor.queryset.iterator.return_value = iter([1])
     prepare = mocker.Mock(side_effect=error)
     post = mocker.Mock()
+    process = mocker.Mock()
 
-    push_processor._push_batched("Individuals", prepare, post, mocker.Mock())
+    push_processor._push_batched("Households", prepare, post, process)
 
-    assert push_processor.total["errors"] == [f"HopePush: Individuals: prepare failed. {error}"]
+    assert push_processor.total["errors"] == [f"HopePush: Households: prepare failed. {error}"]
     post.assert_not_called()
+    process.assert_not_called()
 
 
 def test_push_batched_stops_on_remote_failure(

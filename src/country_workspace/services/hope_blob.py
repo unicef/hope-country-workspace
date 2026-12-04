@@ -24,10 +24,10 @@ from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.storages import HOPE_STORAGE
 from country_workspace.utils.account_attachments import attachment_title, iter_attachment_fields
 from country_workspace.utils.flex_files import (
+    describe_invalid_file_values,
     flex_file_content,
     is_blank_file_value,
     load_flex_files,
-    preview_value,
 )
 
 if TYPE_CHECKING:
@@ -53,19 +53,20 @@ def image_field_names(checker: "DataChecker") -> set[str]:
     return checker.get_file_field_names()
 
 
-def is_stored_image_value(value: Any) -> bool:
-    """Whether `value` is something an image field may hold: nothing, a file reference or a legacy data URI."""
-    return is_blank_file_value(value) or FlexFieldFile.parse_reference(value) is not None or is_data_uri(value)
+def invalid_image_values(flex_fields: Mapping[str, Any], image_fields: Collection[str]) -> dict[str, Any]:
+    """Return the image fields holding something other than nothing, a file reference or a legacy data URI.
 
-
-def invalid_image_values(flex_fields: Mapping[str, Any] | None, image_fields: Collection[str]) -> dict[str, Any]:
-    """Return the image fields of `flex_fields` whose value is not a stored image, keyed by name."""
-    data = flex_fields or {}
-    return {name: value for name in image_fields if not is_stored_image_value(value := data.get(name))}
-
-
-def describe_invalid_image_values(invalid: Mapping[str, Any]) -> str:
-    return "; ".join(f"field {name!r} holds {preview_value(value)}" for name, value in sorted(invalid.items()))
+    Validation accepts any text in an image field, and HOPE would read it as a storage name.
+    """
+    return {
+        name: value
+        for name in image_fields
+        if not (
+            is_blank_file_value(value := flex_fields.get(name))
+            or FlexFieldFile.parse_reference(value) is not None
+            or is_data_uri(value)
+        )
+    }
 
 
 def sync_record_blobs(
@@ -77,14 +78,13 @@ def sync_record_blobs(
 
     Handles both an offloaded `FlexFieldFile` reference and a legacy inline
     data-URI, and returns the blob key for every image field that has a value.
-    An image field holding only whitespace is returned as empty, since HOPE would
-    read the whitespace as a storage name.
+    An image field holding only whitespace is returned as empty.
 
     Raises BlobStorageError when the storage backend is unreachable or fails,
     or when a flex-field contains a malformed base64 payload. Raises
     MissingFlexFileError when a flex-field references a file row the record
-    does not own, and InvalidFlexFileValueError when it holds a value that is
-    neither empty nor an image: sent on, HOPE would read it as a storage name.
+    does not own, and InvalidFlexFileValueError when it holds something else
+    that is not an image (see `invalid_image_values`).
     """
     try:
         return _sync_record_blobs(record, image_fields, only)
@@ -94,20 +94,7 @@ def sync_record_blobs(
         ) from e
 
 
-def _unstored_image(record: "Validable | HopeBlobMixin", name: str, value: Any) -> dict[str, str]:
-    """Return what to send for an image field that holds no image, raising when it holds something else.
-
-    Whitespace is sent as empty, since HOPE would read it as a storage name.
-    """
-    if not is_blank_file_value(value):
-        raise InvalidFlexFileValueError(
-            f"{type(record).__name__} #{record.pk}: {describe_invalid_image_values({name: value})}, "
-            "which is not an image"
-        )
-    return {name: ""} if value else {}
-
-
-def _sync_record_blobs(
+def _sync_record_blobs(  # noqa: C901
     record: "Validable | HopeBlobMixin",
     image_fields: Collection[str],
     only: set[str] | None,
@@ -116,6 +103,10 @@ def _sync_record_blobs(
     result: dict[str, str] = {}
     present: set[str] = set()
     names = [name for name in image_fields if only is None or name in only]
+    if invalid := invalid_image_values(record.flex_fields, names):
+        raise InvalidFlexFileValueError(
+            f"{type(record).__name__} #{record.pk}: {describe_invalid_file_values(invalid)}"
+        )
 
     # Reference fields are loaded together up front, so a record with several
     # offloaded image fields costs one query instead of one per field. Their
@@ -140,7 +131,9 @@ def _sync_record_blobs(
             content = decode_data_uri(value)
             new_hash = hashlib.sha256(content).hexdigest()
         else:
-            result.update(_unstored_image(record, name, value))
+            if value:
+                # only blank values reach here: send whitespace as empty
+                result[name] = ""
             continue
 
         present.add(name)
