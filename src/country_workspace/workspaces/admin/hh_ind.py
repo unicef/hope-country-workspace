@@ -111,7 +111,7 @@ class BeneficiaryBaseAdmin(
         if (
             not (program := self.get_selected_program(request))
             or not program.beneficiary_group
-            or self.model != (CountryHousehold if program.beneficiary_group.master_detail else CountryIndividual)
+            or self.model != (CountryIndividual if program.is_social_worker_program else CountryHousehold)
         ):
             _actions.pop("create_rdp", None)
         return _actions
@@ -153,7 +153,7 @@ class BeneficiaryBaseAdmin(
         queryset: "QuerySet[Beneficiary]",
         rdp: Rdp,
     ) -> "QuerySet[Beneficiary]":
-        if issubclass(self.model, Individual) and rdp.program.is_master_detail:
+        if issubclass(self.model, Individual) and not rdp.program.is_social_worker_program:
             return queryset.filter(household__rdp=rdp)
         return queryset.filter(rdp=rdp)
 
@@ -183,7 +183,7 @@ class BeneficiaryBaseAdmin(
             "title_group_plural": self.title_group_plural,
             "title_member": self.title_member,
             "title_member_plural": self.title_member_plural,
-            "master_detail": program.beneficiary_group.master_detail if program and program.beneficiary_group else None,
+            "master_detail": not program.is_social_worker_program if program else None,
             **kwargs,
             "selected_rdp": rdp,
             "selected_rdp_url": (
@@ -224,7 +224,7 @@ class BeneficiaryBaseAdmin(
         program = state.program
         queryset = (
             program.households.filter(removed=False).prefetch_related("members")
-            if program.beneficiary_group.master_detail
+            if not program.is_social_worker_program
             else program.individuals.filter(removed=False)
         )
         create_validation_jobs(

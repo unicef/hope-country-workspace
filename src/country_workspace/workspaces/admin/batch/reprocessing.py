@@ -221,7 +221,7 @@ def _build_processor(
         return builder(program, mapping_id)
 
     prefix = _clean_prefix(people_prefix)
-    if model is Individual and prefix and batch.source == Batch.BatchSource.RDI and not program.is_master_detail:
+    if model is Individual and prefix and batch.source == Batch.BatchSource.RDI and program.is_social_worker_program:
         return build_import_processor(
             program=program,
             model=model,
@@ -359,7 +359,7 @@ def _resolve_reprocess_config(batch: Batch, config: dict[str, Any]) -> ResolvedR
             config.get("household_mapping_id"),
             "Household mapping",
         )
-        if program.is_master_detail and program.household_checker
+        if not program.is_social_worker_program and program.household_checker
         else (None, None)
     )
 
@@ -423,7 +423,7 @@ def reprocess_batch(job: AsyncJob) -> dict[str, Any]:
     batch_id, batch = _get_batch_from_job(job)
 
     config = _resolve_reprocess_config(batch, job.config)
-    is_master_detail = batch.program.is_master_detail
+    is_master_detail = not batch.program.is_social_worker_program
 
     households, household_count, skipped_households = (
         _active_records(batch.household_set.all()) if is_master_detail else (batch.household_set.none(), 0, 0)
@@ -545,7 +545,7 @@ def apply_batch_transformers(job: AsyncJob) -> dict[str, Any]:
         "batch_name": batch.name,
         "transformed_individuals": transformer_result.get("transformed_individuals", 0),
     }
-    if batch.program.is_master_detail:
+    if not batch.program.is_social_worker_program:
         response["transformed_households"] = transformer_result.get("transformed_households", 0)
 
     logger.info("Batch transformer apply finished: %s", response)

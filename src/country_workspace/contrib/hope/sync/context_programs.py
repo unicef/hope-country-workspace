@@ -12,6 +12,7 @@ from country_workspace.contrib.hope.constants import (
     PEOPLE_CHECKER_NAME,
 )
 from country_workspace.contrib.hope.sync.base import (
+    HopeSyncError,
     SyncConfig,
     SkipRecordError,
     ParamDateName,
@@ -30,7 +31,6 @@ BENEFICIARY_GROUP_FIELDS = (
     "group_label_plural",
     "member_label",
     "member_label_plural",
-    "master_detail",
 )
 
 HOPE_ID = "hope_id"
@@ -108,6 +108,22 @@ def get_should_process_program(programs_limit_to_office: Office | None) -> Calla
     return should_process_program
 
 
+def get_is_social_worker_program(record: dict[str, Any]) -> bool:
+    """Return the social worker program flag from HOPE."""
+    if "is_social_worker_program" in record:
+        value = record["is_social_worker_program"]
+        if not isinstance(value, bool):
+            raise HopeSyncError("Invalid is_social_worker_program value")
+        return value
+
+    # TODO(Vitali): Remove this fallback once HOPE exposes is_social_worker_program.
+    payee_type = record.get("payee_type")
+    name = payee_type.get("name") if isinstance(payee_type, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        raise HopeSyncError("Missing or invalid payee_type.name")
+    return name != "Household"
+
+
 def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
     try:
         office = Office.objects.get(code=record["business_area_code"])
@@ -119,11 +135,19 @@ def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
     except BeneficiaryGroup.DoesNotExist as e:
         raise SkipRecordError("Beneficiary group not found") from e
 
+    is_social_worker_program = get_is_social_worker_program(record)
+    if Program.objects.filter(hope_id=record["id"]).exclude(is_social_worker_program=is_social_worker_program).exists():
+        raise HopeSyncError(
+            f"Program type mismatch: CW is_social_worker_program={not is_social_worker_program}, "
+            f"HOPE is_social_worker_program={is_social_worker_program}"
+        )
+
     return {
         "beneficiary_group": bg,
         "biometric_deduplication_enabled": record["biometric_deduplication_enabled"],
         "code": record["code"],
         "country_office": office,
+        "is_social_worker_program": is_social_worker_program,
         "name": record["name"],
         "start_date": record["start_date"],
         "status": record["status"],
@@ -165,7 +189,7 @@ def post_process_program(program: Program, created: bool) -> None:
 
     program.household_checker = default_checkers.get("hh")
     program.individual_checker = (
-        default_checkers.get("ind") if program.beneficiary_group.master_detail else default_checkers.get("ppl")
+        default_checkers.get("ppl") if program.is_social_worker_program else default_checkers.get("ind")
     )
     if program.household_checker or program.individual_checker:
         update_fields.extend(["household_checker", "individual_checker"])

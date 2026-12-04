@@ -63,7 +63,7 @@ class CountryIndividualAdmin(BeneficiaryBaseAdmin):
         queryset: QuerySet[CountryIndividual],
         rdp: Rdp,
     ) -> QuerySet[CountryIndividual]:
-        if not rdp.program.is_master_detail:
+        if rdp.program.is_social_worker_program:
             return super()._filter_rdp_queryset(request, queryset, rdp)
 
         if (household := self.get_selected_household(request)) and not rdp.households.filter(pk=household.pk).exists():
