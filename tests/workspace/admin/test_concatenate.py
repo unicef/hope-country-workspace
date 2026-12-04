@@ -5,13 +5,13 @@ from unittest.mock import MagicMock
 import pytest
 from pytest_mock import MockerFixture
 
+from country_workspace.workspaces.admin.cleaners.base import update_checksum
 from country_workspace.workspaces.admin.cleaners.concatenate import (
     ConcatenateFieldForm,
     concatenate_field_impl,
     concatenate_value,
     extract_field_names,
     normalize_whitespace,
-    update_checksum,
 )
 
 
@@ -42,6 +42,12 @@ def form_data(**extra: str | bool) -> dict[str, str | bool]:
     }
     base.update(extra)
     return base
+
+
+def test_concatenate_field_form_defaults_to_hope_name_fields():
+    form = ConcatenateFieldForm(checker=MagicMock())
+
+    assert form.fields["pattern"].initial == "{given_name} {middle_name} {family_name}"
 
 
 def test_concatenate_field_form_sets_choices_and_valid_pattern():
