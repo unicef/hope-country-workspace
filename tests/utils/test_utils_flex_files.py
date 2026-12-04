@@ -6,19 +6,21 @@ from django.urls import reverse
 from hope_flex_fields.references import DEFAULT_MIMETYPE, flex_file_src
 from pytest_django import DjangoAssertNumQueries
 
-from country_workspace.exceptions import MissingFlexFileError
+from country_workspace.exceptions import InvalidFlexFileValueError, MissingFlexFileError
 from country_workspace.models import Individual, RdpOperationUnit
 from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.utils.flex_files import (
     FlexFileContent,
     as_data_uri,
     attach_flex_files,
+    describe_invalid_file_values,
     flex_file_content,
     materialize_pending_files,
     pending_marker,
     prefetch_flex_files,
     resolve_flex_file,
     resolve_flex_files,
+    validate_import_file_values,
     write_flex_file,
 )
 from testutils.factories import OcrRdpOperationUnitFactory
@@ -301,3 +303,28 @@ def test_flex_file_src_links_a_reference_to_the_image_view(record_with_photo: In
 )
 def test_flex_file_src_of_non_reference_values(value: str | None, expected: str) -> None:
     assert flex_file_src(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "", " ", pending_marker("photo"), "flexfile:5b3f8c1e-6a7d-4b9e-9f3a-2c1d0e8f7a6b"],
+    ids=["none", "empty", "whitespace", "pending_marker", "reference"],
+)
+def test_validate_import_file_values_accepts_nothing_or_a_file(value: object) -> None:
+    validate_import_file_values({"photo": value}, {"photo", "absent"})
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["#VALUE!", "photo.jpg", "flexfile:not-a-uuid", "data:image/png;base64,iVBORw0KGgo=", ["photo.jpg"]],
+    ids=["excel_error", "file_name", "malformed_reference", "data_uri", "list"],
+)
+def test_validate_import_file_values_rejects_anything_else(value: object) -> None:
+    with pytest.raises(InvalidFlexFileValueError, match=r"^field 'photo' holds .* instead of a file$"):
+        validate_import_file_values({"photo": value, "name": "#VALUE!"}, {"photo"})
+
+
+def test_describe_invalid_file_values_lists_fields_and_cuts_long_values_short() -> None:
+    assert describe_invalid_file_values({"photo": "x" * 500, "id_image": "scan.png"}) == (
+        f"field 'id_image' holds 'scan.png' instead of a file; field 'photo' holds '{'x' * 48}… instead of a file"
+    )

@@ -8,7 +8,12 @@ from django.db.models import QuerySet
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.contrib.hope.rdi import HopeApi, load_mapping_from_api, map_members, map_role_value
-from country_workspace.exceptions import InvalidAccountAttachmentError, RemoteError, RemoteUnavailableError
+from country_workspace.exceptions import (
+    FlexFileError,
+    InvalidAccountAttachmentError,
+    RemoteError,
+    RemoteUnavailableError,
+)
 from country_workspace.rdp.constants import PUSH_BATCH_SIZE
 from country_workspace.rdp.validation import preflight_errors
 from country_workspace.services.hope_blob import (
@@ -323,7 +328,7 @@ class PushProcessor:
         for batch in batched(self.queryset.iterator(chunk_size=PUSH_BATCH_SIZE), PUSH_BATCH_SIZE):
             try:
                 ids, payload = prepare(batch)
-            except (RemoteError, RemoteUnavailableError, InvalidAccountAttachmentError) as e:
+            except (RemoteError, RemoteUnavailableError, InvalidAccountAttachmentError, FlexFileError) as e:
                 self.fail(name, f"prepare failed. {e}")
                 return
             if self.has_errors:

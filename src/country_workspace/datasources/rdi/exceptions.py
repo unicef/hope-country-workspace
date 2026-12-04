@@ -8,13 +8,15 @@ class ColumnConfigurationError(Exception):
 
 
 class SheetProcessingError(Exception):
-    def __init__(self, sheet_name: str, object_id: int) -> None:
-        super().__init__(sheet_name, object_id)
+    def __init__(self, sheet_name: str, object_id: int, reason: str | None = None) -> None:
+        super().__init__(sheet_name, object_id, reason)
         self.sheet_name = sheet_name
         self.object_id = object_id
+        self.reason = reason
 
     def __str__(self) -> str:
-        return f"Failed to process sheet '{self.sheet_name}' at row with object id: {self.object_id}"
+        message = f"Failed to process sheet '{self.sheet_name}' at row with object id: {self.object_id}"
+        return f"{message}: {self.reason}" if self.reason else message
 
 
 class SheetNotFoundError(Exception):

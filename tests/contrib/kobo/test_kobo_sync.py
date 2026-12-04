@@ -187,7 +187,7 @@ def test_create_individuals(mocker: MockerFixture, config: Config) -> None:
     assert individuals == [
         ImportedIndividual(individual=individual_class_mock.return_value, fields=processor_mock.return_value)
     ]
-    build_processor_mock.assert_called_once_with(batch_mock.program, None)
+    build_processor_mock.assert_called_once_with(batch_mock.program, None, check_files=True)
     processor_mock.assert_called_once_with(individual_data)
     get_fullname_key_mock.assert_called_once_with(processor_mock.return_value.keys())
     individual_class_mock.assert_called_once_with(
@@ -390,7 +390,7 @@ def test_create_household(mocker: MockerFixture, config: Config) -> None:
 
     assert household == batch_mock.program.households.create.return_value
     extract_household_data_mock.assert_called_once_with(submission_mock, INDIVIDUAL_RECORDS_FIELD)
-    build_processor_mock.assert_called_once_with(batch_mock.program, None)
+    build_processor_mock.assert_called_once_with(batch_mock.program, None, check_files=True)
     processor_mock.assert_called_once_with(extract_household_data_mock.return_value)
     id_generator_mock.assert_called_once()
     processor_result.__setitem__.assert_called_once_with("household_id", id_generator_mock.return_value)
@@ -414,7 +414,7 @@ def test_create_individuals_passes_mapping_id(mocker: MockerFixture, config: Con
 
     create_individuals(batch_mock, mocker.MagicMock(), submission_mock, config_with_mapping, "asset-id")
 
-    build_processor_mock.assert_called_once_with(batch_mock.program, 99)
+    build_processor_mock.assert_called_once_with(batch_mock.program, 99, check_files=True)
 
 
 def test_create_household_passes_mapping_id(mocker: MockerFixture, config: Config) -> None:
@@ -433,7 +433,7 @@ def test_create_household_passes_mapping_id(mocker: MockerFixture, config: Confi
         "orig",
     )
 
-    build_processor_mock.assert_called_once_with(batch_mock.program, 77)
+    build_processor_mock.assert_called_once_with(batch_mock.program, 77, check_files=True)
 
 
 @pytest.mark.django_db

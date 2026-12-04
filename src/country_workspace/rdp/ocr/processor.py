@@ -3,7 +3,7 @@ from collections.abc import Iterable, Iterator
 from hope_flex_fields.references import parse_reference
 
 from country_workspace.contrib.hope.constants import DOCUMENT_TYPES
-from country_workspace.exceptions import MissingFlexFileError
+from country_workspace.exceptions import FlexFileError
 from country_workspace.models import Individual, RdpOperationUnit
 from country_workspace.services.hope_blob import sync_record_blobs
 
@@ -53,7 +53,7 @@ def build_ocr_document_request(unit: RdpOperationUnit) -> OcrDocumentRequest | N
     image_field = f"{document_type}_image"
     try:
         filename = sync_record_blobs(unit.individual, [image_field], only={image_field}).get(image_field)
-    except MissingFlexFileError:
+    except FlexFileError:
         return None
 
     if not filename:

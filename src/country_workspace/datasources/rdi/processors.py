@@ -8,9 +8,11 @@ from django.db.transaction import atomic
 from hope_smart_import.readers import open_xls_multi, SheetNotError
 from openpyxl import load_workbook
 from openpyxl.drawing.image import Image as RDIImage
+from openpyxl.utils import get_column_letter
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.context import batch_ctx
+from country_workspace.exceptions import InvalidFlexFileValueError
 from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 from country_workspace.models import AsyncJob, Batch, Household, Individual
 from country_workspace.utils.fields import Record, to_reference_key
@@ -73,7 +75,11 @@ def extract_images(
         images: dict[int, dict[int, FlexFileContent]] = defaultdict(dict)
         for rdi_image in worksheet._images:
             row, column = image_location(rdi_image)
-            images[row - 1][column] = image_content(rdi_image)
+            try:
+                images[row - 1][column] = image_content(rdi_image)
+            except (OSError, ValueError) as e:
+                cell = f"{get_column_letter(column + 1)}{row + 1}"
+                raise InvalidFlexFileValueError(f"Sheet '{n}', cell {cell}: the picture cannot be read ({e})") from e
         yield images
 
 
@@ -182,6 +188,7 @@ def process_households(sheet: Sheet, job: AsyncJob, batch: Batch, config: Config
         model=Household,
         mapping_id=household_mapping_id,
         source=Batch.BatchSource.RDI,
+        check_files=True,
     )
 
     job.ensure_not_cancelled(refresh=True)
@@ -204,13 +211,15 @@ def process_households(sheet: Sheet, job: AsyncJob, batch: Batch, config: Config
             )
             materialize_pending_files(household, files)
             mapping[household_key] = household
+        except InvalidFlexFileValueError as e:
+            raise SheetProcessingError(SheetName.HOUSEHOLDS, household_key, str(e)) from e
         except Exception as e:
             raise SheetProcessingError(SheetName.HOUSEHOLDS, household_key) from e
 
     return mapping
 
 
-def process_beneficiaries(
+def process_beneficiaries(  # noqa: C901
     sheet: Sheet, job: AsyncJob, batch: Batch, config: Config, household_mapping: Mapping[int, Household] | None = None
 ) -> BeneficiaryImportResult:
     file_name = normalize_file_name(job.file.name)
@@ -226,6 +235,7 @@ def process_beneficiaries(
         model=Individual,
         mapping_id=individual_mapping_id,
         source=Batch.BatchSource.RDI,
+        check_files=True,
     )
 
     job.ensure_not_cancelled(refresh=True)
@@ -278,6 +288,8 @@ def process_beneficiaries(
                 created = True
             # a reused collector keeps the files of the import that created it
             materialize_pending_files(individual, files if created else {})
+        except InvalidFlexFileValueError as e:
+            raise SheetProcessingError(sheet_name, beneficiary_key, str(e)) from e
         except Exception as e:
             raise SheetProcessingError(sheet_name, beneficiary_key) from e
 
