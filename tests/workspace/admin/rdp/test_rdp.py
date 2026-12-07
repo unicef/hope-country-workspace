@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import pytest
+from django.test import RequestFactory
 from django.urls import NoReverseMatch
 from django.utils import timezone
 from pytest_mock import MockerFixture
@@ -104,6 +105,38 @@ def test_get_queryset(admin_instance, mock_request, mocker: MockerFixture) -> No
     base.assert_called_once_with(mock_request)
     queryset.select_related.assert_called_once_with("program__beneficiary_group")
     queryset.select_related.return_value.filter.assert_called_once_with(program=state.program)
+
+
+@pytest.mark.parametrize(
+    ("is_social_worker_program", "household_permission", "include_household"),
+    [(False, True, True), (False, False, False), (True, True, False)],
+)
+def test_findings_view_household_filter(
+    admin_instance,
+    rf: RequestFactory,
+    rdp: CountryRdp,
+    biometric_operation: RdpOperation,
+    mocker: MockerFixture,
+    is_social_worker_program: bool,
+    household_permission: bool,
+    include_household: bool,
+) -> None:
+    rdp.program.is_social_worker_program = is_social_worker_program
+    rdp.program.beneficiary_group = None
+    rdp.program.save(update_fields=["is_social_worker_program", "beneficiary_group"])
+    mocker.patch.object(admin_instance, "get_queryset", return_value=CountryRdp.objects.filter(pk=rdp.pk))
+    mocker.patch.object(admin_instance, "has_view_permission", return_value=True)
+    mocker.patch.object(admin_instance, "get_common_context", return_value={})
+    admin_instance.admin_site.get_model_admin.side_effect = [
+        mocker.Mock(has_view_permission=mocker.Mock(return_value=True)),
+        mocker.Mock(has_view_permission=mocker.Mock(return_value=household_permission)),
+    ]
+    form = mocker.patch.object(rdp_admin_mod, "RdpFindingsFilterForm", wraps=rdp_admin_mod.RdpFindingsFilterForm)
+
+    response = admin_instance.findings_view(rf.get("/"), rdp.pk, biometric_operation.pk)
+
+    assert response.status_code == 200
+    assert form.call_args.kwargs["include_household"] is include_household
 
 
 def test_operations_display_empty(admin_instance, rdp: CountryRdp) -> None:

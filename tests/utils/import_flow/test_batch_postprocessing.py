@@ -59,14 +59,21 @@ def test_run_batch_postprocessing_skips_household_refs_for_people_only(
     mocker: MockerFixture, import_flow_batch
 ) -> None:
     batch = import_flow_batch
-    batch.program.is_master_detail = False
+    batch.program.is_social_worker_program = True
     sync_household_refs = mocker.MagicMock()
-    mocker.patch(f"{MOD}.sync_collector_links", return_value=0)
-    mocker.patch(f"{MOD}.apply_batch_transformers", return_value={})
+    sync_collector_links = mocker.patch(f"{MOD}.sync_collector_links", return_value=0)
+    apply_batch_transformers = mocker.patch(f"{MOD}.apply_batch_transformers", return_value={})
 
     run_batch_postprocessing(batch, sync_household_refs=sync_household_refs)
 
     sync_household_refs.assert_not_called()
+    sync_collector_links.assert_called_once_with(batch.individuals_qs, program=batch.program)
+    apply_batch_transformers.assert_called_once_with(
+        batch,
+        household_transformer_id=None,
+        individual_transformer_id=None,
+        normalize_types=True,
+    )
 
 
 def test_run_batch_postprocessing_runs_household_refs_before_links_and_transformers(

@@ -7,7 +7,6 @@ from hope_flex_fields.fields import IdentityField
 from openpyxl import Workbook
 from pytest_mock import MockerFixture
 from testutils.factories import BatchFactory, DataCheckerFactory, IndividualFactory, ProgramFactory
-from testutils.factories.program import BeneficiaryGroupFactory
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
@@ -27,7 +26,7 @@ def _mock_bitcaster_dispatch(mocker: MockerFixture):
 
 def test_rdi_people_import_normalizes_numeric_text_fields(tmp_path: Path, user: User, mocker: MockerFixture) -> None:
     program = ProgramFactory(
-        beneficiary_group=BeneficiaryGroupFactory(master_detail=False),
+        is_social_worker_program=True,
         individual_checker=DataCheckerFactory(
             fields=[
                 ("individual_id", forms.CharField),
@@ -97,7 +96,7 @@ def test_rdi_master_detail_import_preserves_reused_collector_reference(
 ) -> None:
     refs = HOUSEHOLD_ROLE_REF_FIELDS
     program = ProgramFactory(
-        beneficiary_group=BeneficiaryGroupFactory(master_detail=True),
+        is_social_worker_program=False,
         household_checker=DataCheckerFactory(
             fields=[(name, forms.CharField) for name in ("household_id", "household_name", "address", *refs)]
         ),

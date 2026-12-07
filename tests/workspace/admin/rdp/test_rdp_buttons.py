@@ -329,7 +329,8 @@ def test_records_button(
     master_detail: bool,
     url_name: str,
 ) -> None:
-    rdp.program.beneficiary_group.master_detail = master_detail
+    rdp.program.is_social_worker_program = not master_detail
+    rdp.program.beneficiary_group = None
     reverse = mocker.patch.object(rdp_admin_mod, "reverse", return_value="/records")
 
     button = admin_instance.records.get_button({"original": rdp})

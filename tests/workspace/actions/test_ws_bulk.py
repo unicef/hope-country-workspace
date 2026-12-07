@@ -19,6 +19,7 @@ from country_workspace.workspaces.admin.cleaners.bulk_update import (
     create_bulk_update_template,
     _get_queryset_with_is_valid_annotation,
 )
+from country_workspace.workspaces.admin.forms import BulkUpdateImportForm
 from tests.extras.testutils.factories import CountryHouseholdFactory
 from tests.workspace.actions import stub
 
@@ -75,7 +76,7 @@ def program(request, office, household_checker, individual_checker):
         individual_checker=individual_checker,
         household_columns="__str__\nid\nxx",
         individual_columns="__str__\nid\nxx",
-        beneficiary_group__master_detail=request.param,
+        is_social_worker_program=not request.param,
     )
 
 
@@ -220,6 +221,14 @@ def test_bulk_update_export(
             assert res.status_code == 302
             job: AsyncJob = household.program.jobs.first()
             job.queue()
+
+
+def test_bulk_update_import_form_without_beneficiary_group(program) -> None:
+    program.beneficiary_group = None
+    target = BulkUpdateImportForm(program=program).fields["target"]
+
+    assert target.initial == ("ind" if program.is_social_worker_program else None)
+    assert bool(target.widget.attrs.get("readonly")) is program.is_social_worker_program
 
 
 def test_bulk_update_import(

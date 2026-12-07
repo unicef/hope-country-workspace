@@ -20,6 +20,9 @@ from country_workspace.exceptions import RemoteError
 from testutils.utils import assert_stdout_contains
 
 
+pytestmark = pytest.mark.django_db
+
+
 def test_safe_get_success(hope_client: HopeClient, records: list[dict]) -> None:
     hope_client.get.return_value = iter(records)
     stats = Stats(add=0, upd=0, errors=[])
@@ -139,8 +142,14 @@ def test_sync_entity_prepare_defaults_empty(
     [
         (SkipRecordError("Test skip"), "Skipped record '1'", False, []),
         (DatabaseError("DB error"), "Failed to sync DB record '1'", True, ["Failed to sync DB record '1': DB error"]),
+        (
+            HopeSyncError("Sync error"),
+            "Failed to sync DB record '1'",
+            True,
+            ["Failed to sync DB record '1': Sync error"],
+        ),
     ],
-    ids=["skip_record", "database_error"],
+    ids=["skip_record", "database_error", "hope_sync_error"],
 )
 def test_sync_entity_errors(
     mock_model: Mock,

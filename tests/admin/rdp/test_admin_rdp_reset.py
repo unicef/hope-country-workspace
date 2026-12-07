@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from django.contrib import admin
 from django.urls import reverse
 from pytest_mock import MockerFixture
 
@@ -26,10 +27,7 @@ def app(django_app_factory: "MixinWithInstanceVariables", admin_user: "User") ->
 def rdp() -> Rdp:
     from testutils.factories import CountryRdpFactory
 
-    return CountryRdpFactory(
-        status=Rdp.PushStatus.SUCCESS,
-        program__beneficiary_group__master_detail=True,
-    )
+    return CountryRdpFactory(status=Rdp.PushStatus.SUCCESS)
 
 
 @pytest.fixture
@@ -49,6 +47,20 @@ def confirm_reset(mocker: MockerFixture):
         "country_workspace.admin.rdp.confirm_action",
         side_effect=lambda _admin, request, action, *_args, **_kwargs: action(request),
     )
+
+
+@pytest.mark.parametrize(
+    ("is_social_worker_program", "model_name"),
+    [(False, "household"), (True, "individual")],
+)
+def test_rdp_records_button(rdp: Rdp, is_social_worker_program: bool, model_name: str) -> None:
+    rdp.program.is_social_worker_program = is_social_worker_program
+    rdp.program.beneficiary_group = None
+    rdp_admin = admin.site.get_model_admin(Rdp)
+
+    button = rdp_admin.records.get_button({"original": rdp})
+
+    assert button.href == f"{reverse(f'admin:country_workspace_{model_name}_changelist')}?rdp__exact={rdp.pk}"
 
 
 def test_rdp_reset_success(app: "CWTestApp", rdp: Rdp, records, confirm_reset) -> None:

@@ -73,8 +73,8 @@ def app(
 )
 def test_configure_hh_columns(app, household: "CountryHousehold", master_detail: bool, should_be_visible: bool):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = master_detail
-    program.beneficiary_group.save()
+    program.is_social_worker_program = not master_detail
+    program.save(update_fields=["is_social_worker_program"])
 
     with select_office(app, program.country_office, program):
         res = app.get(program.get_change_url())
@@ -179,8 +179,6 @@ def test_configure_ind_columns(app, household: "CountryHousehold"):
 
 def test_household_alien_fields_to_ignore_in_choice_dropdown(app, household: "CountryHousehold"):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = True
-    program.beneficiary_group.save()
 
     with select_office(app, program.country_office, program):
         res = app.get(program.get_change_url())
@@ -215,8 +213,6 @@ def test_individual_alien_fields_to_ignore_in_choice_dropdown(app, household: "C
 
 def test_configure_household_alien_fields_to_ignore_add_columns(app, household: "CountryHousehold"):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = True
-    program.beneficiary_group.save()
     program.hh_alien_columns_to_ignore = None
     program.save()
 
@@ -236,8 +232,6 @@ def test_configure_household_alien_fields_to_ignore_add_columns(app, household: 
 
 def test_configure_household_alien_fields_to_ignore_remove_columns(app, household: "CountryHousehold"):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = True
-    program.beneficiary_group.save()
     program.hh_alien_columns_to_ignore = "existing_field_1\nexisting_field_2\nexisting_field_3"
     program.save()
 
@@ -256,8 +250,6 @@ def test_configure_household_alien_fields_to_ignore_remove_columns(app, househol
 
 def test_configure_household_alien_fields_to_ignore_add_and_remove(app, household: "CountryHousehold"):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = True
-    program.beneficiary_group.save()
     program.hh_alien_columns_to_ignore = "keep_this\nremove_this"
     program.save()
 
@@ -337,8 +329,6 @@ def test_configure_individual_alien_fields_to_ignore_add_and_remove(app, househo
 
 def test_configure_alien_fields_removes_all_columns(app, household: "CountryHousehold"):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = True
-    program.beneficiary_group.save()
     program.hh_alien_columns_to_ignore = "only_field"
     program.save()
 
@@ -354,8 +344,6 @@ def test_configure_alien_fields_removes_all_columns(app, household: "CountryHous
 
 def test_configure_alien_fields_no_duplicates(app, household: "CountryHousehold"):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = True
-    program.beneficiary_group.save()
     program.hh_alien_columns_to_ignore = "existing_field"
     program.save()
 
@@ -373,8 +361,8 @@ def test_configure_alien_fields_no_duplicates(app, household: "CountryHousehold"
 
 def test_household_alien_fields_not_visible_when_master_detail_false(app, household: "CountryHousehold"):
     program: "CountryProgram" = household.program
-    program.beneficiary_group.master_detail = False
-    program.beneficiary_group.save()
+    program.is_social_worker_program = True
+    program.save(update_fields=["is_social_worker_program"])
 
     with select_office(app, program.country_office, program):
         res = app.get(program.get_change_url())

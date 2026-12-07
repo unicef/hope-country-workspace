@@ -6,7 +6,7 @@ from pytest_mock import MockerFixture
 from testutils.factories import BatchFactory
 
 from country_workspace.contrib.ona.import_processing import import_submission
-from country_workspace.models import Batch, FlexFieldFile
+from country_workspace.models import FlexFieldFile
 from country_workspace.utils.flex_files import PENDING_PREFIX, FlexFileContent, pending_marker
 
 MEMBER = "individual_questions/individual_details"
@@ -17,11 +17,10 @@ def without_paths(row: dict[str, Any]) -> dict[str, Any]:
     return {key.split("/")[-1]: value for key, value in row.items() if not isinstance(value, list)}
 
 
-@pytest.fixture
-def batch(mocker: MockerFixture) -> Batch:
+@pytest.fixture(autouse=True)
+def mock_processors(mocker: MockerFixture) -> None:
     for name in ("build_household_processor", "build_individual_processor"):
         mocker.patch(f"country_workspace.contrib.ona.import_processing.{name}", return_value=without_paths)
-    return BatchFactory()
 
 
 @pytest.fixture
@@ -51,8 +50,9 @@ def submission() -> dict[str, Any]:
 
 @pytest.mark.django_db
 def test_import_submission_stores_the_files_of_each_record(
-    batch: Batch, files: dict[str, FlexFileContent], submission: dict[str, Any]
+    files: dict[str, FlexFileContent], submission: dict[str, Any]
 ) -> None:
+    batch = BatchFactory()
     import_submission(
         batch=batch,
         submission=submission,
@@ -88,8 +88,9 @@ def test_import_submission_stores_the_files_of_each_record(
 
 @pytest.mark.django_db
 def test_import_submission_resolves_files_of_a_repeat_group_in_people_only_mode(
-    batch: Batch, files: dict[str, FlexFileContent], submission: dict[str, Any]
+    files: dict[str, FlexFileContent], submission: dict[str, Any]
 ) -> None:
+    batch = BatchFactory(program__is_social_worker_program=True)
     import_submission(
         batch=batch,
         submission=submission,

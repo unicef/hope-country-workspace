@@ -116,8 +116,9 @@ def test_latest_clean_biometric_operation_clears_only_members_findings(
 
     rdp = duplicate.operation.rdp
     program = rdp.program
-    program.beneficiary_group.master_detail = master_detail
-    program.beneficiary_group.save(update_fields=["master_detail"])
+    program.is_social_worker_program = not master_detail
+    program.beneficiary_group = None
+    program.save(update_fields=["is_social_worker_program", "beneficiary_group"])
     newer = RdpFactory(program=program, status=Rdp.PushStatus.SUCCESS)
     Rdp.objects.filter(pk=newer.pk).update(push_date=rdp.push_date)
     BiometricRdpOperationFactory(rdp=newer, status=RdpOperation.Status.SUCCESS)
@@ -151,8 +152,8 @@ def test_latest_clean_ocr_operation_requires_individual_unit(
     )
 
     rdp = successful_ocr_operation.rdp
-    rdp.program.beneficiary_group.master_detail = False
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
+    rdp.program.is_social_worker_program = True
+    rdp.program.save(update_fields=["is_social_worker_program"])
     finding = OcrRdpOperationFindingFactory(operation=successful_ocr_operation)
     newer = RdpFactory(program=rdp.program, status=Rdp.PushStatus.SUCCESS)
     newer.individuals.add(finding.individual)
@@ -192,8 +193,6 @@ def test_latest_operation_findings_ignore_unsuccessful_and_cancelled_history(
 
     rdp = duplicate.operation.rdp
     program = rdp.program
-    program.beneficiary_group.master_detail = True
-    program.beneficiary_group.save(update_fields=["master_detail"])
     newer = RdpFactory(program=program, status=rdp_status)
     newer.households.add(duplicate.individual.household)
     BiometricRdpOperationFactory(rdp=newer, status=operation_status)

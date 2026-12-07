@@ -28,7 +28,7 @@ def program(country_office):
     country_office.kobo_country_code = "ABC"
     country_office.save(update_fields=["kobo_country_code"])
 
-    program = CountryProgramFactory(country_office=country_office, beneficiary_group__master_detail=True)
+    program = CountryProgramFactory(country_office=country_office, is_social_worker_program=False)
     program.household_checker = None
     program.individual_checker = None
     program.biometric_deduplication_enabled = True

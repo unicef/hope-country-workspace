@@ -30,7 +30,6 @@ from tests.extras.testutils.factories import (
     FieldsetFactory,
     FlexFieldFactory,
 )
-from tests.extras.testutils.factories.program import BeneficiaryGroupFactory
 from tests.extras.testutils.factories.smart_fields import DataCheckerFactory
 
 CHECKED = timezone.now()
@@ -143,8 +142,7 @@ def test_process_datachecker_change_updates_individuals(ind_datachecker, ind_val
 
 @pytest.fixture
 def people_validated_individuals(people_datachecker):
-    bg = BeneficiaryGroupFactory(master_detail=False)
-    program = ProgramFactory.create(individual_checker=people_datachecker, beneficiary_group=bg)
+    program = ProgramFactory.create(individual_checker=people_datachecker, is_social_worker_program=True)
     batch = BatchFactory.create(program=program)
     validated = IndividualFactory.create_batch(
         3, batch=batch, household=None, errors={}, removed=False, last_checked=CHECKED

@@ -25,8 +25,8 @@ def finding_selection(
 
     rdp = successful_biometric_operation.rdp
     master_detail: bool = request.param
-    rdp.program.beneficiary_group.master_detail = master_detail
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
+    rdp.program.is_social_worker_program = not master_detail
+    rdp.program.save(update_fields=["is_social_worker_program"])
     if master_detail:
         households = HouseholdFactory.create_batch(2, batch__program=rdp.program, individuals=[])
         individuals = [IndividualFactory(household=household) for household in reversed(households)]

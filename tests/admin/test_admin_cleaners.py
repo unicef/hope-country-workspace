@@ -13,7 +13,7 @@ def master_detail(request: pytest.FixtureRequest) -> bool:
 def program(master_detail: bool) -> CountryProgram:
     from testutils.factories import CountryProgramFactory
 
-    return CountryProgramFactory(beneficiary_group__master_detail=master_detail)
+    return CountryProgramFactory(is_social_worker_program=not master_detail)
 
 
 @pytest.fixture

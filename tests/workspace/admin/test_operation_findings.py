@@ -28,7 +28,6 @@ def program() -> Iterator[CountryProgram]:
     from testutils.factories import CountryProgramFactory
 
     program = CountryProgramFactory(
-        beneficiary_group__master_detail=True,
         household_columns="name\noperation_findings",
         individual_columns="name\noperation_findings",
     )
