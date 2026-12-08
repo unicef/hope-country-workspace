@@ -16,8 +16,9 @@ from redis_lock import Lock
 from country_workspace.cache.handlers import suppress_cache_updates
 from country_workspace.cache.manager import cache_manager
 from country_workspace.config.celery import app
-from country_workspace.contrib.dedup_engine import make_biometric_client
+from country_workspace.contrib.dedup_engine import make_biographic_client, make_biometric_client
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
+from country_workspace.exceptions import RemoteError
 from country_workspace.management.commands.sync import run_flex_fields_sync, run_geo_sync, run_program_sync
 from country_workspace.models import AsyncJob, Batch, Rdp, Rdi, Household, Individual, Program
 from country_workspace.models.jobs import GracefulJobCancellationError
@@ -278,6 +279,23 @@ def _cleanup_batches(
     return deleted_counts
 
 
+def _delete_biographic_population(program: Program) -> None:
+    """Remove the biographic population of the program from DedupEngine.
+
+    Without it, Individuals approved before the cleanup would keep matching newly imported ones.
+    """
+    from country_workspace.rdp.deduplication.biographic.remote import program_route
+
+    try:
+        business_area_slug, program_code = program_route(program)
+    except RemoteError:
+        # A Program without a route cannot have been sent to DedupEngine.
+        return
+
+    with make_biographic_client(business_area_slug=business_area_slug, program_code=program_code) as client:
+        client.delete_program()
+
+
 def clean_program_data(job: AsyncJob, batch_size: int = 5) -> dict | None:
     job.ensure_not_cancelled(refresh=True)
     program = job.program
@@ -314,6 +332,8 @@ def clean_program_data(job: AsyncJob, batch_size: int = 5) -> dict | None:
         if current_reference_id != reference_id:
             with make_biometric_client(current_reference_id) as client:
                 client.delete_deduplication_set_group()
+
+        _delete_biographic_population(program)
 
     deleted_counts = {"batches": 0, "households": 0, "individuals": 0, "rdps": 0, "rdis": 0, "jobs": 0}
     batch_ids = list(Batch.objects.filter(program_id=program_id).values_list("id", flat=True))

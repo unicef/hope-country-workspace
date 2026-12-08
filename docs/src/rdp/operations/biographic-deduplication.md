@@ -109,11 +109,8 @@ See **[Operation details](index.md#operation-details)** for the common presentat
 
 ## Clean Program data
 
-!!! warning "Biographic data in DedupEngine is not cleared"
-    **Clean program data** deletes the biometric Deduplication Set Group in DedupEngine, but it cannot do the same for biographic data. DedupEngine has no API to delete or reset the biographic population of a Program: its datasets can only be approved, rejected or canceled one by one, and approved Individuals stay in the Program's index.
+**Clean program data** also removes the biographic population of the Program from DedupEngine, next to the biometric Deduplication Set Group: its datasets, records, findings and search index. Individuals approved before the cleanup are no longer compared with newly imported ones.
 
-    After a Program is cleaned and its data is imported again, new RDPs are therefore still compared with the Individuals approved before the cleanup, which can produce `population` duplicates that no longer exist in Country Workspace.
+The cleanup stops, and the Program stays in the cleanup state, if DedupEngine cannot delete the population, for example while a biographic dataset of the Program is being processed. Retry the cleanup once DedupEngine has finished.
 
-Until DedupEngine provides a group-level reset, the biographic population has to be removed in DedupEngine by its administrators.
-
-Clearing it from Country Workspace requires a group-level reset or delete endpoint in the DedupEngine biographic API, addressed by business area and Program code like the existing dataset endpoints. Once available, it would be called from the Program cleanup job next to the biometric group deletion.
+A Program that DedupEngine does not know, or that has no business area or code, has nothing to remove.

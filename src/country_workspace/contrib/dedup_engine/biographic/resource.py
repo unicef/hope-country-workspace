@@ -1,6 +1,12 @@
 from ..endpoint import Endpoint
-from ..resource import CreateMixin, GenericResource, ListMixin, RetrieveMixin, TIMEOUT
+from ..resource import CreateMixin, DeleteMixin, GenericResource, ListMixin, RetrieveMixin, TIMEOUT
 from . import endpoint, request, response
+
+
+class ProgramItem(
+    GenericResource[endpoint.Program],
+    DeleteMixin,
+): ...
 
 
 class DatasetCollection(

@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from functools import partial
+from http import HTTPStatus
 
 from requests import Session
+from requests.exceptions import HTTPError
 
 from country_workspace.exceptions import RemoteError
 
@@ -24,7 +26,11 @@ class Client(BaseClient):
     program_code: str
     session: Session
     api_root: endpoint.APIRoot
-    dataset_id: str
+    dataset_id: str | None = None
+
+    @property
+    def program_endpoint(self) -> endpoint.Program:
+        return self.api_root.program(self.business_area_slug, self.program_code)
 
     @property
     def datasets_endpoint(self) -> endpoint.Datasets:
@@ -32,6 +38,8 @@ class Client(BaseClient):
 
     @property
     def dataset_endpoint(self) -> endpoint.Dataset:
+        if not self.dataset_id:
+            raise RemoteError("DedupEngine: dataset_id is not set")
         return self.datasets_endpoint.dataset(self.dataset_id)
 
     def create_dataset(self, notification_url: str | None = None) -> response.Dataset:
@@ -97,3 +105,19 @@ class Client(BaseClient):
     def cancel(self) -> response.Dataset:
         action = resource.DatasetAction(self.session, self.dataset_endpoint.cancel)
         return self._request("cancel", action.call)
+
+    def delete_program(self) -> None:
+        """Delete the whole biographic population of the program: its datasets, records, findings and index.
+
+        A program DedupEngine does not know is already clean. A program that is being processed cannot be deleted.
+        """
+        item = resource.ProgramItem(self.session, self.program_endpoint)
+
+        def delete() -> None:
+            try:
+                item.delete()
+            except HTTPError as exc:
+                if getattr(exc.response, "status_code", None) != HTTPStatus.NOT_FOUND:
+                    raise
+
+        self._request("delete_program", delete)

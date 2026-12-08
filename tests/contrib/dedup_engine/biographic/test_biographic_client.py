@@ -161,3 +161,43 @@ def test_malformed_json(client: Client, rsps: responses.RequestsMock) -> None:
 
     with pytest.raises(RemoteError):
         client.retrieve_dataset()
+
+
+PROGRAM = "https://de/api/biographic/afg/prog/"
+
+
+@pytest.mark.parametrize("status", [204, 404])
+def test_delete_program(client: Client, rsps: responses.RequestsMock, status: int) -> None:
+    rsps.delete(PROGRAM, status=status)
+
+    assert client.delete_program() is None
+    assert rsps.calls[0].request.url == PROGRAM
+
+
+def test_delete_program_does_not_need_a_dataset(rsps: responses.RequestsMock) -> None:
+    rsps.delete(PROGRAM, status=204)
+
+    with Session() as session:
+        Client("afg", "prog", session, APIRoot("https://de")).delete_program()
+
+
+def test_delete_program_busy(client: Client, rsps: responses.RequestsMock) -> None:
+    rsps.delete(PROGRAM, status=409)
+
+    with pytest.raises(RemoteError, match="409"):
+        client.delete_program()
+
+
+def test_delete_program_unavailable(client: Client, rsps: responses.RequestsMock) -> None:
+    rsps.delete(PROGRAM, status=503)
+
+    with pytest.raises(RemoteUnavailableError):
+        client.delete_program()
+
+
+def test_dataset_endpoint_requires_a_dataset_id() -> None:
+    with Session() as session:
+        no_dataset = Client("afg", "prog", session, APIRoot("https://de"))
+
+        with pytest.raises(RemoteError, match="dataset_id is not set"):
+            _ = no_dataset.dataset_endpoint
