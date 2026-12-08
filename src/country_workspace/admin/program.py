@@ -22,13 +22,13 @@ if TYPE_CHECKING:
 
 @admin.register(Program)
 class ProgramAdmin(SyncAdminMixin, BaseModelAdmin):
-    readonly_fields = ("cleanup_in_progress", "is_social_worker_program")
+    readonly_fields = ("is_social_worker_program", "cleanup_in_progress")
     list_display = (
         "name",
         "sector",
         "status",
         "enabled",
-        "beneficiary_group",
+        "is_social_worker_program",
         "beneficiary_validator",
         "household_checker",
         "individual_checker",
@@ -39,7 +39,7 @@ class ProgramAdmin(SyncAdminMixin, BaseModelAdmin):
         "status",
         "sector",
         "enabled",
-        "beneficiary_group",
+        "is_social_worker_program",
         "biometric_deduplication_enabled",
         "beneficiary_validator",
         "household_checker",

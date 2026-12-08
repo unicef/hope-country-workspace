@@ -172,9 +172,9 @@ def sync_entity[T: Model](config: SyncConfig[T], client: HopeClient | None = Non
             ):
                 continue
             try:
-                if not (defaults := prepare_defaults(record)):
-                    continue
                 with transaction.atomic():
+                    if not (defaults := prepare_defaults(record)):
+                        continue
                     instance, created = model.objects.update_or_create(
                         defaults=defaults, **{reference_id: reference_id_val}
                     )

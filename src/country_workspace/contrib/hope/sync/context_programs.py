@@ -19,7 +19,7 @@ from country_workspace.contrib.hope.sync.base import (
     sync_entity,
     build_endpoint,
 )
-from country_workspace.models import BeneficiaryGroup, Country, Office, Program
+from country_workspace.models import Batch, BeneficiaryGroup, Country, Office, Program, Rdi, Rdp
 
 MODELS: Final[tuple[type[Model], ...]] = (Office, Program, BeneficiaryGroup)
 """List of models to synchronize."""
@@ -108,22 +108,6 @@ def get_should_process_program(programs_limit_to_office: Office | None) -> Calla
     return should_process_program
 
 
-def get_is_social_worker_program(record: dict[str, Any]) -> bool:
-    """Return the social worker program flag from HOPE."""
-    if "is_social_worker_program" in record:
-        value = record["is_social_worker_program"]
-        if not isinstance(value, bool):
-            raise HopeSyncError("Invalid is_social_worker_program value")
-        return value
-
-    # TODO(Vitali): Remove this fallback once HOPE exposes is_social_worker_program.
-    payee_type = record.get("payee_type")
-    name = payee_type.get("name") if isinstance(payee_type, dict) else None
-    if not isinstance(name, str) or not name.strip():
-        raise HopeSyncError("Missing or invalid payee_type.name")
-    return name != "Household"
-
-
 def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
     try:
         office = Office.objects.get(code=record["business_area_code"])
@@ -135,11 +119,26 @@ def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
     except BeneficiaryGroup.DoesNotExist as e:
         raise SkipRecordError("Beneficiary group not found") from e
 
-    is_social_worker_program = get_is_social_worker_program(record)
-    if Program.objects.filter(hope_id=record["id"]).exclude(is_social_worker_program=is_social_worker_program).exists():
+    is_social_worker_program = record.get("is_social_worker_program")
+    if not isinstance(is_social_worker_program, bool):
+        raise HopeSyncError("Missing or invalid is_social_worker_program value")
+    program = (
+        Program.objects.select_for_update()
+        .filter(hope_id=record["id"])
+        .exclude(is_social_worker_program=is_social_worker_program)
+        .first()
+    )
+    if program is not None and (
+        program.cleanup_in_progress
+        or Batch.objects.filter(program=program).exists()
+        or Rdp.objects.filter(program=program).exists()
+        or Rdi.objects.filter(program=program).exists()
+        or program.jobs.exclude(action="country_workspace.tasks.clean_program_data").exists()
+    ):
         raise HopeSyncError(
-            f"Program type mismatch: CW is_social_worker_program={not is_social_worker_program}, "
-            f"HOPE is_social_worker_program={is_social_worker_program}"
+            f"Program type mismatch: CW is_social_worker_program={program.is_social_worker_program}, "
+            f"HOPE is_social_worker_program={is_social_worker_program}. "
+            "Program has existing data, non-cleanup jobs or cleanup in progress."
         )
 
     return {
@@ -187,7 +186,7 @@ def post_process_program(program: Program, created: bool) -> None:
     default_checkers = get_default_checkers()
     update_fields: list[str] = []
 
-    program.household_checker = default_checkers.get("hh")
+    program.household_checker = None if program.is_social_worker_program else default_checkers.get("hh")
     program.individual_checker = (
         default_checkers.get("ppl") if program.is_social_worker_program else default_checkers.get("ind")
     )
