@@ -50,6 +50,13 @@ class Datasets(Endpoint):
         return Dataset(url_join(self.url, str(dataset_id)))
 
 
+class Program(Endpoint):
+    """The biographic population of one Program, addressed by business area slug and program code."""
+
+
 class APIRoot(Endpoint):
+    def program(self, business_area_slug: str, program_code: str) -> Program:
+        return Program(url_join(self.url, "api", "biographic", business_area_slug, program_code))
+
     def datasets(self, business_area_slug: str, program_code: str) -> Datasets:
-        return Datasets(url_join(self.url, "api", "biographic", business_area_slug, program_code, "datasets"))
+        return Datasets(url_join(self.program(business_area_slug, program_code).url, "datasets"))
