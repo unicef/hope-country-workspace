@@ -19,7 +19,9 @@ from django.urls import NoReverseMatch, reverse
 from django.utils.html import format_html
 from django.utils.safestring import SafeString
 
+from country_workspace.models import Program
 from country_workspace.state import state
+from country_workspace.workspaces.permissions import can_view_admin_link
 from country_workspace.workspaces.templatetags.workspace_app import icon
 
 logger = logging.getLogger(__name__)
@@ -37,9 +39,38 @@ def admin_link_html(url: str, query: str) -> SafeString:
     )
 
 
-def _admin_link(obj: Model | ModelAdmin | str | None, extra: dict[str, Any]) -> tuple[str, str] | None:
-    """Return the admin URL and query for `obj`, or None when the user isn't staff or there is no admin page."""
-    if not (state.request.user.is_staff and obj):
+def _program_of(candidate: Any) -> Program | None:
+    if isinstance(candidate, Program):
+        return candidate
+    program = getattr(candidate, "program", None)
+    return program if isinstance(program, Program) else None
+
+
+def _displayed_program(context: dict[str, Any], obj: Any) -> Program | None:
+    """Return the programme the admin link belongs to, not the one in the session.
+
+    `state.program` comes from a cookie shared by every browser tab, so it can differ from the programme on screen
+    after switching programmes in another tab. The linked `obj` wins, so the permission is checked against the
+    programme the link points to (e.g. the active programme in the user menu). Objects without a programme, like
+    flex fields, fall back to the object being displayed.
+    """
+    for candidate in (obj, context.get("selected_program"), context.get("original")):
+        if (program := _program_of(candidate)) is not None:
+            return program
+    return None
+
+
+def _admin_link(
+    context: dict[str, Any], obj: Model | ModelAdmin | str | None, extra: dict[str, Any]
+) -> tuple[str, str] | None:
+    """Return the admin URL and query for `obj`.
+
+    None when the user isn't staff, lacks the `view_admin_link` permission, or there is no admin page.
+    """
+    if not (obj and state.request.user.is_staff):
+        return None
+    scope = _displayed_program(context, obj) or state.program or state.tenant
+    if not can_view_admin_link(state.request, scope):
         return None
     try:
         if isinstance(obj, Model):
@@ -63,18 +94,18 @@ def _admin_link(obj: Model | ModelAdmin | str | None, extra: dict[str, Any]) -> 
     return None
 
 
-@register.simple_tag()
-def admin_url(obj: Model | ModelAdmin | str | None, **extra: dict[str, Any]) -> str:
-    link = _admin_link(obj, extra)
+@register.simple_tag(takes_context=True)
+def admin_url(context: dict[str, Any], obj: Model | ModelAdmin | str | None, **extra: dict[str, Any]) -> str:
+    link = _admin_link(context, obj, extra)
     if link is None:
         return ""
     return admin_link_html(*link)
 
 
-@register.simple_tag()
-def admin_href(obj: Model | ModelAdmin | str | None, **extra: dict[str, Any]) -> str:
+@register.simple_tag(takes_context=True)
+def admin_href(context: dict[str, Any], obj: Model | ModelAdmin | str | None, **extra: dict[str, Any]) -> str:
     """Return the same admin URL as `admin_url`, without the icon link, for use as a plain href."""
-    link = _admin_link(obj, extra)
+    link = _admin_link(context, obj, extra)
     if link is None:
         return ""
     url, query = link

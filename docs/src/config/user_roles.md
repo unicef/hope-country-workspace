@@ -81,6 +81,10 @@ Result: Jane can collect data only for the Cash Transfer Program in Ukraine offi
 
     Allows users to download, from the programme page, an empty `.xlsx` template built from the programme's data checkers. The file has a `Households` and an `Individuals` sheet (or a single `People` sheet for people-only programmes) and can be shared with the country office, then imported back through **Import Data** without changing the import form defaults.
 
+- **`country_workspace.view_admin_link`** - Can see admin links
+
+    Allows staff users to see the admin link icon (the arrow next to a field label or in the page breadcrumbs) that opens the related object in the Django admin. Users without this permission don't see the link, even if they are staff.
+
 ### Beneficiary (Household/Individual) Permissions
 
 - **`workspaces.validate_beneficiary`** - Can validate Beneficiary Records

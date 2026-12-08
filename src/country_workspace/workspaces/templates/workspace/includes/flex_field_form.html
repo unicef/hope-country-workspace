@@ -17,9 +17,7 @@
                 {% endif %}
             </td>
             <td>
-                {% if perms.hope_flex_fields.can_change_flexfield %}
-                    {% admin_url field.field.flex_field %}
-                {% endif %}
+                {% admin_url field.field.flex_field %}
             </td>
         </tr>
     {% endfor %}
