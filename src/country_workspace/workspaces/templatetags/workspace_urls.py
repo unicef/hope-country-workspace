@@ -47,12 +47,14 @@ def _program_of(candidate: Any) -> Program | None:
 
 
 def _displayed_program(context: dict[str, Any], obj: Any) -> Program | None:
-    """Return the programme the page is showing, not the one in the session.
+    """Return the programme the admin link belongs to, not the one in the session.
 
-    `state.program` comes from a cookie shared by every browser tab, so it can differ from the programme of the
-    object on screen after switching programmes in another tab.
+    `state.program` comes from a cookie shared by every browser tab, so it can differ from the programme on screen
+    after switching programmes in another tab. The linked `obj` wins, so the permission is checked against the
+    programme the link points to (e.g. the active programme in the user menu). Objects without a programme, like
+    flex fields, fall back to the object being displayed.
     """
-    for candidate in (context.get("selected_program"), context.get("original"), obj):
+    for candidate in (obj, context.get("selected_program"), context.get("original")):
         if (program := _program_of(candidate)) is not None:
             return program
     return None

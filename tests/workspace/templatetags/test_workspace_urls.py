@@ -118,6 +118,22 @@ def test_admin_url_checks_permission_against_the_linked_program(
     user.has_perm.assert_called_once_with("country_workspace.view_admin_link", program)
 
 
+def test_admin_url_linked_program_wins_over_the_displayed_one(
+    user: User, mocker: MockerFixture, reverse_mock: MockType, options: Options
+) -> None:
+    linked = mocker.Mock(spec=Program)
+    linked._meta = options
+    context = {
+        "selected_program": mocker.Mock(spec=Program),
+        "original": mocker.Mock(program=mocker.Mock(spec=Program)),
+    }
+    user.is_staff = True
+
+    admin_href(context, linked)
+
+    user.has_perm.assert_called_once_with("country_workspace.view_admin_link", linked)
+
+
 @pytest.mark.parametrize("has_proxy", [True, False])
 def test_admin_url_user_is_staff_model_passed(
     has_proxy: bool, user: User, model: Model, options: Options, reverse_mock: MockType
