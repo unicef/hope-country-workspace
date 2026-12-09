@@ -9,6 +9,7 @@ from django.contrib import messages
 from django.http import HttpRequest
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
+from hope_sync import Stats
 from strategy_field.utils import fqn
 
 from country_workspace.models import AsyncJob
@@ -39,12 +40,6 @@ class SyncAdminConfig(TypedDict):
     targets: list[TargetConfig]
 
 
-class Stats(TypedDict):
-    errors: list[str]
-    add: int
-    upd: int
-
-
 class SyncAdminMixin(ExtraButtonsMixin):
     sync_config: SyncAdminConfig
 
@@ -73,7 +68,8 @@ class SyncAdminMixin(ExtraButtonsMixin):
             self.message_user(request, " | ".join(errors), level=messages.ERROR)
         else:
             summary = " | ".join(
-                f"{t}: {s['add']} created - {s['upd']} updated" if s else "" for t, s in totals.items()
+                f"{t}: {s['add']} created - {s['upd']} updated - {s.get('skip', 0)} skipped" if s else ""
+                for t, s in totals.items()
             )
             self.message_user(request, summary, level=messages.SUCCESS)
 

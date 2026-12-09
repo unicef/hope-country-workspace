@@ -66,3 +66,35 @@ Admin › CONTRIBUTED SERVICE | AURORA › Registrations
 ```
 
 Click the **[Sync]** button to sync Aurora registrations.
+
+---
+
+## How the sync works (for developers)
+
+The sync from HOPE and Aurora is built on the [hope-sync](https://github.com/unicef/hope-sync) library.
+Each synced entity is described once as a `SyncMapping`: the remote endpoint, the local model, how fields are
+copied, and how foreign keys and many-to-many relations are found. The library's engine does the fetching,
+delta sync, locking, upserts and error collection.
+
+| Module | Mappings |
+|---|---|
+| `contrib/hope/sync/context_programs.py` | Offices, beneficiary groups, programmes |
+| `contrib/hope/sync/context_geo.py` | Countries, admin area types, admin areas |
+| `contrib/aurora/context_aurora.py` | Aurora projects, registrations |
+
+`utils/sync_engine.py` connects the library to HCW:
+
+- the start time of the last successful sync of each model is kept in its `SyncLog` row (the one with no name and
+  no object), and the incremental sync asks the source only for records changed since that date. The start time is
+  used, not the end time, so records changed while a sync was running are fetched again next time;
+- a failed sync raises `HopeSyncError` and is not recorded, so the next incremental sync fetches the same records again.
+
+A record whose beneficiary group, country, area type or project is not found locally fails, and the whole sync is
+reported as failed after the other records are processed; sync the entity it depends on first, then sync again.
+The same applies to a record missing a required field.
+
+Some records are skipped on purpose instead, logged and counted as "skipped" in the sync result:
+
+- programmes whose office is not in HCW, because inactive offices are not synced;
+- Aurora registrations whose project URL cannot be read;
+- area and area type parents that are not found keep their current parent.
