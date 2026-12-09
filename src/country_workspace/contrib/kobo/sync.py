@@ -37,6 +37,7 @@ from country_workspace.utils.import_flow import (
     build_import_processor,
     get_or_create_collector,
     run_batch_postprocessing,
+    validate_import_files,
 )
 from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.utils.sync_log import get_kobo_sync_log_name
@@ -114,14 +115,13 @@ def normalize_json(data: dict[str, Any]) -> dict[str, Any]:
 type Raw = dict[str, Any]
 
 
-def build_household_processor(  # noqa: PLR0913
+def build_household_processor(
     program: Program,
     mapping_id: int | None,
     *,
     apply_defaults: bool = True,
     apply_mapping: bool = True,
     post_processors: Iterable[Callable[[Raw], Raw]] | None = None,
-    check_files: bool = False,
 ) -> Callable[[Raw], Raw]:
     return cast(
         "Callable[[Raw], Raw]",
@@ -135,19 +135,17 @@ def build_household_processor(  # noqa: PLR0913
             apply_defaults=apply_defaults,
             apply_mapping=apply_mapping,
             source=Batch.BatchSource.KOBO,
-            check_files=check_files,
         ),
     )
 
 
-def build_individual_processor(  # noqa: PLR0913
+def build_individual_processor(
     program: Program,
     mapping_id: int | None,
     *,
     apply_defaults: bool = True,
     apply_mapping: bool = True,
     post_processors: Iterable[Callable[[Raw], Raw]] | None = None,
-    check_files: bool = False,
 ) -> Callable[[Raw], Raw]:
     return cast(
         "Callable[[Raw], Raw]",
@@ -161,7 +159,6 @@ def build_individual_processor(  # noqa: PLR0913
             apply_defaults=apply_defaults,
             apply_mapping=apply_mapping,
             source=Batch.BatchSource.KOBO,
-            check_files=check_files,
         ),
     )
 
@@ -202,7 +199,6 @@ def create_individuals(  # noqa: PLR0913
         individual_fields = build_individual_processor(
             batch.program,
             individual_mapping_id,
-            check_files=True,
         )(raw_individual)
         fullname = get_fullname_key(cast("Iterable[str]", individual_fields.keys()))
         name = individual_fields.get(fullname, "") if fullname else ""
@@ -220,6 +216,7 @@ def create_individuals(  # noqa: PLR0913
             )
             individuals.append(ImportedIndividual(individual=individual, fields=individual_fields, created=created))
         else:
+            validate_import_files(batch.program, Individual, individual_fields)
             individual = Individual(
                 batch=batch,
                 household=household,
@@ -248,8 +245,8 @@ def create_household(
     household_fields = build_household_processor(
         batch.program,
         household_mapping_id,
-        check_files=True,
     )(raw_household_fields)
+    validate_import_files(batch.program, Household, household_fields)
     household_fields["household_id"] = id_generator()
     household = cast(
         "Household",

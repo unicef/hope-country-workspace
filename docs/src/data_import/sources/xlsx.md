@@ -56,7 +56,7 @@ Images can be embedded directly in the workbook and imported as field values.
 
 Place each image in the row of the corresponding beneficiary and anchor its top-left corner inside the target column. The column must match an image field in the Program's DataChecker, either directly or through a **[Mapping Importer](../mapping_transformers.md#mapping-importers)**. During import, Country Workspace extracts the image and uses it as the value of the corresponding field.
 
-Insert pictures with Excel's **Place over Cells** option. A picture inserted with **Place in Cell** is not read as an image: its cell holds `#VALUE!`. An image column must hold either an embedded picture or nothing. Any other value, such as `#VALUE!` or a file name, fails the import and names the row and field.
+Insert pictures with Excel's **Place over Cells** option. A picture inserted with **Place in Cell** is not read as an image: its cell holds `#VALUE!`. An image column must hold either an embedded picture or nothing. Any other value, such as `#VALUE!` or a file name, fails the import and names the row and field. A picture that cannot be read, because it is damaged or in a format such as WMF, also fails the import and names its cell: save it as PNG or JPEG.
 
 Alternatively, pictures can be added after the workbook has been imported by using the **Import pictures** action on the resulting Batch. See **[Import pictures](../picture_import.md)**.
 

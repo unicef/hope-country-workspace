@@ -5,6 +5,8 @@ from django.db import connection
 
 from country_workspace.models import Batch, Individual, Program
 
+from .records import validate_import_files
+
 COLLECTOR_HASH_FIELDS: tuple[str, ...] = (
     "given_name",
     "middle_name",
@@ -66,6 +68,9 @@ def get_or_create_collector(  # noqa: PLR0913
     every later import; its data is never modified. The record is created with
     ``household=None`` — linkage to households happens exclusively through the
     primary/alternate collector role reference fields.
+
+    Raises InvalidFlexFileValueError when the collector is created and one of
+    its file fields holds something other than a file (see `validate_import_files`).
     """
     identity_hash = compute_collector_hash(individual_fields)
     if identity_hash is not None:
@@ -79,6 +84,7 @@ def get_or_create_collector(  # noqa: PLR0913
         )
         if existing is not None:
             return existing, False
+    validate_import_files(program, Individual, individual_fields)
     return (
         Individual.objects.create(
             batch=batch,

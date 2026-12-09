@@ -38,6 +38,7 @@ from country_workspace.utils.import_flow import (
     build_import_processor,
     get_or_create_collector,
     run_batch_postprocessing,
+    validate_import_files,
 )
 from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
@@ -327,7 +328,6 @@ def create_individual(  # noqa: PLR0913
     individual_row_processor = build_individual_processor(
         batch.program,
         mapping_id=config.get("individual_mapping_id"),
-        check_files=True,
     )
     individual_fields = individual_row_processor(row)
 
@@ -340,6 +340,7 @@ def create_individual(  # noqa: PLR0913
             originating_id=originating_id,
         )
     else:
+        validate_import_files(batch.program, Individual, individual_fields)
         individual = Individual.objects.create(
             batch_id=batch.pk,
             name="",
@@ -407,10 +408,10 @@ def create_household(  # noqa: PLR0913
     household_row_processor = build_household_processor(
         batch.program,
         mapping_id=config.get("household_mapping_id"),
-        check_files=True,
     )
 
     flex_fields = household_row_processor(row)
+    validate_import_files(batch.program, Household, flex_fields)
     flex_fields["household_id"] = batch.household_set.count() + 1
 
     household = Household.objects.create(
@@ -453,8 +454,6 @@ def get_ona_originating_id(submission: Mapping[str, Any]) -> str:
 def build_individual_processor(
     program: Program,
     mapping_id: int | None = None,
-    *,
-    check_files: bool = False,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     return build_import_processor(
         program=program,
@@ -464,15 +463,12 @@ def build_individual_processor(
         pre_processors=(flatten_ona_data, filter_ona_sys_fields, normalize_ona_field_names),
         post_processors=(),
         source=Batch.BatchSource.ONA,
-        check_files=check_files,
     )
 
 
 def build_household_processor(
     program: Program,
     mapping_id: int | None = None,
-    *,
-    check_files: bool = False,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     return build_import_processor(
         program=program,
@@ -482,7 +478,6 @@ def build_household_processor(
         pre_processors=(flatten_ona_data, filter_ona_sys_fields, normalize_ona_field_names),
         post_processors=(),
         source=Batch.BatchSource.ONA,
-        check_files=check_files,
     )
 
 

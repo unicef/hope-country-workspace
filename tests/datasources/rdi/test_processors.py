@@ -2,9 +2,12 @@ from collections.abc import Mapping
 from datetime import date, datetime, timezone
 from io import BytesIO
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
+from openpyxl import load_workbook
 from openpyxl.drawing.image import Image as RDIImage
+from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
 from pytest_mock import MockerFixture
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
@@ -317,7 +320,6 @@ def test_process_households(
         model=Household,
         mapping_id=config.get("household_mapping_id"),
         source=Batch.BatchSource.RDI,
-        check_files=True,
     )
     processor_mock.assert_has_calls([mocker.call(row) for row in household_sheet])
 
@@ -391,7 +393,6 @@ def test_process_beneficiaries_with_households(
         model=Individual,
         mapping_id=config.get("individual_mapping_id"),
         source=Batch.BatchSource.RDI,
-        check_files=True,
     )
     processor_mock.assert_has_calls([mocker.call(row) for row in individual_sheet])
 
@@ -696,7 +697,6 @@ def test_process_beneficiaries_people_only(
         model=Individual,
         mapping_id=config.get("individual_mapping_id"),
         source=Batch.BatchSource.RDI,
-        check_files=True,
     )
 
     expected_calls = []
@@ -920,6 +920,45 @@ def test_extract_images_names_the_cell_of_a_picture_that_cannot_be_read(
     expected = r"Sheet 'first', cell A2: the picture cannot be read \(broken\)"
     with pytest.raises(InvalidFlexFileValueError, match=expected):
         list(extract_images(workbook_with_image, "first"))
+
+
+def damage_pictures(path: str) -> None:
+    """Replace the bytes of every picture of the xlsx at `path` with bytes no image library reads."""
+    with ZipFile(path) as source:
+        members = [(info, source.read(info)) for info in source.infolist()]
+    with ZipFile(path, "w") as target:
+        for info, content in members:
+            target.writestr(info, b"not an image" if info.filename.startswith("xl/media/") else content)
+
+
+@pytest.mark.filterwarnings("ignore:The image .* will be removed")
+def test_extract_images_names_the_cell_of_a_picture_openpyxl_drops(workbook_with_image: str) -> None:
+    damage_pictures(workbook_with_image)
+
+    with pytest.raises(InvalidFlexFileValueError, match=r"^Sheet 'first', cell A2: the picture cannot be read"):
+        list(extract_images(workbook_with_image, "first"))
+
+
+@pytest.mark.filterwarnings("ignore:DrawingML support is incomplete")
+def test_extract_images_reports_a_drawing_openpyxl_cannot_parse(
+    mocker: MockerFixture, workbook_with_image: str
+) -> None:
+    mocker.patch.object(SpreadsheetDrawing, "from_tree", side_effect=TypeError)
+
+    with pytest.raises(InvalidFlexFileValueError, match=r"^Sheet 'first': the pictures of a drawing cannot be read$"):
+        list(extract_images(workbook_with_image, "first"))
+
+
+def test_extract_images_ignores_the_pictures_of_other_sheets(workbook_with_image: str) -> None:
+    workbook = load_workbook(workbook_with_image)
+    workbook.create_sheet("second")
+    workbook.save(workbook_with_image)
+    damage_pictures(workbook_with_image)
+
+    with pytest.warns(UserWarning, match="will be removed"):
+        (images,) = extract_images(workbook_with_image, "second")
+
+    assert images == {}
 
 
 def test_merge_images_replaces_the_cell_with_a_marker(photo_content: FlexFileContent) -> None:

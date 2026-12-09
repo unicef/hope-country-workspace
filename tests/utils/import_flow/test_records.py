@@ -20,6 +20,7 @@ from country_workspace.utils.import_flow.records import (
     get_ignored_fields,
     import_processor_context,
     process_import_record,
+    validate_import_files,
 )
 
 
@@ -397,29 +398,18 @@ def test_import_processor_context_resets_after_exception(mocker: MockerFixture, 
 def program_with_photo(mocker: MockerFixture):
     program = mocker.MagicMock()
     program.get_checker_for.return_value.get_file_field_names.return_value = {"photo"}
-    mocker.patch(f"{MOD}.process_import_record", side_effect=lambda raw, **_: dict(raw))
-    mocker.patch(f"{MOD}._get_field_types", return_value={})
     return program
 
 
-def test_build_import_processor_rejects_a_file_field_without_a_file(program_with_photo) -> None:
-    processor = build_import_processor(program=program_with_photo, model=Individual, check_files=True)
+def test_validate_import_files_rejects_a_file_field_without_a_file(program_with_photo) -> None:
+    validate_import_files(program_with_photo, Individual, {"photo": ""})
 
-    assert processor({"photo": ""}) == {"photo": ""}
     with pytest.raises(InvalidFlexFileValueError, match="field 'photo' holds '#VALUE!'"):
-        processor({"photo": "#VALUE!"})
+        validate_import_files(program_with_photo, Individual, {"photo": "#VALUE!"})
+    program_with_photo.get_checker_for.assert_called_with(Individual)
 
 
-def test_build_import_processor_leaves_file_fields_unchecked_by_default(program_with_photo) -> None:
-    processor = build_import_processor(program=program_with_photo, model=Individual)
+def test_validate_import_files_without_a_checker_checks_nothing(program_with_photo) -> None:
+    program_with_photo.get_checker_for.return_value = None
 
-    assert processor({"photo": "#VALUE!"}) == {"photo": "#VALUE!"}
-
-
-def test_build_import_processor_reads_file_fields_once(program_with_photo) -> None:
-    processor = build_import_processor(program=program_with_photo, model=Individual, check_files=True)
-
-    processor({"photo": ""})
-    processor({"photo": None})
-
-    program_with_photo.get_checker_for.return_value.get_file_field_names.assert_called_once_with()
+    validate_import_files(program_with_photo, Household, {"photo": "#VALUE!"})

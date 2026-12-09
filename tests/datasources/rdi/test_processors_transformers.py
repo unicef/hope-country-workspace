@@ -40,7 +40,6 @@ def test_process_households_uses_mapping_id(mocker: MockerFixture) -> None:
         model=processors.Household,
         mapping_id=1,
         source=processors.Batch.BatchSource.RDI,
-        check_files=True,
     )
 
 
@@ -59,7 +58,6 @@ def test_process_beneficiaries_uses_mapping_id(mocker: MockerFixture) -> None:
         model=processors.Individual,
         mapping_id=5,
         source=processors.Batch.BatchSource.RDI,
-        check_files=True,
     )
 
 
