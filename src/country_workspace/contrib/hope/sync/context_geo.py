@@ -23,7 +23,9 @@ def _endpoint(path: str) -> Endpoint:
 
 def _parent() -> ForeignKey:
     """Tree parent, linked after the whole sync because it may arrive later in the same run."""
-    return ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True, deferred_errors=(InvalidMove,))
+    return ForeignKey(
+        SELF, source="parent", lookup="hope_id", deferred=True, on_missing="skip", deferred_errors=(InvalidMove,)
+    )
 
 
 _VALIDITY: Final = {

@@ -27,8 +27,8 @@ class SyncLogStore:
             .first()
         )
 
-    def register_sync(self, model: type[Model]) -> None:
-        SyncLog.objects.register_sync(model)
+    def register_sync(self, model: type[Model], at: datetime) -> None:
+        SyncLog.objects.register_sync(model, at=at)
 
 
 def make_engine(client: Client, source: str) -> SyncEngine:

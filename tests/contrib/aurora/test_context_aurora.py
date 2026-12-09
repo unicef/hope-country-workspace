@@ -71,7 +71,7 @@ def test_sync_projects_creates_and_updates(db: Any, aurora: Mock) -> None:
 
     stats = sync_projects()
 
-    assert stats == {"errors": [], "add": 1, "upd": 1}
+    assert stats == {"errors": [], "add": 1, "upd": 1, "skip": 0}
     assert Project.objects.get(reference_pk=1).name == "New"
     existing.refresh_from_db()
     assert existing.name == "Renamed"
@@ -85,24 +85,32 @@ def test_sync_registrations_links_project(db: Any, aurora: Mock) -> None:
 
     stats = sync_registrations()
 
-    assert stats == {"errors": [], "add": 1, "upd": 0}
+    assert stats == {"errors": [], "add": 1, "upd": 0, "skip": 0}
     registration = Registration.objects.get(reference_pk=3)
     assert (registration.name, registration.project) == ("Reg", project)
 
 
 @pytest.mark.parametrize(
     "project_url",
-    ["https://aurora.org/api/project/99/", "not-a-valid-url", None],
-    ids=["unknown-project", "invalid-url", "null"],
+    ["https://aurora.org/api/project/99/", None],
+    ids=["unknown-project", "null"],
 )
-def test_sync_registrations_skips_without_project(db: Any, aurora: Mock, project_url: str | None) -> None:
+def test_sync_registrations_without_project_fails(db: Any, aurora: Mock, project_url: str | None) -> None:
     aurora.records["registration"] = [{"id": 3, "name": "Reg", "project": project_url}]
 
-    stats = sync_registrations()
+    with pytest.raises(HopeSyncError, match="Project not found"):
+        sync_registrations()
 
-    assert stats == {"errors": [], "add": 0, "upd": 0}
     assert not Registration.objects.exists()
-    assert _last_sync(Registration) is not None  # a skipped record does not fail the sync
+    assert _last_sync(Registration) is None  # not registered, so the next delta sync fetches it again
+
+
+def test_sync_registrations_skips_invalid_project_url(db: Any, aurora: Mock) -> None:
+    aurora.records["registration"] = [{"id": 3, "name": "Reg", "project": "not-a-valid-url"}]
+
+    assert sync_registrations() == {"errors": [], "add": 0, "upd": 0, "skip": 1}
+    assert not Registration.objects.exists()
+    assert _last_sync(Registration) is not None
 
 
 @pytest.mark.parametrize(
@@ -124,7 +132,7 @@ def test_sync_registrations_missing_key_fails(db: Any, aurora: Mock, record: dic
 def test_record_without_id_is_ignored(db: Any, aurora: Mock) -> None:
     aurora.records["project"] = [{"name": "No id"}]
 
-    assert sync_projects() == {"errors": [], "add": 0, "upd": 0}
+    assert sync_projects() == {"errors": [], "add": 0, "upd": 0, "skip": 0}
     assert not Project.objects.exists()
 
 
@@ -142,6 +150,6 @@ def test_existing_registration_is_moved_to_new_project(db: Any, aurora: Mock) ->
     target = ProjectFactory(reference_pk=8)
     aurora.records["registration"] = [{"id": 3, "name": "Reg", "project": "https://aurora.org/api/project/8"}]
 
-    assert sync_registrations() == {"errors": [], "add": 0, "upd": 1}
+    assert sync_registrations() == {"errors": [], "add": 0, "upd": 1, "skip": 0}
     registration.refresh_from_db()
     assert registration.project == target

@@ -59,7 +59,7 @@ def test_sync_countries(db: Any, hope: Mock) -> None:
         {"id": "c2", "name": "Renamed", "iso_code2": "BB", "iso_code3": "BBB"},
     ]
 
-    assert sync_countries() == {"errors": [], "add": 1, "upd": 1}
+    assert sync_countries() == {"errors": [], "add": 1, "upd": 1, "skip": 0}
     assert Country.objects.filter(hope_id="c1", name="Aland", iso_code2="AA", iso_code3="AAA").exists()
     existing.refresh_from_db()
     assert existing.name == "Renamed"
@@ -72,17 +72,18 @@ def test_sync_area_types(db: Any, hope: Mock) -> None:
         _area_type("root", "c1"),
     ]
 
-    assert sync_area_types() == {"errors": [], "add": 2, "upd": 0}
+    assert sync_area_types() == {"errors": [], "add": 2, "upd": 0, "skip": 0}
     root, child = AreaType.objects.get(hope_id="root"), AreaType.objects.get(hope_id="child")
     assert (root.country, root.area_level, root.extras, root.parent) == (country, 1, {}, None)
     assert (child.country, child.area_level, child.extras, child.parent) == (country, 2, {"foo": "bar"}, root)
     assert list(child.get_ancestors()) == [root]  # the tree was rebuilt
 
 
-def test_sync_area_types_skips_unknown_country(db: Any, hope: Mock) -> None:
+def test_sync_area_types_unknown_country_fails(db: Any, hope: Mock) -> None:
     hope.records["areatypes"] = [_area_type("t1", "unknown")]
 
-    assert sync_area_types() == {"errors": [], "add": 0, "upd": 0}
+    with pytest.raises(HopeSyncError, match="'t1': country: Country not found"):
+        sync_area_types()
     assert not AreaType.objects.exists()
 
 
@@ -93,17 +94,18 @@ def test_sync_areas(db: Any, hope: Mock) -> None:
         _area("child", "t1", parent="root", p_code="P1", valid_until="2030-01-01T00:00:00Z"),
     ]
 
-    assert sync_areas() == {"errors": [], "add": 2, "upd": 0}
+    assert sync_areas() == {"errors": [], "add": 2, "upd": 0, "skip": 0}
     root, child = Area.objects.get(hope_id="root"), Area.objects.get(hope_id="child")
     assert (child.area_type, child.p_code, child.parent) == (area_type, "P1", root)
     assert child.valid_until == datetime(2030, 1, 1, tzinfo=UTC)
     assert list(root.get_descendants()) == [child]
 
 
-def test_sync_areas_skips_unknown_area_type(db: Any, hope: Mock) -> None:
+def test_sync_areas_unknown_area_type_fails(db: Any, hope: Mock) -> None:
     hope.records["areas"] = [_area("a1", "unknown")]
 
-    assert sync_areas() == {"errors": [], "add": 0, "upd": 0}
+    with pytest.raises(HopeSyncError, match="'a1': area_type: AreaType not found"):
+        sync_areas()
     assert not Area.objects.exists()
 
 
@@ -117,7 +119,7 @@ def test_parent_kept_when_absent_or_unknown(db: Any, hope: Mock, caplog: pytest.
     hope.records["areas"] = [no_key, _area("unknown-parent", "t1", parent="missing")]
 
     with caplog.at_level(logging.INFO):
-        assert sync_areas() == {"errors": [], "add": 0, "upd": 2}
+        assert sync_areas() == {"errors": [], "add": 0, "upd": 2, "skip": 0}
 
     assert Area.objects.get(hope_id="no-parent-key").parent == parent
     assert Area.objects.get(hope_id="unknown-parent").parent == parent
@@ -137,7 +139,7 @@ def test_invalid_move_is_logged(db: Any, hope: Mock, mocker: MockerFixture, capl
     mocker.patch.object(Area.objects, "bulk_update", side_effect=bulk_update)
 
     with caplog.at_level(logging.ERROR):
-        assert sync_areas() == {"errors": [], "add": 2, "upd": 0}
+        assert sync_areas() == {"errors": [], "add": 2, "upd": 0, "skip": 0}
 
     assert "Bulk update of 'area.parent' failed: boom" in caplog.text
     assert Area.objects.get(hope_id="child").parent is None
