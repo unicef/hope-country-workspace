@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from django.conf import settings
@@ -41,13 +42,14 @@ class SyncManager(BaseManager):
                 data={"remote_url": "lookups/%s" % m.lower()},
             )
 
-    def register_sync(self, model: "type[Model]") -> None:
+    def register_sync(self, model: "type[Model]", at: datetime | None = None) -> None:
+        """Record a successful sync of `model`; `at` is when the sync started (default: now)."""
         ct = ContentType.objects.get_for_model(model)
         SyncLog.objects.update_or_create(
             content_type=ct,
             name=None,
             object_id=None,
-            defaults={"last_update_date": timezone.now()},
+            defaults={"last_update_date": at or timezone.now()},
         )
 
 

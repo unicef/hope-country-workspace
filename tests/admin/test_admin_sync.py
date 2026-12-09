@@ -54,7 +54,7 @@ def test_admin_sync(
     scenario: str,
 ) -> None:
     result = {
-        model._meta.model_name: {"add": 1, "upd": 2, "errors": []}
+        model._meta.model_name: {"add": 1, "upd": 2, "skip": 3, "errors": []}
         if scenario == "success"
         else {
             "add": 0,
@@ -74,7 +74,7 @@ def test_admin_sync(
         "Synchronization is scheduled."
         if not delta_sync
         else (
-            f"{model._meta.model_name}: 1 created - 2 updated"
+            f"{model._meta.model_name}: 1 created - 2 updated - 3 skipped"
             if scenario == "success"
             else f"Error 1 for {model._meta.model_name} | Error 2 for {model._meta.model_name}"
         )

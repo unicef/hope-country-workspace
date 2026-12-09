@@ -68,7 +68,8 @@ class SyncAdminMixin(ExtraButtonsMixin):
             self.message_user(request, " | ".join(errors), level=messages.ERROR)
         else:
             summary = " | ".join(
-                f"{t}: {s['add']} created - {s['upd']} updated" if s else "" for t, s in totals.items()
+                f"{t}: {s['add']} created - {s['upd']} updated - {s.get('skip', 0)} skipped" if s else ""
+                for t, s in totals.items()
             )
             self.message_user(request, summary, level=messages.SUCCESS)
 

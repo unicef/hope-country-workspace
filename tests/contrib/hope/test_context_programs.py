@@ -256,7 +256,7 @@ def test_sync_offices(db: Any, hope: Mock) -> None:
         _office("o2", "INA", active=False),
     ]
 
-    assert sync_offices() == {"errors": [], "add": 1, "upd": 0}
+    assert sync_offices() == {"errors": [], "add": 1, "upd": 0, "skip": 0}
     office = Office.objects.get(hope_id="o1")
     assert (office.name, office.slug, office.code, office.long_name, office.active) == (
         "AFG",
@@ -281,7 +281,7 @@ def test_sync_offices_countries_absent_or_empty(db: Any, hope: Mock, countries: 
     record = _office("o1", "AFG") if countries is None else _office("o1", "AFG", countries=countries)
     hope.records["business-areas"] = [record]
 
-    assert sync_offices() == {"errors": [], "add": 0, "upd": 1}
+    assert sync_offices() == {"errors": [], "add": 0, "upd": 1, "skip": 0}
     assert list(office.countries.all()) == ([country] if expected == "kept" else [])
 
 
@@ -297,7 +297,7 @@ def test_sync_beneficiary_groups(db: Any, hope: Mock) -> None:
     }
     hope.records["beneficiary-groups"] = [record]
 
-    assert sync_beneficiary_groups() == {"errors": [], "add": 1, "upd": 0}
+    assert sync_beneficiary_groups() == {"errors": [], "add": 1, "upd": 0, "skip": 0}
     group = BeneficiaryGroup.objects.get(hope_id="bg1")
     assert {k: getattr(group, k) for k in record if k != "id"} == {k: v for k, v in record.items() if k != "id"}
 
@@ -309,11 +309,10 @@ def test_sync_programs(db: Any, hope: Mock) -> None:
         _program("p1"),
         _program("p2", status=Program.DRAFT),
         _program("p3", status="FINISHED"),
-        _program("p4", office="UNKNOWN"),
-        _program("p5", group="unknown"),
+        _program("p4", office="UNKNOWN"),  # office not synced (e.g. inactive): skipped on purpose
     ]
 
-    assert sync_programs() == {"errors": [], "add": 2, "upd": 0}
+    assert sync_programs() == {"errors": [], "add": 2, "upd": 0, "skip": 1}
     program = Program.objects.get(hope_id="p1")
     assert (program.country_office, program.beneficiary_group) == (office, group)
     assert (program.code, program.name, program.start_date, program.sector) == (
@@ -346,13 +345,24 @@ def test_sync_programs_post_process_on_create_only(db: Any, hope: Mock) -> None:
     assert Program.objects.get(hope_id="p1").hh_alien_columns_to_ignore == "custom"
 
 
+def test_sync_programs_unknown_beneficiary_group_fails(db: Any, hope: Mock) -> None:
+    """A group not synced yet fails the sync, so the next delta sync fetches the program again."""
+    OfficeFactory(code="AFG")
+    BeneficiaryGroupFactory(hope_id="bg1")
+    hope.records["programs"] = [_program("p1"), _program("p2", group="unknown")]
+
+    with pytest.raises(HopeSyncError, match="'p2': beneficiary_group: BeneficiaryGroup not found"):
+        sync_programs()
+    assert list(Program.objects.values_list("hope_id", flat=True)) == ["p1"]
+
+
 def test_sync_programs_limit_to_office(db: Any, hope: Mock) -> None:
     office = OfficeFactory(code="AFG")
     OfficeFactory(code="SYR")
     BeneficiaryGroupFactory(hope_id="bg1")
     hope.records["programs"] = [_program("p1"), _program("p2", office="SYR")]
 
-    assert sync_programs(programs_limit_to_office=office) == {"errors": [], "add": 1, "upd": 0}
+    assert sync_programs(programs_limit_to_office=office) == {"errors": [], "add": 1, "upd": 0, "skip": 0}
     assert list(Program.objects.values_list("hope_id", flat=True)) == ["p1"]
 
 
@@ -376,7 +386,7 @@ def test_sync_programs_updates_existing(db: Any, hope: Mock) -> None:
     program = ProgramFactory(hope_id="p1", country_office=office, beneficiary_group=group, name="Old")
     hope.records["programs"] = [_program("p1", name="New")]
 
-    assert sync_programs() == {"errors": [], "add": 0, "upd": 1}
+    assert sync_programs() == {"errors": [], "add": 0, "upd": 1, "skip": 0}
     program.refresh_from_db()
     assert program.name == "New"
 

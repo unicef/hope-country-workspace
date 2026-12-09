@@ -147,7 +147,10 @@ PROGRAMS_MAPPING: Final = SyncMapping(
     reference_id=HOPE_ID,
     depends_on=("offices", "beneficiary_groups"),
     fields={
-        "country_office": ForeignKey(Office, source="business_area_code", lookup="code", required=True),
+        # inactive offices are not synced on purpose (see should_process_office), so their programs are skipped
+        "country_office": ForeignKey(
+            Office, source="business_area_code", lookup="code", required=True, on_missing="skip"
+        ),
         "beneficiary_group": ForeignKey(BeneficiaryGroup, source="beneficiary_group", lookup=HOPE_ID, required=True),
         **{name: Field(required=True) for name in PROGRAM_REQUIRED_FIELDS},
     },
