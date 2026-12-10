@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from django import forms
 from pytest_mock import MockerFixture
-from testutils.factories import DataCheckerFactory, MappingImporterFactory, UserFactory
+from testutils.factories import BatchFactory, DataCheckerFactory, MappingImporterFactory, UserFactory
 
 from country_workspace.contrib.aurora import import_processing
 from country_workspace.contrib.aurora.import_processing import (
@@ -17,9 +17,11 @@ from country_workspace.contrib.aurora.import_processing import (
     prepare_record,
     _validation_queryset,
 )
-from country_workspace.models import AsyncJob
+from country_workspace.models import AsyncJob, FlexFieldFile
+from country_workspace.utils.flex_files import FlexFileContent
 from country_workspace.models.jobs import GracefulJobCancellationError
 from country_workspace.utils.import_flow import records
+from tests.contrib.aurora.test_attachments import PNG, _b64
 from tests.contrib.aurora.test_crypto import PRIVATE, _encrypt_fields
 from tests.extras.testutils.factories.aurora import RegistrationFactory
 from tests.extras.testutils.factories.program import ProgramFactory
@@ -355,7 +357,7 @@ def _encrypt_payload(fields: dict, files: dict | None = None) -> dict:
 
 def test_prepare_record_passthrough_plaintext_dict() -> None:
     record = {"pk": 1, "fields": {"first_name": "Alice"}}
-    assert prepare_record(record, "") == record
+    assert prepare_record(record, "") == (record, {})
 
 
 def test_prepare_record_raises_when_encrypted_without_key() -> None:
@@ -366,24 +368,31 @@ def test_prepare_record_raises_when_encrypted_without_key() -> None:
         prepare_record(record, "")
 
 
-def test_prepare_record_decrypts_and_merges_payload() -> None:
-    fields = {"given_name_i_c": "Alice", "family_name_i_c": "Smith"}
-    files = {"attachment_i_c": "photo.jpg"}
+def test_prepare_record_decrypts_payload_and_sets_files_aside() -> None:
+    fields = {"given_name_i_c": "Alice", "individuals": [{"name": "Bob"}, {"name": "Eve"}]}
+    files = {"attachment_i_c": _b64(PNG), "individuals": [{}, {"photo": _b64(PNG)}]}
     record = {"pk": 1, "payload": _encrypt_payload(fields, files)}
 
-    prepared = prepare_record(record, PRIVATE.decode())
+    prepared, contents = prepare_record(record, PRIVATE.decode())
 
-    assert prepared["fields"] == {**files, **fields}
+    assert prepared["fields"] == {
+        "attachment_i_c": "flexfile-pending:attachment_i_c",
+        "given_name_i_c": "Alice",
+        "individuals": [{"name": "Bob"}, {"name": "Eve", "photo": "flexfile-pending:individuals.1.photo"}],
+    }
     assert "payload" not in prepared
+    assert set(contents) == {"attachment_i_c", "individuals.1.photo"}
+    assert contents["individuals.1.photo"] == FlexFileContent(content=PNG, mimetype="image/png", filename="photo.png")
 
 
 def test_prepare_record_decrypts_payload_without_files() -> None:
     fields = {"given_name_i_c": "Alice"}
     record = {"pk": 1, "payload": _encrypt_payload(fields)}
 
-    prepared = prepare_record(record, PRIVATE.decode())
+    prepared, contents = prepare_record(record, PRIVATE.decode())
 
     assert prepared["fields"] == fields
+    assert contents == {}
 
 
 def test_prepare_record_raises_when_aurora_forbids_encrypted_payload() -> None:
@@ -409,9 +418,10 @@ def test_prepare_record_raises_when_decryption_fails(mocker: MockerFixture) -> N
 def test_prepare_record_uses_pre_merged_data_when_present() -> None:
     record = {"pk": 1, "data": {"given_name_i_c": "Alice"}}
 
-    prepared = prepare_record(record, "")
+    prepared, contents = prepare_record(record, "")
 
     assert prepared["fields"] == {"given_name_i_c": "Alice"}
+    assert contents == {}
     assert "data" not in prepared
 
 
@@ -455,7 +465,7 @@ def test_import_result_success_updates_synclog(mocker: MockerFixture, config: Co
 
     assert result == ImportResult(people=1)
     get_originating_id.assert_called_once_with("7", epoch=1_234_567_890_123)
-    create_individual_mock.assert_called_once_with(batch, {"pk": "7"}, config, "AUR#7")
+    create_individual_mock.assert_called_once_with(batch, {"pk": "7"}, config, "AUR#7", files={})
     update_or_create.assert_called_once()
 
 
@@ -503,7 +513,7 @@ def test_import_result_master_detail_creates_households_and_people(mocker: Mocke
     result = import_result(batch, result_payload, config)
 
     assert result == ImportResult(people=1, households=1)
-    create_household_and_individuals.assert_called_once_with(batch, result_payload, config)
+    create_household_and_individuals.assert_called_once_with(batch, result_payload, config, files={})
     update_or_create.assert_called_once()
 
 
@@ -606,7 +616,9 @@ def test_create_household_and_individuals_success_cases(
         1,
         len(expected_individual_fields),
     )
-    create_household.assert_called_once_with(batch, expected_household_fields, config, "AUR#1#HH0#1234567890123")
+    create_household.assert_called_once_with(
+        batch, expected_household_fields, config, "AUR#1#HH0#1234567890123", files=None
+    )
 
     if not expected_individual_fields:
         create_individual_mock.assert_not_called()
@@ -619,6 +631,7 @@ def test_create_household_and_individuals_success_cases(
             config,
             f"AUR#1#IND{idx}#1234567890123",
             household=household,
+            files=None,
         )
         for idx, individual_fields in enumerate(expected_individual_fields)
     ]
@@ -808,3 +821,42 @@ def test_make_full_name(row: dict[str, Any], expected: dict[str, Any], same_obje
     assert result == expected
     if same_object:
         assert result is row
+
+
+# --- files -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("master_detail", [False, True], ids=["people_only", "master_detail"])
+@pytest.mark.django_db
+def test_import_result_stores_encrypted_files_as_flex_files(master_detail: bool) -> None:
+    household_checker = DataCheckerFactory(fields=[("hh_photo", forms.CharField)])
+    individual_checker = DataCheckerFactory(fields=[("given_name", forms.CharField), ("photo", forms.CharField)])
+    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    batch = BatchFactory(program=program)
+    config: Config = {
+        "batch_name": "Aurora batch",
+        "validate_after_import": False,
+        "registration_reference_pk": "27",
+        "master_detail": master_detail,
+    }
+    if master_detail:
+        fields = {"household": [{"name": "H"}], "individuals": [{"given_name": "Bob"}]}
+        files = {"household": [{"hh_photo": _b64(PNG)}], "individuals": [{"photo": _b64(PNG)}]}
+    else:
+        fields = {"given_name": "Bob"}
+        files = {"photo": _b64(PNG)}
+    record = {"pk": "3", "payload": _encrypt_payload(fields, files)}
+
+    result = import_result(batch, record, config, private_key=PRIVATE.decode())
+
+    assert result == ImportResult(people=1, households=int(master_detail))
+    individual = batch.individual_set.get()
+    flex_file = FlexFieldFile.objects.with_content().get(object_id=individual.pk, field_name="photo")
+    assert individual.flex_fields["photo"] == flex_file.reference
+    assert flex_file.content_bytes == PNG
+    assert flex_file.mimetype == "image/png"
+    assert "flexfile-pending:" not in str(individual.raw_data)
+    assert _b64(PNG) not in str(individual.raw_data)
+    if master_detail:
+        household = batch.household_set.get()
+        assert FlexFieldFile.parse_reference(household.flex_fields["hh_photo"]) is not None
