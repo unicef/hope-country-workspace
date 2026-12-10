@@ -14,11 +14,21 @@ from country_workspace.contrib.hope.constants import (
     ACCOUNT_ATTACHMENT_LIMIT,
     ACCOUNT_ATTACHMENT_SIZE_LIMIT,
 )
-from country_workspace.exceptions import BlobStorageError, InvalidAccountAttachmentError, MissingFlexFileError
+from country_workspace.exceptions import (
+    BlobStorageError,
+    InvalidAccountAttachmentError,
+    InvalidFlexFileValueError,
+    MissingFlexFileError,
+)
 from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.storages import HOPE_STORAGE
 from country_workspace.utils.account_attachments import attachment_title, iter_attachment_fields
-from country_workspace.utils.flex_files import flex_file_content, load_flex_files
+from country_workspace.utils.flex_files import (
+    describe_invalid_file_values,
+    flex_file_content,
+    is_blank_file_value,
+    load_flex_files,
+)
 
 if TYPE_CHECKING:
     from hope_flex_fields.models import DataChecker
@@ -43,6 +53,22 @@ def image_field_names(checker: "DataChecker") -> set[str]:
     return checker.get_file_field_names()
 
 
+def invalid_image_values(flex_fields: Mapping[str, Any], image_fields: Collection[str]) -> dict[str, Any]:
+    """Return the image fields holding something other than nothing, a file reference or a legacy data URI.
+
+    Validation accepts any text in an image field, and HOPE would read it as a storage name.
+    """
+    return {
+        name: value
+        for name in image_fields
+        if not (
+            is_blank_file_value(value := flex_fields.get(name))
+            or FlexFieldFile.parse_reference(value) is not None
+            or is_data_uri(value)
+        )
+    }
+
+
 def sync_record_blobs(
     record: "Validable | HopeBlobMixin",
     image_fields: Collection[str],
@@ -52,11 +78,13 @@ def sync_record_blobs(
 
     Handles both an offloaded `FlexFieldFile` reference and a legacy inline
     data-URI, and returns the blob key for every image field that has a value.
+    An image field holding only whitespace is returned as empty.
 
     Raises BlobStorageError when the storage backend is unreachable or fails,
     or when a flex-field contains a malformed base64 payload. Raises
     MissingFlexFileError when a flex-field references a file row the record
-    does not own.
+    does not own, and InvalidFlexFileValueError when it holds something else
+    that is not an image (see `invalid_image_values`).
     """
     try:
         return _sync_record_blobs(record, image_fields, only)
@@ -66,7 +94,7 @@ def sync_record_blobs(
         ) from e
 
 
-def _sync_record_blobs(
+def _sync_record_blobs(  # noqa: C901
     record: "Validable | HopeBlobMixin",
     image_fields: Collection[str],
     only: set[str] | None,
@@ -75,6 +103,10 @@ def _sync_record_blobs(
     result: dict[str, str] = {}
     present: set[str] = set()
     names = [name for name in image_fields if only is None or name in only]
+    if invalid := invalid_image_values(record.flex_fields, names):
+        raise InvalidFlexFileValueError(
+            f"{type(record).__name__} #{record.pk}: {describe_invalid_file_values(invalid)}"
+        )
 
     # Reference fields are loaded together up front, so a record with several
     # offloaded image fields costs one query instead of one per field. Their
@@ -99,6 +131,9 @@ def _sync_record_blobs(
             content = decode_data_uri(value)
             new_hash = hashlib.sha256(content).hexdigest()
         else:
+            if value:
+                # only blank values reach here: send whitespace as empty
+                result[name] = ""
             continue
 
         present.add(name)

@@ -10,6 +10,7 @@ from pytest_mock import MockerFixture
 from testutils.factories import DataCheckerFactory, MappingImporterFactory, ProgramFactory
 
 from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
+from country_workspace.exceptions import InvalidFlexFileValueError
 from country_workspace.models import Batch, Household, Individual
 from country_workspace.utils.import_flow import records
 from country_workspace.utils.import_flow.records import (
@@ -19,6 +20,7 @@ from country_workspace.utils.import_flow.records import (
     get_ignored_fields,
     import_processor_context,
     process_import_record,
+    validate_import_files,
 )
 
 
@@ -390,3 +392,24 @@ def test_import_processor_context_resets_after_exception(mocker: MockerFixture, 
     assert build()(raw) == raw
     assert build()(raw) == raw
     assert get_field_types.call_count == 3
+
+
+@pytest.fixture
+def program_with_photo(mocker: MockerFixture):
+    program = mocker.MagicMock()
+    program.get_checker_for.return_value.get_file_field_names.return_value = {"photo"}
+    return program
+
+
+def test_validate_import_files_rejects_a_file_field_without_a_file(program_with_photo) -> None:
+    validate_import_files(program_with_photo, Individual, {"photo": ""})
+
+    with pytest.raises(InvalidFlexFileValueError, match="field 'photo' holds '#VALUE!'"):
+        validate_import_files(program_with_photo, Individual, {"photo": "#VALUE!"})
+    program_with_photo.get_checker_for.assert_called_with(Individual)
+
+
+def test_validate_import_files_without_a_checker_checks_nothing(program_with_photo) -> None:
+    program_with_photo.get_checker_for.return_value = None
+
+    validate_import_files(program_with_photo, Household, {"photo": "#VALUE!"})

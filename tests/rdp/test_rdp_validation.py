@@ -65,3 +65,65 @@ def test_preflight_errors_master_detail_includes_households_members_and_collecto
     assert any(f"HH #{household.pk}" in error and "invalid" in error for error in errors)
     assert any(f"Ind #{member.pk}" in error and "invalid" in error for error in errors)
     assert any(f"Ind #{collector.pk}" in error and "invalid" in error for error in errors)
+
+
+@pytest.fixture
+def photo_batch():
+    """A batch whose Program has a 'photo' image field on both of its checkers."""
+    from hope_flex_fields.fields import FlexImageField
+    from testutils.factories import CountryBatchFactory, DataCheckerFactory
+
+    checker = DataCheckerFactory(fields=[("photo", FlexImageField)])
+    return CountryBatchFactory(program__individual_checker=checker, program__household_checker=checker)
+
+
+def test_preflight_errors_reports_image_fields_that_hold_no_image(photo_batch) -> None:
+    from testutils.factories import CountryIndividualFactory
+
+    broken, *fine = (
+        CountryIndividualFactory(
+            household=None, batch=photo_batch, last_checked=timezone.now(), errors={}, flex_fields={"photo": value}
+        )
+        for value in (
+            "#VALUE!",
+            "",
+            "flexfile:5b3f8c1e-6a7d-4b9e-9f3a-2c1d0e8f7a6b",
+            "data:image/png;base64,iVBORw0KGgo=",
+        )
+    )
+
+    errors = preflight_errors(pks=[broken.pk, *(ind.pk for ind in fine)], master_detail=False)
+
+    assert errors == [f"Ind #{broken.pk}: field 'photo' holds '#VALUE!' instead of a file"]
+
+
+def test_preflight_errors_reports_household_image_fields_that_hold_no_image(photo_batch) -> None:
+    from testutils.factories import CountryHouseholdFactory
+
+    household = CountryHouseholdFactory(
+        individuals=0, batch=photo_batch, last_checked=timezone.now(), errors={}, flex_fields={"photo": "photo.jpg"}
+    )
+
+    errors = preflight_errors(pks=[household.pk], master_detail=True)
+
+    assert errors == [f"HH #{household.pk}: field 'photo' holds 'photo.jpg' instead of a file"]
+
+
+@pytest.mark.parametrize("with_image_field", [True, False], ids=["image_field", "no_image_field"])
+def test_preflight_errors_loads_flex_fields_only_to_check_image_fields(with_image_field: bool) -> None:
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from hope_flex_fields.fields import FlexImageField
+    from testutils.factories import CountryBatchFactory, CountryIndividualFactory, DataCheckerFactory
+
+    checker = DataCheckerFactory(fields=[("photo", FlexImageField)] if with_image_field else [])
+    batch = CountryBatchFactory(program__individual_checker=checker)
+    individual = CountryIndividualFactory(
+        household=None, batch=batch, last_checked=timezone.now(), errors={}, flex_fields={"photo": "#VALUE!"}
+    )
+
+    with CaptureQueriesContext(connection) as queries:
+        errors = preflight_errors(pks=[individual.pk], master_detail=False)
+
+    assert bool(errors) is with_image_field
+    assert any('"flex_fields"' in query["sql"] for query in queries.captured_queries) is with_image_field

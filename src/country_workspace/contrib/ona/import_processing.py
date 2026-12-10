@@ -38,6 +38,7 @@ from country_workspace.utils.import_flow import (
     build_import_processor,
     get_or_create_collector,
     run_batch_postprocessing,
+    validate_import_files,
 )
 from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
@@ -339,6 +340,7 @@ def create_individual(  # noqa: PLR0913
             originating_id=originating_id,
         )
     else:
+        validate_import_files(batch.program, Individual, individual_fields)
         individual = Individual.objects.create(
             batch_id=batch.pk,
             name="",
@@ -409,6 +411,7 @@ def create_household(  # noqa: PLR0913
     )
 
     flex_fields = household_row_processor(row)
+    validate_import_files(batch.program, Household, flex_fields)
     flex_fields["household_id"] = batch.household_set.count() + 1
 
     household = Household.objects.create(

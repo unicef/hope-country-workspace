@@ -2,9 +2,12 @@ from collections.abc import Mapping
 from datetime import date, datetime, timezone
 from io import BytesIO
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
+from openpyxl import load_workbook
 from openpyxl.drawing.image import Image as RDIImage
+from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
 from pytest_mock import MockerFixture
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
@@ -33,6 +36,7 @@ from country_workspace.datasources.rdi.processors import (
     _sync_ind_pks,
 )
 from country_workspace.datasources.rdi.utils import date_to_iso_string, datetime_to_date
+from country_workspace.exceptions import InvalidFlexFileValueError
 from country_workspace.models import Batch, Household, Individual
 from country_workspace.utils.flex_files import FlexFileContent, pending_marker
 from country_workspace.models.jobs import GracefulJobCancellationError
@@ -45,6 +49,12 @@ HOUSEHOLD_2_NAME = "Household 2"
 INDIVIDUAL_1_PK = 1
 INDIVIDUAL_2_PK = 2
 FULL_NAME_COLUMN = "full_name"
+FILE_REASON = "field 'photo' holds '#VALUE!' instead of a file"
+ROW_ERRORS = pytest.mark.parametrize(
+    ("error", "reason"),
+    [(Exception("Something went wrong"), None), (InvalidFlexFileValueError(FILE_REASON), FILE_REASON)],
+    ids=["any_error", "file_error"],
+)
 
 
 @pytest.fixture(autouse=True)
@@ -167,6 +177,11 @@ def test_sheet_processing_error_format() -> None:
     error = SheetProcessingError(sheet_name := "test_sheet", row_index := 42)
     assert sheet_name in str(error)
     assert str(row_index) in str(error)
+
+
+def test_sheet_processing_error_format_ends_with_the_reason() -> None:
+    error = SheetProcessingError("test_sheet", 42, FILE_REASON)
+    assert str(error).endswith(f": {FILE_REASON}")
 
 
 def test_sheet_not_found_error_format() -> None:
@@ -322,24 +337,26 @@ def test_process_households(
     )
 
 
+@ROW_ERRORS
 def test_process_households_failed_to_save_household(
     mocker: MockerFixture,
     config: Config,
     household_sheet: Sheet,
     skip_if_not_master_detail: None,
+    error: Exception,
+    reason: str | None,
 ) -> None:
     job = mocker.MagicMock()
     job.file.name = "uploads/rdi.xlsx"
     batch = mocker.MagicMock()
 
     mocker.patch("country_workspace.datasources.rdi.processors.build_import_processor", return_value=lambda row: row)
-    mocker.patch(
-        "country_workspace.datasources.rdi.processors.Household.objects.create",
-        side_effect=Exception("Something went wrong"),
-    )
+    mocker.patch("country_workspace.datasources.rdi.processors.Household.objects.create", side_effect=error)
 
-    with pytest.raises(SheetProcessingError):
+    with pytest.raises(SheetProcessingError) as exc_info:
         process_households(household_sheet, job, batch, config)
+
+    assert exc_info.value.reason == reason
 
 
 def test_process_beneficiaries_with_households(
@@ -733,12 +750,15 @@ def test_process_beneficiaries_failed_to_create(
     assert exc_info.value.sheet_name == expected_sheet_name
 
 
+@ROW_ERRORS
 def test_process_beneficiaries_failed_to_transform(
     mocker: MockerFixture,
     config: Config,
     individual_sheet: Sheet,
     people_sheet: Sheet,
     household_mapping: Mapping[int, Any],
+    error: Exception,
+    reason: str | None,
 ) -> None:
     job = mocker.MagicMock()
     job.file.name = "uploads/rdi.xlsx"
@@ -746,7 +766,7 @@ def test_process_beneficiaries_failed_to_transform(
 
     mocker.patch(
         "country_workspace.datasources.rdi.processors.build_import_processor",
-        return_value=mocker.MagicMock(side_effect=Exception("mapping failed")),
+        return_value=mocker.MagicMock(side_effect=error),
     )
     mock_create = mocker.patch("country_workspace.datasources.rdi.processors.Individual.objects.create")
 
@@ -760,6 +780,7 @@ def test_process_beneficiaries_failed_to_transform(
 
     assert exc_info.value.sheet_name == expected_sheet_name
     assert exc_info.value.object_id == expected_object_id
+    assert exc_info.value.reason == reason
     mock_create.assert_not_called()
 
 
@@ -889,6 +910,55 @@ def test_extract_images_keys_files_by_data_row_and_column(workbook_with_image: s
 
     assert images[0][0].content == png_bytes
     assert images[0][0].mimetype == "image/png"
+
+
+def test_extract_images_names_the_cell_of_a_picture_that_cannot_be_read(
+    mocker: MockerFixture, workbook_with_image: str
+) -> None:
+    mocker.patch("country_workspace.datasources.rdi.processors.image_content", side_effect=OSError("broken"))
+
+    expected = r"Sheet 'first', cell A2: the picture cannot be read \(broken\)"
+    with pytest.raises(InvalidFlexFileValueError, match=expected):
+        list(extract_images(workbook_with_image, "first"))
+
+
+def damage_pictures(path: str) -> None:
+    """Replace the bytes of every picture of the xlsx at `path` with bytes no image library reads."""
+    with ZipFile(path) as source:
+        members = [(info, source.read(info)) for info in source.infolist()]
+    with ZipFile(path, "w") as target:
+        for info, content in members:
+            target.writestr(info, b"not an image" if info.filename.startswith("xl/media/") else content)
+
+
+@pytest.mark.filterwarnings("ignore:The image .* will be removed")
+def test_extract_images_names_the_cell_of_a_picture_openpyxl_drops(workbook_with_image: str) -> None:
+    damage_pictures(workbook_with_image)
+
+    with pytest.raises(InvalidFlexFileValueError, match=r"^Sheet 'first', cell A2: the picture cannot be read"):
+        list(extract_images(workbook_with_image, "first"))
+
+
+@pytest.mark.filterwarnings("ignore:DrawingML support is incomplete")
+def test_extract_images_reports_a_drawing_openpyxl_cannot_parse(
+    mocker: MockerFixture, workbook_with_image: str
+) -> None:
+    mocker.patch.object(SpreadsheetDrawing, "from_tree", side_effect=TypeError)
+
+    with pytest.raises(InvalidFlexFileValueError, match=r"^Sheet 'first': the pictures of a drawing cannot be read$"):
+        list(extract_images(workbook_with_image, "first"))
+
+
+def test_extract_images_ignores_the_pictures_of_other_sheets(workbook_with_image: str) -> None:
+    workbook = load_workbook(workbook_with_image)
+    workbook.create_sheet("second")
+    workbook.save(workbook_with_image)
+    damage_pictures(workbook_with_image)
+
+    with pytest.warns(UserWarning, match="will be removed"):
+        (images,) = extract_images(workbook_with_image, "second")
+
+    assert images == {}
 
 
 def test_merge_images_replaces_the_cell_with_a_marker(photo_content: FlexFileContent) -> None:
