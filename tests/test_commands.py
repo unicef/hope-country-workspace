@@ -23,7 +23,7 @@ from country_workspace.management.commands.sync import (
 )
 import country_workspace.management.commands.gen_rdi as gen_rdi_cmd
 from country_workspace.models.flex_file import FlexFieldFile
-from country_workspace.utils.gen_rdi import GenerationMode, GeneratorConfig
+from country_workspace.utils.gen_rdi import MAX_XLSX_RECORDS, GenerationMode, GeneratorConfig
 
 
 if TYPE_CHECKING:
@@ -340,6 +340,7 @@ def test_gen_rdi_happy_paths(mocker: MockerFixture, cli_args: list[str], expect:
     assert tuple(cfg.exclude_fields) == expect["exclude"]
     assert cfg.with_postfix is expect.get("with_postfix", False)
     assert cfg.image_dir == expect.get("image_dir")
+    assert cfg.generate_images is True
 
     if cfg.mode is GenerationMode.PEOPLE:
         assert cfg.people == expect["people"]
@@ -350,6 +351,17 @@ def test_gen_rdi_happy_paths(mocker: MockerFixture, cli_args: list[str], expect:
     assert "RDI file 'used.xlsx' generated successfully." in out.getvalue()
 
 
+def test_gen_rdi_no_images(mocker: MockerFixture) -> None:
+    gen = mocker.patch.object(gen_rdi_cmd, "generate", return_value="used.xlsx")
+
+    call_command("gen_rdi", "afghanistan", "--image-dir", "/tmp/images", "--no-images", stdout=StringIO())
+
+    gen.assert_called_once()
+    (cfg,), _ = gen.call_args
+    assert cfg.generate_images is False
+    assert cfg.image_dir == "/tmp/images"
+
+
 @pytest.mark.parametrize(
     ("cli_args", "err"),
     [
@@ -358,6 +370,12 @@ def test_gen_rdi_happy_paths(mocker: MockerFixture, cli_args: list[str], expect:
         (["afghanistan", "--inds-min", "2"], "Pass both --inds-min and --inds-max"),
         (["afghanistan", "--inds-min", "5", "--inds-max", "3"], "--inds-min must be > 0"),
         (["afghanistan", "-P", "0"], "--people must be > 0"),
+        (["afghanistan", "-P", str(MAX_XLSX_RECORDS + 1)], "People count exceeds"),
+        (["afghanistan", "-H", str(MAX_XLSX_RECORDS + 1)], "Household count exceeds"),
+        (
+            ["afghanistan", "-H", str(MAX_XLSX_RECORDS), "--inds-min", "2", "--inds-max", "2"],
+            "Minimum total number of individuals exceeds",
+        ),
     ],
 )
 def test_gen_rdi_validation_errors(cli_args: list[str], err: str) -> None:
