@@ -27,8 +27,8 @@ class ApprovalOutcome(StrEnum):
 def _approval_failure_outcome(client: Client) -> tuple[ApprovalOutcome, str | None]:
     """Classify a failed approval by looking at the set DedupEngine actually holds.
 
-    An approval request can fail after DedupEngine applied it (lost response, timeout), and a set
-    that no longer exists or was rejected can never be approved. Only the remaining cases are worth retrying.
+    An approval request can fail after DedupEngine applied it (lost response, timeout), and only a set
+    in the `Deduplicated` state can still be approved. Any other state, or a missing set, is final.
     """
     try:
         payload = client.retrieve_deduplication_set_or_none()
@@ -40,9 +40,9 @@ def _approval_failure_outcome(client: Client) -> tuple[ApprovalOutcome, str | No
         return ApprovalOutcome.ABANDONED, "DedupEngine: deduplication set does not exist."
     if state == DeduplicationSetState.APPROVED:
         return ApprovalOutcome.APPROVED, None
-    if state == DeduplicationSetState.REJECTED:
-        return ApprovalOutcome.ABANDONED, "DedupEngine: deduplication set was rejected."
-    return ApprovalOutcome.RETRY, None
+    if state == DeduplicationSetState.DEDUPLICATED:
+        return ApprovalOutcome.RETRY, None
+    return ApprovalOutcome.ABANDONED, f"DedupEngine: deduplication set in state {state.value!r} can not be approved."
 
 
 def approve_deduplication_set(*, operation_id: UUID, group_reference_id: str) -> ApprovalOutcome:

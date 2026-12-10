@@ -63,18 +63,13 @@ def test_approve_deduplication_set(mocker: MockerFixture, client, append_log) ->
     [RemoteError("remote"), RemoteUnavailableError("unavailable")],
     ids=["remote_error", "unavailable"],
 )
-@pytest.mark.parametrize(
-    "set_state",
-    [DeduplicationSetState.DEDUPLICATED, DeduplicationSetState.DEDUPLICATION_IN_PROGRESS],
-)
 def test_approve_deduplication_set_retries_on_failure(
     client,
     append_log,
     error: Exception,
-    set_state: DeduplicationSetState,
 ) -> None:
     client.approve.side_effect = error
-    client.retrieve_deduplication_set_or_none.return_value = {"state": set_state.value}
+    client.retrieve_deduplication_set_or_none.return_value = {"state": DeduplicationSetState.DEDUPLICATED.value}
 
     outcome = actions.approve_deduplication_set(operation_id=uuid4(), group_reference_id="PROGRAM")
 
@@ -125,9 +120,13 @@ def test_approve_deduplication_set_is_idempotent(client, append_log) -> None:
     ("payload", "reason"),
     [
         (None, "does not exist"),
-        ({"state": DeduplicationSetState.REJECTED.value}, "was rejected"),
+        *[
+            ({"state": state.value}, f"in state {state.value!r} can not be approved")
+            for state in DeduplicationSetState
+            if state not in {DeduplicationSetState.DEDUPLICATED, DeduplicationSetState.APPROVED}
+        ],
     ],
-    ids=["missing", "rejected"],
+    ids=lambda value: value["state"] if isinstance(value, dict) else None,
 )
 def test_approve_deduplication_set_abandons_unapprovable_set(
     client,

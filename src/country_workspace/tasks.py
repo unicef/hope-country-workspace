@@ -7,6 +7,7 @@ from uuid import UUID
 import sentry_sdk
 from celery.exceptions import Ignore
 from constance import config as constance_config
+from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -19,6 +20,7 @@ from country_workspace.cache.manager import cache_manager
 from country_workspace.config.celery import app
 from country_workspace.contrib.dedup_engine import make_dedup_client
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
+from country_workspace.exceptions import RemoteUnavailableError
 from country_workspace.management.commands.sync import run_flex_fields_sync, run_geo_sync, run_program_sync
 from country_workspace.models import AsyncJob, Batch, Rdp, Rdi, Household, Individual, Program
 from country_workspace.models.jobs import GracefulJobCancellationError
@@ -31,13 +33,27 @@ DEDUP_APPROVAL_RETRY_MAX_DELAY = 60 * 60
 DEDUP_APPROVAL_MAX_RETRIES = 8
 
 
+def _dedup_approval_retry_countdown(retries: int) -> int:
+    """Return the exponential backoff delay, capped at half the broker visibility timeout.
+
+    A countdown at or above `visibility_timeout` makes the broker redeliver the task while its
+    retry is still waiting, which would run the approval more than once.
+    """
+    visibility_timeout = settings.CELERY_BROKER_TRANSPORT_OPTIONS.get("visibility_timeout")
+    max_delay = DEDUP_APPROVAL_RETRY_MAX_DELAY
+    if visibility_timeout:
+        max_delay = min(max_delay, int(visibility_timeout) // 2)
+    return min(DEDUP_APPROVAL_RETRY_DELAY * 2**retries, max_delay)
+
+
 @app.task(bind=True)
 def approve_deduplication_set_task(task: Any, operation_id: str, group_reference_id: str) -> str:
     """Approve a DedupEngine set after a successful push, retrying with backoff while DedupEngine fails.
 
     A set that stays unapproved blocks further deduplication of the program, so a temporary DedupEngine
-    failure must not be final. If retries run out, the approval is recovered the next time the program
-    starts a deduplication (see `recover_pending_deduplication_approvals`).
+    failure must not be final. If retries run out, the task fails, so it shows up as failed in monitoring,
+    and the approval is recovered the next time the program starts a deduplication
+    (see `recover_pending_deduplication_approvals`).
     """
     from country_workspace.rdp.deduplication.actions import ApprovalOutcome, approve_deduplication_set
 
@@ -45,11 +61,8 @@ def approve_deduplication_set_task(task: Any, operation_id: str, group_reference
     if outcome == ApprovalOutcome.RETRY:
         retries = task.request.retries
         if retries >= DEDUP_APPROVAL_MAX_RETRIES:
-            logger.error("DedupEngine set %s was not approved after %s retries.", operation_id, retries)
-            sentry_sdk.capture_message(f"DedupEngine set {operation_id} was not approved after {retries} retries.")
-        else:
-            countdown = min(DEDUP_APPROVAL_RETRY_DELAY * 2**retries, DEDUP_APPROVAL_RETRY_MAX_DELAY)
-            raise task.retry(countdown=countdown, max_retries=DEDUP_APPROVAL_MAX_RETRIES)
+            raise RemoteUnavailableError(f"DedupEngine set {operation_id} was not approved after {retries} retries.")
+        raise task.retry(countdown=_dedup_approval_retry_countdown(retries), max_retries=DEDUP_APPROVAL_MAX_RETRIES)
     return outcome.value
 
 

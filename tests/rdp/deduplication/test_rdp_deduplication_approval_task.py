@@ -5,6 +5,7 @@ from celery.exceptions import Retry
 from pytest_mock import MockerFixture
 
 from country_workspace import tasks
+from country_workspace.exceptions import RemoteUnavailableError
 from country_workspace.rdp.deduplication import actions
 from country_workspace.rdp.deduplication.actions import ApprovalOutcome
 
@@ -28,14 +29,16 @@ def test_approval_task_finishes_without_retry(approve, mocker: MockerFixture, ou
 
 @pytest.mark.parametrize(
     ("retries", "countdown"),
-    [(0, 60), (1, 120), (3, 480), (7, 3600)],
+    [(0, 60), (1, 120), (3, 480), (4, 900), (7, 900)],
 )
-def test_approval_task_retries_with_backoff(
+def test_approval_task_retries_with_backoff_capped_by_visibility_timeout(
     approve,
     mocker: MockerFixture,
+    settings,
     retries: int,
     countdown: int,
 ) -> None:
+    settings.CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 1800}
     approve.return_value = ApprovalOutcome.RETRY
     mocker.patch.object(tasks.approve_deduplication_set_task.request, "retries", retries, create=True)
     retry = mocker.patch.object(tasks.approve_deduplication_set_task, "retry", return_value=Retry())
@@ -46,15 +49,31 @@ def test_approval_task_retries_with_backoff(
     retry.assert_called_once_with(countdown=countdown, max_retries=tasks.DEDUP_APPROVAL_MAX_RETRIES)
 
 
-def test_approval_task_gives_up_after_max_retries(approve, mocker: MockerFixture) -> None:
+@pytest.mark.parametrize(
+    ("transport_options", "expected"),
+    [
+        ({"visibility_timeout": 1800}, 900),
+        ({"visibility_timeout": 300}, 150),
+        ({"visibility_timeout": 86400}, tasks.DEDUP_APPROVAL_RETRY_MAX_DELAY),
+        ({}, tasks.DEDUP_APPROVAL_RETRY_MAX_DELAY),
+    ],
+)
+def test_retry_countdown_is_capped_by_half_of_visibility_timeout(
+    settings, transport_options: dict, expected: int
+) -> None:
+    settings.CELERY_BROKER_TRANSPORT_OPTIONS = transport_options
+
+    assert tasks._dedup_approval_retry_countdown(retries=20) == expected
+
+
+def test_approval_task_fails_after_max_retries(approve, mocker: MockerFixture) -> None:
     approve.return_value = ApprovalOutcome.RETRY
     mocker.patch.object(
         tasks.approve_deduplication_set_task.request, "retries", tasks.DEDUP_APPROVAL_MAX_RETRIES, create=True
     )
     retry = mocker.patch.object(tasks.approve_deduplication_set_task, "retry")
-    capture = mocker.patch.object(tasks.sentry_sdk, "capture_message")
 
-    assert tasks.approve_deduplication_set_task.run(str(uuid4()), "PROGRAM") == ApprovalOutcome.RETRY.value
+    with pytest.raises(RemoteUnavailableError, match="was not approved"):
+        tasks.approve_deduplication_set_task.run(str(uuid4()), "PROGRAM")
 
     retry.assert_not_called()
-    capture.assert_called_once()
