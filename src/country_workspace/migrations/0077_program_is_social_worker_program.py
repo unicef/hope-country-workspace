@@ -24,7 +24,7 @@ def migrate_program_type(apps: Apps, schema_editor: BaseDatabaseSchemaEditor) ->
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("country_workspace", "0075_alter_program_start_date"),
+        ("country_workspace", "0076_add_view_admin_link_permission"),
     ]
 
     operations = [
