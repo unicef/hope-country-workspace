@@ -85,8 +85,6 @@ def external_finding(
 ) -> RdpOperationFinding:
     from testutils.factories import BiometricRdpOperationFindingFactory
 
-    rdp.program.beneficiary_group.master_detail = True
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
     return BiometricRdpOperationFindingFactory(
         operation__rdp=rdp,
         individual=selected_member,
@@ -132,9 +130,6 @@ def test_household_queryset_is_scoped_to_rdp(
     selected_household: CountryHousehold,
     other_household: CountryHousehold,
 ) -> None:
-    rdp.program.beneficiary_group.master_detail = True
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
-
     queryset = household_admin.get_queryset(rdp_request(rf, rdp))
 
     assert list(queryset) == [selected_household]
@@ -164,8 +159,9 @@ def test_people_queryset_is_scoped_directly_to_rdp(
     selected_person: CountryIndividual,
     other_person: CountryIndividual,
 ) -> None:
-    rdp.program.beneficiary_group.master_detail = False
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
+    rdp.program.is_social_worker_program = True
+    rdp.program.beneficiary_group = None
+    rdp.program.save(update_fields=["is_social_worker_program", "beneficiary_group"])
 
     queryset = individual_admin.get_queryset(rdp_request(rf, rdp))
 

@@ -47,7 +47,7 @@ def md_program(office, force_migrated_records, household_checker, individual_che
         country_office=office,
         household_checker=household_checker,
         individual_checker=individual_checker,
-        beneficiary_group__master_detail=True,
+        is_social_worker_program=False,
     )
 
 
@@ -59,7 +59,7 @@ def people_program(office, force_migrated_records) -> "CountryProgram":
         country_office=office,
         household_checker=None,
         individual_checker=DataChecker.objects.get(name=PEOPLE_CHECKER_NAME),
-        beneficiary_group__master_detail=False,
+        is_social_worker_program=True,
     )
 
 

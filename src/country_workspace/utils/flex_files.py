@@ -1,5 +1,5 @@
 from base64 import b64encode
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
 from typing import TYPE_CHECKING, Any
@@ -8,9 +8,10 @@ from uuid import UUID
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.db.models import Prefetch
+from django.utils.text import Truncator
 from hope_flex_fields.references import DATA_URI_FORMAT, DEFAULT_MIMETYPE
 
-from country_workspace.exceptions import MissingFlexFileError
+from country_workspace.exceptions import InvalidFlexFileValueError, MissingFlexFileError
 from country_workspace.models.flex_file import FlexFieldFile
 
 if TYPE_CHECKING:
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 
 PREFETCH_NAME = "flex_field_files"
 PENDING_PREFIX = "flexfile-pending:"
+# A file field can hold a whole inline image, so error messages show only the start of a value.
+VALUE_PREVIEW_LENGTH = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +135,43 @@ def _parse_pending_marker(value: Any) -> str | None:
     if isinstance(value, str) and value.startswith(PENDING_PREFIX):
         return value.removeprefix(PENDING_PREFIX)
     return None
+
+
+def is_blank_file_value(value: Any) -> bool:
+    """Whether a file field holding `value` holds nothing.
+
+    Unlike other fields, whitespace counts as nothing: HOPE would read it as a storage name.
+    """
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def describe_invalid_file_values(invalid: Mapping[str, Any]) -> str:
+    return "; ".join(
+        f"field {name!r} holds {Truncator(repr(value)).chars(VALUE_PREVIEW_LENGTH)} instead of a file"
+        for name, value in sorted(invalid.items())
+    )
+
+
+def validate_import_file_values(data: Mapping[str, Any], file_field_names: Iterable[str]) -> None:
+    """Raise InvalidFlexFileValueError when a file field of an imported record holds something other than a file.
+
+    An importer leaves a file field empty, or puts a pending marker there for a
+    file it found. Anything else is source data that should have been a file but
+    did not become one: an Excel picture placed in a cell is read as `#VALUE!`,
+    and a Kobo or ONA answer whose attachment is not in the submission keeps the
+    attachment name.
+    """
+    invalid = {
+        name: value
+        for name in file_field_names
+        if not (
+            is_blank_file_value(value := data.get(name))
+            or _parse_pending_marker(value) is not None
+            or FlexFieldFile.parse_reference(value) is not None
+        )
+    }
+    if invalid:
+        raise InvalidFlexFileValueError(describe_invalid_file_values(invalid))
 
 
 def materialize_pending_files(

@@ -1,18 +1,27 @@
 from collections.abc import Iterable
 
 from django.db.models import Exists, OuterRef, QuerySet
+from hope_flex_fields.models import DataChecker
 
 from country_workspace.rdp.constants import PUSH_BATCH_SIZE
 from country_workspace.models import Rdp
 from country_workspace.models.rdp import NON_TERMINAL_RDP_STATUSES
 from country_workspace.workspaces.models import CountryHousehold, CountryIndividual
 from country_workspace.rdp.repository import qs_individuals_for_push
+from country_workspace.services.hope_blob import image_field_names, invalid_image_values
+from country_workspace.utils.flex_files import describe_invalid_file_values
 
 
 def _is_valid_row(*, last_checked: object, errors: object) -> bool | None:
     if last_checked is None:
         return None
     return not bool(errors)
+
+
+def _image_fields_by_checker(rows: QuerySet, checker_path: str) -> dict[int, set[str]]:
+    """Return the image field names of every checker of the records in `rows`."""
+    checker_ids = rows.order_by().values_list(checker_path, flat=True).distinct()
+    return {checker.pk: image_field_names(checker) for checker in DataChecker.objects.filter(pk__in=checker_ids)}
 
 
 def preflight_errors(
@@ -28,32 +37,35 @@ def preflight_errors(
     if excluded := tuple(exclude_rdp_ids):
         rdp_qs = rdp_qs.exclude(pk__in=excluded)
 
-    def collect(rows: QuerySet, tag: str) -> list[str]:
+    def collect(rows: QuerySet, checker_path: str, tag: str) -> list[str]:
+        image_fields = _image_fields_by_checker(rows, checker_path)
+        columns = ["pk", "last_checked", "errors", "has_rdp"]
+        if any(image_fields.values()):
+            # flex_fields is loaded only when there are image fields to check
+            columns += ["flex_fields", checker_path]
         errors: list[str] = []
-        for pk, last_checked, obj_errors, has_rdp in rows.iterator(chunk_size=PUSH_BATCH_SIZE * 5):
+        for pk, last_checked, obj_errors, has_rdp, *files in (
+            rows.order_by("id").values_list(*columns).iterator(chunk_size=PUSH_BATCH_SIZE * 5)
+        ):
             base = f"{tag} #{pk}"
             if not _is_valid_row(last_checked=last_checked, errors=obj_errors):
                 errors.append(f"{base} invalid")
             if has_rdp:
                 errors.append(f"{base} already in another RDP(s) (open/success)")
+            if files and (invalid := invalid_image_values(files[0], image_fields.get(files[1], ()))):
+                errors.append(f"{base}: {describe_invalid_file_values(invalid)}")
         return errors
 
-    def individual_rows() -> QuerySet:
-        qs = qs_individuals_for_push(pks) if master_detail else CountryIndividual.objects.filter(pk__in=pks)
-        return (
-            qs.order_by("id")
-            .annotate(has_rdp=Exists(rdp_qs.filter(individuals=OuterRef("pk"))))
-            .values_list("pk", "last_checked", "errors", "has_rdp")
-        )
-
-    errors = collect(individual_rows(), "Ind")
+    individuals = qs_individuals_for_push(pks) if master_detail else CountryIndividual.objects.filter(pk__in=pks)
+    errors = collect(
+        individuals.annotate(has_rdp=Exists(rdp_qs.filter(individuals=OuterRef("pk")))),
+        "batch__program__individual_checker_id",
+        "Ind",
+    )
     if not master_detail:
         return errors
 
-    household_rows = (
-        CountryHousehold.objects.filter(pk__in=pks)
-        .order_by("id")
-        .annotate(has_rdp=Exists(rdp_qs.filter(households=OuterRef("pk"))))
-        .values_list("pk", "last_checked", "errors", "has_rdp")
+    households = CountryHousehold.objects.filter(pk__in=pks).annotate(
+        has_rdp=Exists(rdp_qs.filter(households=OuterRef("pk")))
     )
-    return collect(household_rows, "HH") + errors
+    return collect(households, "batch__program__household_checker_id", "HH") + errors

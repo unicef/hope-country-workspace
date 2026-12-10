@@ -147,10 +147,10 @@ class TestRunTransformerForm:
         qs.filter.assert_any_call(country_office=office)
 
     @patch("country_workspace.workspaces.admin.transformer.Batch.objects")
-    def test_choices_master_detail_program(self, mock_batch_objects):
+    def test_choices_master_detail_program(self, mock_batch_objects, mocker: MockerFixture):
         qs = self._build_mock_queryset()
         mock_batch_objects.order_by.return_value = qs
-        program = MagicMock(is_master_detail=True)
+        program = mocker.MagicMock(is_social_worker_program=False, beneficiary_group=None)
 
         form = RunTransformerForm(program=program)
 
@@ -162,10 +162,10 @@ class TestRunTransformerForm:
         ]
 
     @patch("country_workspace.workspaces.admin.transformer.Batch.objects")
-    def test_choices_non_master_detail_program(self, mock_batch_objects):
+    def test_choices_non_master_detail_program(self, mock_batch_objects, mocker: MockerFixture):
         qs = self._build_mock_queryset()
         mock_batch_objects.order_by.return_value = qs
-        program = MagicMock(is_master_detail=False)
+        program = mocker.MagicMock(is_social_worker_program=True, beneficiary_group=None)
 
         form = RunTransformerForm(program=program)
 
@@ -182,12 +182,13 @@ class TestRunTransformerForm:
     @patch("country_workspace.workspaces.admin.transformer.forms.Form.clean")
     @patch("country_workspace.workspaces.admin.transformer.Batch.objects")
     def test_clean_rejects_household_targets_for_non_master_detail_batch(
-        self, mock_batch_objects, mock_form_clean, apply_to
+        self, mock_batch_objects, mock_form_clean, apply_to, mocker: MockerFixture
     ):
         qs = self._build_mock_queryset()
         mock_batch_objects.order_by.return_value = qs
-        batch = MagicMock()
-        batch.program.is_master_detail = False
+        batch = mocker.MagicMock()
+        batch.program.is_social_worker_program = True
+        batch.program.beneficiary_group = None
         mock_form_clean.return_value = {
             "batch": batch,
             "apply_to": apply_to,
@@ -266,10 +267,10 @@ class TestRunOnExistingRecords:
         mock_message_user.assert_called()
         assert "Please correct the errors below." in mock_message_user.call_args.args[1]
 
-    def test_post_valid_without_permission_redirects_to_change(self, transformer_admin):
+    def test_post_valid_without_permission_redirects_to_change(self, transformer_admin, mocker: MockerFixture):
         request = self._build_request("POST", {"apply": "yes"}, has_perm=False)
         transformer = MagicMock(pk=1, name="T1")
-        program = MagicMock(is_master_detail=True)
+        program = mocker.MagicMock(is_social_worker_program=False)
         batch = MagicMock(pk=10, name="Batch 1", program=program)
         state.tenant = MagicMock()
         state.program = MagicMock()
@@ -304,10 +305,32 @@ class TestRunOnExistingRecords:
         mock_get_change_url.assert_called_once_with(request, transformer)
         assert "do not have permission" in mock_message_user.call_args.args[1]
 
-    def test_post_valid_schedules_job_for_both_in_master_detail(self, transformer_admin):
+    @pytest.mark.parametrize(
+        ("is_social_worker_program", "apply_to", "expected_config"),
+        [
+            (
+                False,
+                RunTransformerForm.ApplyToOptions.BOTH,
+                {"batch_id": 10, "household_transformer_id": 99, "individual_transformer_id": 99},
+            ),
+            (
+                True,
+                RunTransformerForm.ApplyToOptions.INDIVIDUALS,
+                {"batch_id": 10, "individual_transformer_id": 99},
+            ),
+        ],
+    )
+    def test_post_valid_schedules_job_for_program_type(
+        self,
+        transformer_admin,
+        mocker: MockerFixture,
+        is_social_worker_program: bool,
+        apply_to: RunTransformerForm.ApplyToOptions,
+        expected_config: dict[str, int],
+    ) -> None:
         request = self._build_request("POST", {"apply": "yes"}, has_perm=True)
         transformer = MagicMock(pk=99, name="Eligibility Rule")
-        program = MagicMock(is_master_detail=True, cleanup_in_progress=False)
+        program = mocker.MagicMock(is_social_worker_program=is_social_worker_program, cleanup_in_progress=False)
         batch = MagicMock(pk=10, name="Batch 1", program=program)
         state.tenant = MagicMock()
         state.program = MagicMock()
@@ -315,7 +338,7 @@ class TestRunOnExistingRecords:
         mock_form.is_valid.return_value = True
         mock_form.cleaned_data = {
             "batch": batch,
-            "apply_to": RunTransformerForm.ApplyToOptions.BOTH,
+            "apply_to": apply_to,
         }
         job = MagicMock()
 
@@ -340,11 +363,7 @@ class TestRunOnExistingRecords:
         assert response.url == "/batch/"
         mock_create.assert_called_once()
         assert mock_create.call_args.kwargs["action"].endswith(".apply_batch_transformers")
-        assert mock_create.call_args.kwargs["config"] == {
-            "batch_id": 10,
-            "household_transformer_id": 99,
-            "individual_transformer_id": 99,
-        }
+        assert mock_create.call_args.kwargs["config"] == expected_config
         job.queue.assert_called_once()
         assert "scheduled" in mock_message_user.call_args.args[1].lower()
 

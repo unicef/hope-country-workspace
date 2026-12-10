@@ -1,16 +1,24 @@
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Generator
 from typing import Any, cast, Mapping, NamedTuple
+from zipfile import ZipFile
 
 from PIL import Image
 from django.db.transaction import atomic
 from hope_smart_import.readers import open_xls_multi, SheetNotError
 from openpyxl import load_workbook
 from openpyxl.drawing.image import Image as RDIImage
+from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+from openpyxl.packaging.relationship import get_dependents, get_rels_path, RelationshipList
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
+from openpyxl.xml.constants import IMAGE_NS
+from openpyxl.xml.functions import fromstring
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.context import batch_ctx
+from country_workspace.exceptions import InvalidFlexFileValueError
 from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 from country_workspace.models import AsyncJob, Batch, Household, Individual
 from country_workspace.utils.fields import Record, to_reference_key
@@ -25,6 +33,7 @@ from country_workspace.utils.import_flow import (
     build_import_processor,
     get_or_create_collector,
     run_batch_postprocessing,
+    validate_import_files,
 )
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
 from country_workspace.notifications.signals import data_imported_signal
@@ -64,16 +73,65 @@ def image_content(rdi_image: RDIImage) -> FlexFileContent:
     return FlexFileContent(content=rdi_image.ref.read(), mimetype=mimetype)
 
 
+def cell_name(row: int, column: int) -> str:
+    """Return the Excel name of a cell from its 0-based position, e.g. `A2` for (1, 0)."""
+    return f"{get_column_letter(column + 1)}{row + 1}"
+
+
+def lost_pictures(archive: ZipFile, worksheet: Worksheet) -> list[str | None]:
+    """Return the cells of the pictures that `load_workbook` left out of `worksheet`.
+
+    openpyxl drops a picture it cannot read, or whose format it cannot save
+    (WMF), and every picture of a drawing it cannot parse. It only warns, so
+    the record would be imported without its picture. A picture of a drawing
+    that cannot be parsed has no known cell and is returned as None.
+    """
+    loaded = Counter(image_location(image) for image in worksheet._images)
+    lost: list[str | None] = []
+    for drawing_rel in worksheet._rels.find(SpreadsheetDrawing._rel_type):
+        rels_path = get_rels_path(drawing_rel.target)
+        deps = get_dependents(archive, rels_path) if rels_path in archive.namelist() else RelationshipList()
+        try:
+            drawing = SpreadsheetDrawing.from_tree(fromstring(archive.read(drawing_rel.target)))
+        except TypeError:
+            if next(deps.find(IMAGE_NS), None):
+                lost.append(None)
+            continue
+        for rel in drawing._blip_rels:
+            if deps.get(rel.embed).Type != IMAGE_NS:
+                continue
+            location = rel.anchor._from.row, rel.anchor._from.col
+            if loaded[location]:
+                loaded[location] -= 1
+            else:
+                lost.append(cell_name(*location))
+    return lost
+
+
 def extract_images(
     filepath: str, *sheet_names: str
 ) -> Generator[Mapping[int, Mapping[int, FlexFileContent]], None, None]:
     workbook = load_workbook(filepath)
     for n in sheet_names:
         worksheet = workbook[n]
+        with ZipFile(filepath) as archive:
+            if lost := lost_pictures(archive, worksheet):
+                raise InvalidFlexFileValueError(
+                    "; ".join(
+                        f"Sheet '{n}', cell {cell}: the picture cannot be read (damaged, or a format such as WMF)"
+                        if cell
+                        else f"Sheet '{n}': the pictures of a drawing cannot be read"
+                        for cell in lost
+                    )
+                )
         images: dict[int, dict[int, FlexFileContent]] = defaultdict(dict)
         for rdi_image in worksheet._images:
             row, column = image_location(rdi_image)
-            images[row - 1][column] = image_content(rdi_image)
+            try:
+                images[row - 1][column] = image_content(rdi_image)
+            except (OSError, ValueError) as e:
+                cell = cell_name(row, column)
+                raise InvalidFlexFileValueError(f"Sheet '{n}', cell {cell}: the picture cannot be read ({e})") from e
         yield images
 
 
@@ -192,25 +250,29 @@ def process_households(sheet: Sheet, job: AsyncJob, batch: Batch, config: Config
         originating_id = get_xlsx_originating_id(file_name, household_key, epoch=epoch_ms)
         files = pop_pending_files(row)
         try:
+            household_fields = transform_row(row)
+            validate_import_files(job.program, Household, household_fields)
             household = cast(
                 "Household",
                 Household.objects.create(
                     batch_id=batch.pk,
                     name=str(get_value(row, config["household_label"])),
                     originating_id=originating_id,
-                    flex_fields=transform_row(row),
+                    flex_fields=household_fields,
                     raw_data=row,
                 ),
             )
             materialize_pending_files(household, files)
             mapping[household_key] = household
+        except InvalidFlexFileValueError as e:
+            raise SheetProcessingError(SheetName.HOUSEHOLDS, household_key, str(e)) from e
         except Exception as e:
             raise SheetProcessingError(SheetName.HOUSEHOLDS, household_key) from e
 
     return mapping
 
 
-def process_beneficiaries(
+def process_beneficiaries(  # noqa: C901
     sheet: Sheet, job: AsyncJob, batch: Batch, config: Config, household_mapping: Mapping[int, Household] | None = None
 ) -> BeneficiaryImportResult:
     file_name = normalize_file_name(job.file.name)
@@ -264,6 +326,7 @@ def process_beneficiaries(
                     name=name,
                 )
             else:
+                validate_import_files(job.program, Individual, individual_fields)
                 individual = cast(
                     "Individual",
                     Individual.objects.create(
@@ -278,6 +341,8 @@ def process_beneficiaries(
                 created = True
             # a reused collector keeps the files of the import that created it
             materialize_pending_files(individual, files if created else {})
+        except InvalidFlexFileValueError as e:
+            raise SheetProcessingError(sheet_name, beneficiary_key, str(e)) from e
         except Exception as e:
             raise SheetProcessingError(sheet_name, beneficiary_key) from e
 

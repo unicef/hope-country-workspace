@@ -1,5 +1,7 @@
 import pytest
+from pytest_mock import MockerFixture
 
+from country_workspace.exceptions import InvalidFlexFileValueError
 from country_workspace.models import Individual
 from country_workspace.utils.import_flow.collector_identity import (
     compute_collector_hash,
@@ -163,3 +165,47 @@ def test_get_or_create_collector_without_identity_data_does_not_deduplicate() ->
     assert first.pk != second.pk
     assert first.identity_hash is None
     assert second.identity_hash is None
+
+
+@pytest.fixture
+def photo_field(mocker: MockerFixture) -> None:
+    mocker.patch(
+        "country_workspace.models.Program.get_checker_for",
+        return_value=mocker.Mock(**{"get_file_field_names.return_value": {"photo"}}),
+    )
+
+
+@pytest.mark.django_db
+def test_get_or_create_collector_rejects_a_new_collector_without_its_file(collector_fields: dict, photo_field) -> None:
+    batch = BatchFactory()
+
+    with pytest.raises(InvalidFlexFileValueError, match="field 'photo' holds '#VALUE!'"):
+        get_or_create_collector(
+            program=batch.program,
+            batch=batch,
+            individual_fields={**collector_fields, "photo": "#VALUE!"},
+            raw_data={},
+            originating_id="KOB#1#1#0001",
+        )
+
+    assert not Individual.objects.exists()
+
+
+@pytest.mark.django_db
+def test_get_or_create_collector_ignores_the_file_values_of_a_reused_collector(
+    collector_fields: dict, photo_field
+) -> None:
+    batch = BatchFactory()
+    first, _ = get_or_create_collector(
+        program=batch.program, batch=batch, individual_fields=collector_fields, raw_data={}, originating_id="KOB#1#1"
+    )
+
+    second, created = get_or_create_collector(
+        program=batch.program,
+        batch=batch,
+        individual_fields={**collector_fields, "photo": "#VALUE!"},
+        raw_data={},
+        originating_id="KOB#1#2",
+    )
+
+    assert (second.pk, created) == (first.pk, False)

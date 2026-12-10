@@ -192,7 +192,7 @@ def test_apply_batch_transformers_skips_households_for_people_only(
     mocker: MockerFixture, import_flow_batch, normalize_types: bool
 ) -> None:
     batch = import_flow_batch
-    batch.program.is_master_detail = False
+    batch.program.is_social_worker_program = True
 
     individuals = batch.individual_set.filter.return_value
     individual_transformer = mocker.MagicMock()
@@ -227,11 +227,10 @@ def test_batch_transformer_normalization_preserves_references(mocker: MockerFixt
         ProgramFactory,
         TransformerFactory,
     )
-    from testutils.factories.program import BeneficiaryGroupFactory
 
     refs = HOUSEHOLD_ROLE_REF_FIELDS
     program = ProgramFactory(
-        beneficiary_group=BeneficiaryGroupFactory(master_detail=True),
+        is_social_worker_program=False,
         household_checker=DataCheckerFactory(
             fields=[(name, forms.CharField) for name in ("address", "household_id", *refs)]
         ),

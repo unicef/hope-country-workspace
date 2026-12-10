@@ -12,6 +12,7 @@ from hope_flex_fields.models import DataChecker
 from country_workspace.models import Batch, Household, Individual, Program
 from country_workspace.utils.fields import TO_UPPERCASE_FIELDS, clean_field_names
 from country_workspace.utils.flex_fields import normalize_field_types
+from country_workspace.utils.flex_files import validate_import_file_values
 from .account_columns import expand_account_columns
 from .document_columns import expand_document_columns
 from .normalization import get_normalizable_field_types
@@ -162,3 +163,15 @@ def build_import_processor(  # noqa: PLR0913
         return normalize_field_types(data, field_types) if field_types else data
 
     return processor
+
+
+def validate_import_files(program: Program, model: type[Household | Individual], data: Mapping[str, Any]) -> None:
+    """Raise InvalidFlexFileValueError when a file field of a record about to be created holds something else.
+
+    Importers that turn source files into pending markers call it just before
+    they create a record, so that a file the source lost fails the record the
+    way its other errors do. A reused external collector is not created, and the
+    values of its new occurrence are not checked: they are never stored.
+    """
+    if checker := program.get_checker_for(model):
+        validate_import_file_values(data, checker.get_file_field_names())

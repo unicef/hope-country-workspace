@@ -21,20 +21,20 @@ def program(office):
     return CountryProgramFactory(country_office=office)
 
 
-@pytest.fixture(params=[True, False], ids=["master_detail", "no_master_detail"])
-def beneficiary_group(request):
+@pytest.fixture
+def beneficiary_group():
     return BeneficiaryGroupFactory(
         group_label_plural="Households",
         member_label_plural="Individuals",
-        master_detail=request.param,
     )
 
 
-@pytest.fixture
-def program_beneficiary(office, beneficiary_group):
+@pytest.fixture(params=[True, False], ids=["master_detail", "no_master_detail"])
+def program_beneficiary(request: pytest.FixtureRequest, office, beneficiary_group):
     return CountryProgramFactory(
         country_office=office,
         beneficiary_group=beneficiary_group,
+        is_social_worker_program=not request.param,
     )
 
 
@@ -84,7 +84,7 @@ def test_rdi_import_tab_with_beneficiary(browser_program_beneficiary, program_be
     browser_program_beneficiary.assert_element_visible("#id_rdi-beneficiary_id_column")
     browser_program_beneficiary.assert_element_visible("#id_rdi-file")
 
-    if program_beneficiary.beneficiary_group.master_detail:
+    if not program_beneficiary.is_social_worker_program:
         browser_program_beneficiary.assert_element_visible("#id_rdi-household_id_column")
         browser_program_beneficiary.assert_element_visible("#id_rdi-household_label")
         browser_program_beneficiary.assert_element_not_present("#id_rdi-people_prefix")

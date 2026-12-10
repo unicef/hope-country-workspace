@@ -91,8 +91,8 @@ def ocr_unit(running_ocr_operation: RdpOperation) -> RdpOperationUnit:
 def people_rdp(rdp: Rdp) -> tuple[Rdp, list[Individual]]:
     from testutils.factories import IndividualFactory
 
-    rdp.program.beneficiary_group.master_detail = False
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
+    rdp.program.is_social_worker_program = True
+    rdp.program.save(update_fields=["is_social_worker_program"])
     individuals = [IndividualFactory(household=None, batch__program=rdp.program) for _ in range(3)]
     rdp.individuals.set(individuals)
     return rdp, individuals

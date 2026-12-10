@@ -224,19 +224,30 @@ def test_hh_update_single(app: "CWTestApp", household: "CountryHousehold") -> No
             assert res.status_code == 200
 
 
-def test_hh_validate_program(app: "CWTestApp", individual: "CountryIndividual"):
+@pytest.mark.parametrize("is_social_worker_program", [False, True], ids=["master_detail", "people_only"])
+def test_validate_program(app: "CWTestApp", individual: "CountryIndividual", is_social_worker_program: bool) -> None:
     program: "CountryProgram" = individual.program
-    assert not individual.last_checked
+    household = individual.household
+    program.is_social_worker_program = is_social_worker_program
+    program.beneficiary_group = None
+    program.save(update_fields=["is_social_worker_program", "beneficiary_group"])
+    if is_social_worker_program:
+        individual.household = None
+        individual.save(update_fields=["household"])
 
+    assert not individual.last_checked
+    assert not household.last_checked
+
+    model = "countryindividual" if is_social_worker_program else "countryhousehold"
     with select_office(app, program.country_office, program):
-        url = reverse("workspace:workspaces_countryhousehold_changelist")
-        res = app.get(url)
+        res = app.get(reverse(f"workspace:workspaces_{model}_changelist"))
+        assert res.context["master_detail"] is (not is_social_worker_program)
         res.click("Validate Program").follow()
 
-        individual.refresh_from_db()
-        if program.beneficiary_group.master_detail:
-            assert individual.household.last_checked
-        assert individual.last_checked
+    individual.refresh_from_db()
+    household.refresh_from_db()
+    assert individual.last_checked
+    assert bool(household.last_checked) is (not is_social_worker_program)
 
 
 @pytest.fixture

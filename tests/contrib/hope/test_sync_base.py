@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from datetime import datetime, UTC
 from unittest.mock import Mock, call
+from typing import Any
 import pytest
 from django.db import DatabaseError
 from pytest_mock import MockerFixture
@@ -12,12 +13,18 @@ from country_workspace.contrib.hope.sync.base import (
     EndpointConfig,
     Stats,
     safe_get,
+    sync_entity,
     log_to,
     validated_reference_id,
     _get_last_updated_date,
 )
 from country_workspace.exceptions import RemoteError
+from country_workspace.models import Program
+from testutils.factories import ProgramFactory
 from testutils.utils import assert_stdout_contains
+
+
+pytestmark = pytest.mark.django_db
 
 
 def test_safe_get_success(hope_client: HopeClient, records: list[dict]) -> None:
@@ -99,6 +106,29 @@ def test_sync_entity_success(
     mock_model.objects.update_or_create.assert_called_once_with(reference_id="1", defaults={"key": "test"})
 
 
+@pytest.mark.django_db(transaction=True)
+def test_sync_entity_prepare_defaults_runs_in_transaction(hope_client: HopeClient) -> None:
+    program = ProgramFactory()
+    updated_name = f"{program.name} updated"
+
+    def prepare_defaults(record: dict[str, Any]) -> dict[str, Any]:
+        locked_program = Program.objects.select_for_update().get(hope_id=record["id"])
+        return {"name": f"{locked_program.name} updated"}
+
+    hope_client.get.return_value = iter([{"id": program.hope_id}])
+    config = SyncConfig[Program](
+        model=Program,
+        reference_id="hope_id",
+        endpoint=EndpointConfig(path="programs"),
+        prepare_defaults=prepare_defaults,
+        delta_sync=False,
+    )
+
+    assert sync_entity(config, client=hope_client) == {"add": 0, "upd": 1, "errors": []}
+    program.refresh_from_db()
+    assert program.name == updated_name
+
+
 def test_sync_entity_missing_reference_id(
     out: Mock,
     mock_model: Mock,
@@ -139,8 +169,14 @@ def test_sync_entity_prepare_defaults_empty(
     [
         (SkipRecordError("Test skip"), "Skipped record '1'", False, []),
         (DatabaseError("DB error"), "Failed to sync DB record '1'", True, ["Failed to sync DB record '1': DB error"]),
+        (
+            HopeSyncError("Sync error"),
+            "Failed to sync DB record '1'",
+            True,
+            ["Failed to sync DB record '1': Sync error"],
+        ),
     ],
-    ids=["skip_record", "database_error"],
+    ids=["skip_record", "database_error", "hope_sync_error"],
 )
 def test_sync_entity_errors(
     mock_model: Mock,

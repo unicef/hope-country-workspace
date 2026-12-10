@@ -111,6 +111,7 @@ def test_build_processor_uses_default_builder(program, batch: CountryBatch, mock
 def test_build_processor_strips_passed_people_prefix_for_people_only_rdi(people_program, mocker) -> None:
     from testutils.factories import CountryBatchFactory
 
+    people_program.beneficiary_group = None
     batch = CountryBatchFactory(
         program=people_program,
         country_office=people_program.country_office,
@@ -615,22 +616,30 @@ def test_reprocess_batch_creates_validation_jobs_for_people_only_batch(
     postprocessing,
     mocker,
 ) -> None:
-    from testutils.factories import CountryBatchFactory, CountryIndividualFactory
+    from testutils.factories import CountryBatchFactory, CountryHouseholdFactory, CountryIndividualFactory
 
+    people_program.beneficiary_group = None
+    people_program.save(update_fields=["beneficiary_group"])
     batch = CountryBatchFactory(
         program=people_program,
         country_office=people_program.country_office,
         source=Batch.BatchSource.RDI,
     )
+    CountryHouseholdFactory(batch=batch, individuals=0, raw_data={"size": 1})
     CountryIndividualFactory(batch=batch, household=None, raw_data={"full_name": "Person"})
 
-    job = job_factory(batch)
+    job = job_factory(batch, household_mapping_id=999999)
     processor = mocker.MagicMock()
     mocker.patch("country_workspace.workspaces.admin.batch.reprocessing._build_processor", return_value=processor)
-    mocker.patch("country_workspace.workspaces.admin.batch.reprocessing._run_import_processors", return_value=1)
+    run_processors = mocker.patch(
+        "country_workspace.workspaces.admin.batch.reprocessing._run_import_processors", return_value=1
+    )
 
-    reprocess_batch(job)
+    result = reprocess_batch(job)
 
+    assert "households" not in result
+    run_processors.assert_called_once()
+    assert run_processors.call_args.kwargs["label"] == "individual"
     validation_jobs.assert_called_once()
     assert validation_jobs.call_args.kwargs["description"] == f"Validate records for batch {batch.pk}"
     assert validation_jobs.call_args.kwargs["owner"] == job.owner
@@ -811,13 +820,17 @@ def test_apply_batch_transformers_raises_for_missing_transformer(batch: CountryB
         apply_batch_transformers(job)
 
 
+@pytest.mark.parametrize("is_social_worker_program", [False, True])
 def test_apply_batch_transformers_delegates_to_transformations_utility(
     batch: CountryBatch,
     user: User,
     mocker,
+    is_social_worker_program: bool,
 ) -> None:
     from testutils.factories import AsyncJobFactory, TransformerFactory
 
+    batch.program.is_social_worker_program = is_social_worker_program
+    batch.program.save(update_fields=["is_social_worker_program"])
     household_transformer = TransformerFactory(office=batch.country_office)
     individual_transformer = TransformerFactory(office=batch.country_office)
     job = AsyncJobFactory(
@@ -846,5 +859,7 @@ def test_apply_batch_transformers_delegates_to_transformations_utility(
     assert response["batch_id"] == batch.pk
     assert response["batch_name"] == batch.name
     assert response["transformed_individuals"] == 7
-    if batch.program.is_master_detail:
+    if is_social_worker_program:
+        assert "transformed_households" not in response
+    else:
         assert response["transformed_households"] == 3

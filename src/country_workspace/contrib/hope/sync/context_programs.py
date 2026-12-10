@@ -12,13 +12,14 @@ from country_workspace.contrib.hope.constants import (
     PEOPLE_CHECKER_NAME,
 )
 from country_workspace.contrib.hope.sync.base import (
+    HopeSyncError,
     SyncConfig,
     SkipRecordError,
     ParamDateName,
     sync_entity,
     build_endpoint,
 )
-from country_workspace.models import BeneficiaryGroup, Country, Office, Program
+from country_workspace.models import Batch, BeneficiaryGroup, Country, Office, Program, Rdi, Rdp
 
 MODELS: Final[tuple[type[Model], ...]] = (Office, Program, BeneficiaryGroup)
 """List of models to synchronize."""
@@ -30,7 +31,6 @@ BENEFICIARY_GROUP_FIELDS = (
     "group_label_plural",
     "member_label",
     "member_label_plural",
-    "master_detail",
 )
 
 HOPE_ID = "hope_id"
@@ -119,11 +119,34 @@ def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
     except BeneficiaryGroup.DoesNotExist as e:
         raise SkipRecordError("Beneficiary group not found") from e
 
+    is_social_worker_program = record.get("is_social_worker_program")
+    if not isinstance(is_social_worker_program, bool):
+        raise HopeSyncError("Missing or invalid is_social_worker_program value")
+    program = (
+        Program.objects.select_for_update()
+        .filter(hope_id=record["id"])
+        .exclude(is_social_worker_program=is_social_worker_program)
+        .first()
+    )
+    if program is not None and (
+        program.cleanup_in_progress
+        or Batch.objects.filter(program=program).exists()
+        or Rdp.objects.filter(program=program).exists()
+        or Rdi.objects.filter(program=program).exists()
+        or program.jobs.exclude(action="country_workspace.tasks.clean_program_data").exists()
+    ):
+        raise HopeSyncError(
+            f"Program type mismatch: CW is_social_worker_program={program.is_social_worker_program}, "
+            f"HOPE is_social_worker_program={is_social_worker_program}. "
+            "Program has existing data, non-cleanup jobs or cleanup in progress."
+        )
+
     return {
         "beneficiary_group": bg,
         "biometric_deduplication_enabled": record["biometric_deduplication_enabled"],
         "code": record["code"],
         "country_office": office,
+        "is_social_worker_program": is_social_worker_program,
         "name": record["name"],
         "start_date": record["start_date"],
         "status": record["status"],
@@ -163,9 +186,9 @@ def post_process_program(program: Program, created: bool) -> None:
     default_checkers = get_default_checkers()
     update_fields: list[str] = []
 
-    program.household_checker = default_checkers.get("hh")
+    program.household_checker = None if program.is_social_worker_program else default_checkers.get("hh")
     program.individual_checker = (
-        default_checkers.get("ind") if program.beneficiary_group.master_detail else default_checkers.get("ppl")
+        default_checkers.get("ppl") if program.is_social_worker_program else default_checkers.get("ind")
     )
     if program.household_checker or program.individual_checker:
         update_fields.extend(["household_checker", "individual_checker"])

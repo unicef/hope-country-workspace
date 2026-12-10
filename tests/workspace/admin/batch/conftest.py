@@ -18,38 +18,23 @@ def office():
 
 
 @pytest.fixture
-def master_detail_group():
-    from testutils.factories.program import BeneficiaryGroupFactory
-
-    return BeneficiaryGroupFactory(master_detail=True)
-
-
-@pytest.fixture
-def people_group():
-    from testutils.factories.program import BeneficiaryGroupFactory
-
-    return BeneficiaryGroupFactory(master_detail=False)
-
-
-@pytest.fixture
-def program(office, master_detail_group, household_checker, individual_checker):
+def program(office, household_checker, individual_checker):
     from testutils.factories import CountryProgramFactory
 
     return CountryProgramFactory(
         country_office=office,
-        beneficiary_group=master_detail_group,
         household_checker=household_checker,
         individual_checker=individual_checker,
     )
 
 
 @pytest.fixture
-def people_program(office, people_group, household_checker, individual_checker):
+def people_program(office, household_checker, individual_checker):
     from testutils.factories import CountryProgramFactory
 
     return CountryProgramFactory(
         country_office=office,
-        beneficiary_group=people_group,
+        is_social_worker_program=True,
         household_checker=household_checker,
         individual_checker=individual_checker,
     )

@@ -77,7 +77,7 @@ class BatchReprocessForm(forms.Form):
             self.fields["household_transformer"].queryset = transformer_queryset
             self.fields["individual_transformer"].queryset = transformer_queryset
 
-            if program.is_master_detail:
+            if not program.is_social_worker_program:
                 if program.household_checker:
                     self.fields["household_mapping"].queryset = MappingImporter.objects.filter(
                         office=program.country_office,
@@ -393,8 +393,8 @@ class CountryBatchAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
         btn.href = f"{base}?batch__exact={obj.pk}"
         if obj.program.beneficiary_group:
             btn.label = obj.program.beneficiary_group.group_label
-            if not obj.program.beneficiary_group.master_detail:
-                btn.visible = False
+        if obj.program.is_social_worker_program:
+            btn.visible = False
 
     @link(change_list=False, html_attrs={"title": "Shows related Individual records."})
     def imported_individuals(self, btn: LinkButton) -> None:

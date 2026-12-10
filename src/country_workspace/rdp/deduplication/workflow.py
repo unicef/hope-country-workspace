@@ -30,7 +30,7 @@ from country_workspace.rdp.repository import qs_individuals_by_pks, qs_individua
 from country_workspace.rdp.types import JSONValue
 
 from .constants import DEDUP_CALLBACK_SALT
-from .actions import reject_deduplication_set
+from .actions import recover_pending_deduplication_approvals, reject_deduplication_set
 from .processor import BiometricDedupProcessor
 from .repository import biometric_operation_for_rdp, rdp_for_dedup
 
@@ -233,7 +233,10 @@ def _get_or_create_biometric_set_state(
         raise RdpWorkflowError({"errors": ["RDP: no biometric images to deduplicate."]})
 
     if not client.can_create_deduplication_set():
-        raise RemoteError("DedupEngine: another deduplication set is active for this program.")
+        # A set left unapproved after a successful push blocks the program; recover it before giving up.
+        recovered = recover_pending_deduplication_approvals(program=operation.rdp.program)
+        if not (recovered and client.can_create_deduplication_set()):
+            raise RemoteError("DedupEngine: another deduplication set is active for this program.")
 
     payload = client.create_deduplication_set(
         notification_url=_build_dedup_operation_callback_url(operation_id=operation.id),

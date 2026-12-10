@@ -61,15 +61,15 @@ class TestBatchAdminHouseholdsButton:
 
         assert btn.visible is False
 
-    def test_households_button_master_detail_false(
-        self, batch_admin_instance: BatchAdmin, batch_with_households: "Batch"
+    @pytest.mark.parametrize("has_beneficiary_group", [True, False])
+    def test_households_button_people_only(
+        self, batch_admin_instance: BatchAdmin, batch_with_households: "Batch", has_beneficiary_group: bool
     ) -> None:
-        """Test households button is hidden when master_detail is False."""
-        from testutils.factories.program import BeneficiaryGroupFactory
-
-        bg = BeneficiaryGroupFactory(master_detail=False)
-        batch_with_households.program.beneficiary_group = bg
-        batch_with_households.program.save()
+        program = batch_with_households.program
+        program.is_social_worker_program = True
+        if not has_beneficiary_group:
+            program.beneficiary_group = None
+        program.save(update_fields=["is_social_worker_program", "beneficiary_group"])
 
         btn = batch_admin_instance.households.get_button({"original": batch_with_households})
         batch_admin_instance.households.func(batch_admin_instance, btn)
@@ -85,7 +85,6 @@ class TestBatchAdminHouseholdsButton:
         bg = BeneficiaryGroupFactory(
             group_label="Custom Group",
             group_label_plural="Custom Groups",
-            master_detail=True,
         )
         batch_with_households.program.beneficiary_group = bg
         batch_with_households.program.save()
@@ -107,7 +106,6 @@ class TestBatchAdminHouseholdsButton:
         bg = BeneficiaryGroupFactory(
             group_label="Custom Group",
             group_label_plural="",  # Empty string to test fallback
-            master_detail=True,
         )
         batch_with_households.program.beneficiary_group = bg
         batch_with_households.program.save()
@@ -128,7 +126,6 @@ class TestBatchAdminHouseholdsButton:
         bg = BeneficiaryGroupFactory(
             group_label="",
             group_label_plural="",
-            master_detail=True,
         )
         batch_with_households.program.beneficiary_group = bg
         batch_with_households.program.save()

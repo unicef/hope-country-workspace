@@ -63,7 +63,10 @@ def _mock_picture_import_service(mocker, batch_admin_module, service) -> None:
     mocker.patch.object(batch_admin_module, "BatchPictureImportService", return_value=service)
 
 
-def test_reprocess_form_hides_household_fields_for_people_program(people_program) -> None:
+@pytest.mark.parametrize("has_beneficiary_group", [True, False])
+def test_reprocess_form_hides_household_fields_for_people_program(people_program, has_beneficiary_group: bool) -> None:
+    if not has_beneficiary_group:
+        people_program.beneficiary_group = None
     form = BatchReprocessForm(program=people_program)
 
     assert "household_mapping" not in form.fields
@@ -1183,8 +1186,9 @@ def test_imported_records_button_visibility(
 ) -> None:
     from testutils.factories.program import BeneficiaryGroupFactory
 
-    batch.program.beneficiary_group = BeneficiaryGroupFactory(group_label="Group", master_detail=master_detail)
-    batch.program.save(update_fields=["beneficiary_group"])
+    batch.program.beneficiary_group = BeneficiaryGroupFactory(group_label="Group")
+    batch.program.is_social_worker_program = not master_detail
+    batch.program.save(update_fields=["beneficiary_group", "is_social_worker_program"])
 
     button = batch_admin.imported_records.get_button({"original": batch})
     batch_admin.imported_records.func(batch_admin, button)
@@ -1220,9 +1224,13 @@ def test_imported_individuals_button_falls_back_to_member_label(batch_admin, bat
     assert button.label == "Member"
 
 
-def test_imported_buttons_keep_defaults_without_beneficiary_group(batch_admin, batch: CountryBatch) -> None:
+@pytest.mark.parametrize("is_social_worker_program", [False, True])
+def test_imported_buttons_without_beneficiary_group(
+    batch_admin, batch: CountryBatch, is_social_worker_program: bool
+) -> None:
     batch.program.beneficiary_group = None
-    batch.program.save(update_fields=["beneficiary_group"])
+    batch.program.is_social_worker_program = is_social_worker_program
+    batch.program.save(update_fields=["beneficiary_group", "is_social_worker_program"])
 
     records_button = batch_admin.imported_records.get_button({"original": batch})
     individuals_button = batch_admin.imported_individuals.get_button({"original": batch})
@@ -1230,7 +1238,7 @@ def test_imported_buttons_keep_defaults_without_beneficiary_group(batch_admin, b
     batch_admin.imported_records.func(batch_admin, records_button)
     batch_admin.imported_individuals.func(batch_admin, individuals_button)
 
-    assert records_button.visible is True
+    assert records_button.visible is (not is_social_worker_program)
     assert individuals_button.visible is True
     assert f"batch__exact={batch.pk}" in records_button.href
     assert f"batch__exact={batch.pk}" in individuals_button.href

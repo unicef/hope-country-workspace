@@ -97,7 +97,7 @@ class ImportDataMixin:
 
         # Kobo and ONA choices need an external API call: the page script loads them after render.
         forms: dict[str, Any] = {
-            "rdi": ImportFileForm(prefix="rdi", beneficiary_group=program.beneficiary_group, program=program),
+            "rdi": ImportFileForm(prefix="rdi", program=program),
             "aurora": ImportAuroraForm(prefix="aurora", program=program),
             "kobo": ImportKoboForm(
                 prefix="kobo",
@@ -154,11 +154,10 @@ class ImportDataMixin:
             request.POST,
             request.FILES,
             prefix="rdi",
-            beneficiary_group=program.beneficiary_group,
             program=program,
         )
         if form.is_valid():
-            master_detail = program.beneficiary_group.master_detail if program.beneficiary_group else False
+            master_detail = not program.is_social_worker_program
             config: RDIConfig = {
                 "master_detail": master_detail,
                 "batch_name": form.cleaned_data["batch_name"] or batch_name_default(),
@@ -213,7 +212,7 @@ class ImportDataMixin:
                 "batch_name": form.cleaned_data["batch_name"] or batch_name_default(),
                 "validate_after_import": form.cleaned_data.get("validate_after_import"),
                 "registration_reference_pk": getattr(form.cleaned_data.get("registration"), "reference_pk", None),
-                "master_detail": program.beneficiary_group.master_detail if program.beneficiary_group else False,
+                "master_detail": not program.is_social_worker_program,
                 "household_mapping_id": form.cleaned_data.get("household_mapping").id
                 if form.cleaned_data.get("household_mapping")
                 else None,
@@ -303,7 +302,7 @@ class ImportDataMixin:
                 "batch_name": form.cleaned_data["batch_name"] or batch_name_default(),
                 "validate_after_import": bool(form.cleaned_data.get("validate_after_import")),
                 "form_id": form.cleaned_data["form_id"],
-                "master_detail": program.beneficiary_group.master_detail if program.beneficiary_group else False,
+                "master_detail": not program.is_social_worker_program,
                 "individuals_key": form.cleaned_data.get("individuals_key") or DEFAULT_INDIVIDUALS_KEY,
                 "household_mapping_id": (
                     household_mapping.id if (household_mapping := form.cleaned_data.get("household_mapping")) else None
@@ -340,6 +339,7 @@ class ImportDataMixin:
                 _("The ONA / INFORM data import task has been successfully queued. Job #{0}.").format(job.id),
                 level=messages.SUCCESS,
             )
+
             return None
 
         return form

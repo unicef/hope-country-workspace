@@ -230,7 +230,7 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
         labels = {value: str(label) for value, label in definition.finding_types.choices} if definition else {}
 
         household_admin = self.admin_site.get_model_admin(CountryHousehold)
-        can_view_households = rdp.program.is_master_detail and household_admin.has_view_permission(request)
+        can_view_households = not rdp.program.is_social_worker_program and household_admin.has_view_permission(request)
         filter_form = RdpFindingsFilterForm(
             request.GET,
             finding_types=list(labels.items()),
@@ -634,6 +634,6 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
     @link(change_list=False, html_attrs={"title": "Shows related beneficiary records."})
     def records(self, btn: LinkButton) -> None:
         obj = btn.context["original"]
-        item = "countryhousehold" if obj.program.beneficiary_group.master_detail else "countryindividual"
+        item = "countryindividual" if obj.program.is_social_worker_program else "countryhousehold"
         base = reverse(f"workspace:workspaces_{item}_changelist")
         btn.href = f"{base}?rdp_id={obj.pk}"

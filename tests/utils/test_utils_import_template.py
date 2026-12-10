@@ -7,9 +7,11 @@ import pytest
 from django import forms
 from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
+from pytest_mock import MockerFixture
 
 from country_workspace.datasources.rdi.config import Config, SheetName
 from country_workspace.datasources.rdi.processors import read_sheets
+from country_workspace.models import BeneficiaryGroup, Program
 from country_workspace.utils import import_template as tpl
 from country_workspace.utils.flex_fields import CustomMultipleChoiceField
 from country_workspace.workspaces.admin.forms import ImportFileForm
@@ -38,11 +40,18 @@ def checker() -> Factory:
 
 
 @pytest.fixture
-def program() -> Callable[..., Any]:
-    def _make(*, master_detail: bool | None, household: Checker | None, individual: Checker | None) -> Any:
-        group = None if master_detail is None else SimpleNamespace(master_detail=master_detail)
-        return SimpleNamespace(
-            beneficiary_group=group,
+def program(mocker: MockerFixture) -> Callable[..., Any]:
+    def _make(
+        *,
+        master_detail: bool,
+        household: Checker | None,
+        individual: Checker | None,
+        has_beneficiary_group: bool = True,
+    ) -> Any:
+        return mocker.Mock(
+            spec=Program,
+            is_social_worker_program=not master_detail,
+            beneficiary_group=BeneficiaryGroup() if has_beneficiary_group else None,
             household_checker=household,
             individual_checker=individual,
             country_office=None,
@@ -89,29 +98,41 @@ def validations(sheet: Worksheet) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("master_detail", "household", "individual", "expected"),
+    ("master_detail", "has_beneficiary_group", "household", "individual", "expected"),
     [
-        (True, True, True, [SheetName.HOUSEHOLDS, SheetName.INDIVIDUALS]),
-        (True, True, False, []),
-        (True, False, True, []),
-        (True, False, False, []),
-        (False, True, True, [SheetName.PEOPLE]),
-        (False, True, False, []),
-        (None, True, True, [SheetName.PEOPLE]),
+        (True, True, True, True, [SheetName.HOUSEHOLDS, SheetName.INDIVIDUALS]),
+        (True, True, True, False, []),
+        (True, True, False, True, []),
+        (True, True, False, False, []),
+        (False, True, True, True, [SheetName.PEOPLE]),
+        (False, True, True, False, []),
+        (True, False, True, True, [SheetName.HOUSEHOLDS, SheetName.INDIVIDUALS]),
+        (False, False, True, True, [SheetName.PEOPLE]),
     ],
-    ids=["md-both", "md-household-only", "md-individual-only", "md-none", "people", "people-no-individual", "no-group"],
+    ids=[
+        "md-both",
+        "md-household-only",
+        "md-individual-only",
+        "md-none",
+        "people",
+        "people-no-individual",
+        "md-no-group",
+        "people-no-group",
+    ],
 )
 def test_sheets_follow_the_selected_data_checkers(
     program: Callable[..., Any],
     household_checker: Checker,
     individual_checker: Checker,
-    master_detail: bool | None,
+    master_detail: bool,
+    has_beneficiary_group: bool,
     household: bool,
     individual: bool,
     expected: list[SheetName],
 ) -> None:
     prog = program(
         master_detail=master_detail,
+        has_beneficiary_group=has_beneficiary_group,
         household=household_checker if household else None,
         individual=individual_checker if individual else None,
     )
@@ -314,8 +335,8 @@ def test_header_text_is_never_interpreted_as_a_formula(program: Callable[..., An
 
 
 @pytest.mark.parametrize("master_detail", [True, False], ids=["master_detail", "people"])
-def test_default_import_form_values_match_the_template(master_detail: bool) -> None:
-    form = ImportFileForm(beneficiary_group=SimpleNamespace(master_detail=master_detail))
+def test_default_import_form_values_match_the_template(program: Callable[..., Any], master_detail: bool) -> None:
+    form = ImportFileForm(program=program(master_detail=master_detail, household=None, individual=None))
 
     assert form.fields["beneficiary_id_column"].initial == (
         tpl.INDIVIDUAL_ID_COLUMN if master_detail else tpl.PEOPLE_ID_COLUMN

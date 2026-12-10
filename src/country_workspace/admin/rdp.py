@@ -54,9 +54,7 @@ class RdpAdmin(BaseModelAdmin):
     @link(change_list=False, html_attrs={"title": "Shows related beneficiary records."})
     def records(self, button: LinkButton) -> None:
         obj = button.context["original"]
-        item = (
-            obj.households if obj.program.beneficiary_group.master_detail else obj.individuals
-        ).model._meta.model_name
+        item = (obj.individuals if obj.program.is_social_worker_program else obj.households).model._meta.model_name
         base = reverse(f"admin:country_workspace_{item}_changelist")
         button.href = f"{base}?rdp__exact={obj.pk}"
 

@@ -13,8 +13,16 @@ class BlobStorageError(RemoteUnavailableError):
     pass
 
 
-class MissingFlexFileError(Exception):
+class FlexFileError(Exception):
+    """A file-typed flex field does not hold a usable file."""
+
+
+class MissingFlexFileError(FlexFileError):
     """A flex field references a `FlexFieldFile` the record does not own."""
+
+
+class InvalidFlexFileValueError(FlexFileError):
+    """A file-typed flex field holds a value that is neither empty nor a file."""
 
 
 class InvalidAccountAttachmentError(Exception):

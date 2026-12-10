@@ -70,7 +70,7 @@ def apply_batch_transformers(
                 _get_transformer(batch, household_transformer_id),
                 normalize_types=normalize_types,
             )
-            if batch.program.is_master_detail
+            if not batch.program.is_social_worker_program
             else 0
         ),
         "transformed_individuals": _apply_transformer(

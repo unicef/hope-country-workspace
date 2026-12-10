@@ -68,6 +68,11 @@ class Program(BaseModel):
     start_date = models.DateField(null=True, blank=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICE, db_index=True)
     sector = models.CharField(max_length=50, choices=SECTOR_CHOICE, db_index=True)
+    is_social_worker_program = models.BooleanField(
+        default=False,
+        editable=False,
+        help_text="Whether this is a social worker program in HOPE.",
+    )
     # Local Fields
     beneficiary_validator = StrategyField(
         registry=beneficiary_validator_registry,
@@ -155,10 +160,6 @@ class Program(BaseModel):
         from country_workspace.models import Individual
 
         return Individual.objects.filter(batch__program=self)
-
-    @property
-    def is_master_detail(self) -> bool:
-        return self.beneficiary_group is None or self.beneficiary_group.master_detail
 
     @property
     def unicef_id(self) -> str:

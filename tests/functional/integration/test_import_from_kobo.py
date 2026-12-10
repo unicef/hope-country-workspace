@@ -12,9 +12,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def beneficiary_group():
-    return BeneficiaryGroupFactory(
-        group_label_plural="Households", member_label_plural="Individuals", master_detail=True
-    )
+    return BeneficiaryGroupFactory(group_label_plural="Households", member_label_plural="Individuals")
 
 
 @pytest.fixture

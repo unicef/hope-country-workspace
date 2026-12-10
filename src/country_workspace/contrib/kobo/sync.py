@@ -37,6 +37,7 @@ from country_workspace.utils.import_flow import (
     build_import_processor,
     get_or_create_collector,
     run_batch_postprocessing,
+    validate_import_files,
 )
 from country_workspace.utils.import_flow.records import import_processor_context
 from country_workspace.utils.sync_log import get_kobo_sync_log_name
@@ -215,6 +216,7 @@ def create_individuals(  # noqa: PLR0913
             )
             individuals.append(ImportedIndividual(individual=individual, fields=individual_fields, created=created))
         else:
+            validate_import_files(batch.program, Individual, individual_fields)
             individual = Individual(
                 batch=batch,
                 household=household,
@@ -244,6 +246,7 @@ def create_household(
         batch.program,
         household_mapping_id,
     )(raw_household_fields)
+    validate_import_files(batch.program, Household, household_fields)
     household_fields["household_id"] = id_generator()
     household = cast(
         "Household",
