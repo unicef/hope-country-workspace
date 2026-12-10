@@ -126,7 +126,7 @@ Use a **[Transformer](../mapping_transformers.md#transformers)** when imported v
 
 For encrypted registrations, Aurora field data and file data are decrypted separately and merged before the beneficiary record is processed.
 
-Uploaded files of an encrypted registration (photos, document scans) are stored as Country Workspace files, the same way as files imported from Kobo, ONA or Excel. The record keeps a reference to each file instead of its content. Aurora sends no file name or type, so Country Workspace detects the type from the content and names the file after its field (e.g. `photo.png`). A file that cannot be decoded is skipped, its field is left empty, and the rest of the record is imported.
+Uploaded files of an encrypted registration (photos, document scans) are stored as Country Workspace files, the same way as files imported from Kobo, ONA or Excel. The record keeps a reference to each file instead of its content. Aurora sends no file name or type, so Country Workspace detects the type from the content (images, PDF and Excel `.xlsx` workbooks, which covers every file type HOPE accepts as an account attachment) and names the file after its field (e.g. `photo.png`). A file that cannot be decoded, or an image too large to open safely, is skipped, its field is left empty, and the rest of the record is imported.
 
 Registrations without an RSA private key are imported from Aurora's merged data, where files cannot be told apart from other fields: their file values stay inline in the record.
 

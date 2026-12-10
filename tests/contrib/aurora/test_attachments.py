@@ -1,12 +1,15 @@
 import base64
 import io
+import zipfile
 
 import pytest
 from hope_flex_fields.references import DEFAULT_MIMETYPE
+import openpyxl
 from PIL import Image
 from pytest_mock import MockerFixture
 
-from country_workspace.contrib.aurora.attachments import decode_file, extract_files, guess_mimetype
+from country_workspace.contrib.aurora.attachments import XLSX_MIMETYPE, decode_file, extract_files, guess_mimetype
+from country_workspace.services.hope_blob import _attachment_extension
 from country_workspace.utils.flex_files import FlexFileContent
 
 
@@ -16,8 +19,24 @@ def _png() -> bytes:
     return buffer.getvalue()
 
 
+def _xlsx() -> bytes:
+    buffer = io.BytesIO()
+    workbook = openpyxl.Workbook()
+    workbook.active["A1"] = "IBAN"
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _zip() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("readme.txt", "not a workbook")
+    return buffer.getvalue()
+
+
 PNG = _png()
 PDF = b"%PDF-1.4\n%fake\n"
+XLSX = _xlsx()
 
 
 def _b64(content: bytes) -> str:
@@ -29,6 +48,9 @@ def _b64(content: bytes) -> str:
     [
         pytest.param(PNG, "image/png", id="png"),
         pytest.param(PDF, "application/pdf", id="pdf"),
+        pytest.param(XLSX, XLSX_MIMETYPE, id="xlsx"),
+        pytest.param(_zip(), DEFAULT_MIMETYPE, id="zip-not-xlsx"),
+        pytest.param(b"PK\x03\x04 truncated archive", DEFAULT_MIMETYPE, id="broken-zip"),
         pytest.param(b"plain bytes", DEFAULT_MIMETYPE, id="unknown"),
     ],
 )
@@ -41,6 +63,7 @@ def test_guess_mimetype(content: bytes, expected: str) -> None:
     [
         pytest.param(PNG, "photo.png", id="png"),
         pytest.param(PDF, "photo.pdf", id="pdf"),
+        pytest.param(XLSX, "photo.xlsx", id="xlsx"),
         pytest.param(b"plain bytes", "photo", id="unknown"),
     ],
 )
@@ -134,3 +157,21 @@ def test_extract_files_skips_decompression_bomb_and_keeps_other_files(mocker: Mo
     assert marked == {"photo": "", "id_card": "flexfile-pending:id_card"}
     assert set(contents) == {"id_card"}
     logger.warning.assert_called_once_with("Aurora file skipped", extra={"record_id": 3, "field": "photo"})
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(XLSX, ".xlsx", id="xlsx"),
+        pytest.param(PDF, ".pdf", id="pdf"),
+        pytest.param(PNG, ".png", id="png"),
+    ],
+)
+def test_decoded_account_attachment_is_accepted_by_hope(mocker: MockerFixture, content: bytes, expected: str) -> None:
+    item = decode_file(_b64(content), name="attachment_1")
+    assert item is not None
+    flex_file = mocker.MagicMock(
+        size=len(item.content), original_filename=item.filename, mimetype=item.mimetype, reference="flexfile:x"
+    )
+
+    assert _attachment_extension(mocker.MagicMock(pk=1), "bank_attachments", flex_file) == expected

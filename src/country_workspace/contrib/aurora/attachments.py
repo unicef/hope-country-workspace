@@ -11,6 +11,7 @@ import binascii
 import io
 import logging
 import mimetypes
+import zipfile
 from base64 import b64decode
 from collections.abc import Mapping
 from typing import Any
@@ -24,15 +25,34 @@ logger = logging.getLogger(__name__)
 
 PDF_SIGNATURE = b"%PDF-"
 PDF_MIMETYPE = "application/pdf"
+ZIP_SIGNATURE = b"PK\x03\x04"
+XLSX_MIMETYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+XLSX_WORKBOOK = "xl/workbook.xml"
+
+
+def is_xlsx(content: bytes) -> bool:
+    """Tell whether the ZIP archive `content` is an Excel workbook.
+
+    Only the archive directory is read, nothing is decompressed.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            return XLSX_WORKBOOK in archive.namelist()
+    except (zipfile.BadZipFile, ValueError):
+        return False
 
 
 def guess_mimetype(content: bytes) -> str:
     """Return the mimetype of `content`, sniffed from its bytes since Aurora sends none.
 
-    Raises `Image.DecompressionBombError` for an image too large to open safely.
+    Covers the types HOPE accepts as account attachments (PDF, XLSX, JPEG, PNG)
+    and any other image Pillow reads. Raises `Image.DecompressionBombError` for
+    an image too large to open safely.
     """
     if content.startswith(PDF_SIGNATURE):
         return PDF_MIMETYPE
+    if content.startswith(ZIP_SIGNATURE):
+        return XLSX_MIMETYPE if is_xlsx(content) else DEFAULT_MIMETYPE
     try:
         with Image.open(io.BytesIO(content)) as image:
             image_format = image.format
@@ -48,8 +68,6 @@ def decode_file(value: Any, name: str) -> FlexFileContent | None:
     try:
         content = b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
-        return None
-    if not content:
         return None
     try:
         mimetype = guess_mimetype(content)
