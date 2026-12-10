@@ -83,12 +83,13 @@ def _decrypt_payload_part(encoded_value: str | None, private_key_pem: str) -> di
     return json.loads(plaintext)
 
 
-def decrypt_payload(payload: Mapping[str, Any], private_key_pem: str) -> dict[str, Any]:
-    """Decrypt an Aurora ``ser=encrypted`` ``payload`` object into a merged plaintext dict.
+def decrypt_payload(payload: Mapping[str, Any], private_key_pem: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Decrypt an Aurora ``ser=encrypted`` ``payload`` object into its ``fields`` and ``files`` parts.
 
     ``payload`` is expected to look like ``{"encryption": "rsa", "fields": "<base64>", "files":
-    "<base64 or "">"}``. Both ``fields`` and ``files`` are decrypted independently and then
-    merged the same way Aurora merges them server-side for its ``ser=full`` ``data`` property.
+    "<base64 or "">"}``. Both parts are decrypted independently and returned apart: ``files``
+    mirrors the nesting of ``fields`` and holds the base64 content of every uploaded file. Merge
+    them with :func:`merge` (files first) to get the shape of Aurora's ``ser=full`` ``data``.
     """
     encryption = payload.get("encryption")
     if encryption != "rsa":
@@ -96,4 +97,4 @@ def decrypt_payload(payload: Mapping[str, Any], private_key_pem: str) -> dict[st
         raise ValueError(msg)
     fields = _decrypt_payload_part(payload.get("fields"), private_key_pem)
     files = _decrypt_payload_part(payload.get("files"), private_key_pem)
-    return merge(files, fields)
+    return fields, files

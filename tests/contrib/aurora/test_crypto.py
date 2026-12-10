@@ -104,7 +104,7 @@ def test_decrypt_record_fields_various_payloads(payload: dict) -> None:
 # --- decrypt_payload ---------------------------------------------------------------
 
 
-def test_decrypt_payload_merges_decrypted_fields_and_files() -> None:
+def test_decrypt_payload_returns_decrypted_fields_and_files_apart() -> None:
     fields = {"given_name_i_c": "Alice", "family_name_i_c": "Green"}
     files = {"attachment_i_c": "photo.jpg"}
     payload = {
@@ -113,7 +113,7 @@ def test_decrypt_payload_merges_decrypted_fields_and_files() -> None:
         "files": _encrypt_fields(files),
     }
 
-    assert decrypt_payload(payload, PRIVATE.decode()) == {**files, **fields}
+    assert decrypt_payload(payload, PRIVATE.decode()) == (fields, files)
 
 
 def test_decrypt_payload_treats_empty_files_as_no_op() -> None:
@@ -124,7 +124,7 @@ def test_decrypt_payload_treats_empty_files_as_no_op() -> None:
         "files": "",
     }
 
-    assert decrypt_payload(payload, PRIVATE.decode()) == fields
+    assert decrypt_payload(payload, PRIVATE.decode()) == (fields, {})
 
 
 def test_decrypt_payload_treats_missing_files_as_no_op() -> None:
@@ -134,7 +134,7 @@ def test_decrypt_payload_treats_missing_files_as_no_op() -> None:
         "fields": _encrypt_fields(fields),
     }
 
-    assert decrypt_payload(payload, PRIVATE.decode()) == fields
+    assert decrypt_payload(payload, PRIVATE.decode()) == (fields, {})
 
 
 def test_decrypt_payload_rejects_unsupported_encryption_scheme() -> None:

@@ -9,11 +9,13 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
+from country_workspace.contrib.aurora.attachments import extract_files
 from country_workspace.contrib.aurora.client import AuroraClient
-from country_workspace.contrib.aurora.crypto import decrypt_payload
+from country_workspace.contrib.aurora.crypto import decrypt_payload, merge
 from country_workspace.contrib.aurora.models import Registration
 from country_workspace.models import AsyncJob, Batch, Individual, SyncLog, Program, Household
 from country_workspace.utils.config import BatchNameConfig, ValidateModeConfig
+from country_workspace.utils.flex_files import FlexFileContent, materialize_pending_files
 from country_workspace.utils.imports import get_aurora_originating_id
 from country_workspace.utils.import_flow import build_import_processor, run_batch_postprocessing
 from country_workspace.utils.import_flow.records import import_processor_context
@@ -37,6 +39,11 @@ class ImportResult(NamedTuple):
     households: int = 0
 
 
+class PreparedRecord(NamedTuple):
+    record: dict[str, Any]
+    files: dict[str, FlexFileContent]
+
+
 def _load_rsa_private_key(registration_reference_pk: str, program: Program) -> str:
     registration = Registration.objects.filter(
         reference_pk=int(registration_reference_pk),
@@ -47,7 +54,13 @@ def _load_rsa_private_key(registration_reference_pk: str, program: Program) -> s
     return (registration.rsa_private_key or "").strip()
 
 
-def prepare_record(record: Mapping[str, Any], private_key: str) -> dict[str, Any]:
+def prepare_record(record: Mapping[str, Any], private_key: str) -> PreparedRecord:
+    """Return the record with its plaintext data under ``fields``, and its files.
+
+    Files of an encrypted record are replaced by pending markers and returned
+    apart, so that they are stored as FlexFiles once the record exists. Files
+    of a ``ser=full`` record cannot be told apart from fields and stay inline.
+    """
     result = dict(record)
 
     if "payload" in result:
@@ -62,11 +75,13 @@ def prepare_record(record: Mapping[str, Any], private_key: str) -> dict[str, Any
             msg = f"Record {result.get('pk')}: Aurora refused to return the encrypted payload ({payload})"
             raise ImportError(msg)
         try:
-            result["fields"] = decrypt_payload(payload, private_key)
+            fields, files = decrypt_payload(payload, private_key)
         except Exception as exc:
             msg = f"Record {result.get('pk')}: failed to decrypt payload"
             raise ImportError(msg) from exc
-        return result
+        marked_files, contents = extract_files(files, record_id=result.get("pk"))
+        result["fields"] = merge(marked_files, fields)
+        return PreparedRecord(result, contents)
 
     if "data" in result:
         data = result.pop("data")
@@ -74,9 +89,9 @@ def prepare_record(record: Mapping[str, Any], private_key: str) -> dict[str, Any
             msg = f"Record {result.get('pk')}: Aurora refused to return merged data ({data.get('Forbidden')})"
             raise ImportError(msg)
         result["fields"] = data
-        return result
+        return PreparedRecord(result, {})
 
-    return result
+    return PreparedRecord(result, {})
 
 
 @import_processor_context()
@@ -164,15 +179,17 @@ def import_result(
             return ImportResult(people=0)
 
         with transaction.atomic():
-            record = prepare_record(result, private_key)
+            record, files = prepare_record(result, private_key)
             if config.get("master_detail"):
-                created_households, created_individuals = create_household_and_individuals(batch, record, config)
+                created_households, created_individuals = create_household_and_individuals(
+                    batch, record, config, files=files
+                )
                 household_counter += created_households
                 people_counter += created_individuals
             else:
                 epoch_ms = int(batch.import_date.timestamp() * 1000)
                 originating_id = get_aurora_originating_id(record["pk"], epoch=epoch_ms)
-                create_individual(batch, record, config, originating_id)
+                create_individual(batch, record, config, originating_id, files=files)
                 people_counter += 1
             last_successful_id = current_id
     except Exception as e:
@@ -199,6 +216,8 @@ def create_individual(
     record: Mapping[str, Any],
     config: Config,
     originating_id: str,
+    *,
+    files: Mapping[str, FlexFileContent] | None = None,
     **extras: Any,
 ) -> Individual:
     row = record.get("fields", record)
@@ -207,7 +226,7 @@ def create_individual(
         mapping_id=config.get("individual_mapping_id"),
     )
     extras.setdefault("household", None)
-    return Individual.objects.create(
+    individual = Individual.objects.create(
         batch_id=batch.pk,
         name="",
         originating_id=originating_id,
@@ -215,21 +234,34 @@ def create_individual(
         raw_data=record,
         **extras,
     )
+    if files:
+        materialize_pending_files(individual, files)
+    return individual
 
 
-def create_household(batch: Batch, record: Mapping[str, Any], config: Config, originating_id: str) -> Household:
+def create_household(
+    batch: Batch,
+    record: Mapping[str, Any],
+    config: Config,
+    originating_id: str,
+    *,
+    files: Mapping[str, FlexFileContent] | None = None,
+) -> Household:
     row = record.get("fields", record)
     household_row_processor = build_household_processor(
         batch.program,
         mapping_id=config.get("household_mapping_id"),
     )
-    return Household.objects.create(
+    household = Household.objects.create(
         batch_id=batch.pk,
         name="",
         originating_id=originating_id,
         flex_fields=household_row_processor(row),
         raw_data=record,
     )
+    if files:
+        materialize_pending_files(household, files)
+    return household
 
 
 @import_processor_context(reuse=True)
@@ -237,6 +269,8 @@ def create_household_and_individuals(
     batch: Batch,
     record: Mapping[str, Any],
     config: Config,
+    *,
+    files: Mapping[str, FlexFileContent] | None = None,
 ) -> tuple[int, int]:
     fields = record.get("fields", {})
     household_candidates = ("household", "household-info", "household_info")
@@ -272,6 +306,7 @@ def create_household_and_individuals(
         household_fields,
         config,
         get_aurora_originating_id(record_pk, "HH0", epoch=epoch_ms),
+        files=files,
     )
     people_counter = 0
     for idx, individual_raw in enumerate(individuals_data):
@@ -283,6 +318,7 @@ def create_household_and_individuals(
                 config,
                 get_aurora_originating_id(record_pk, f"IND{idx}", epoch=epoch_ms),
                 household=household,
+                files=files,
             )
             people_counter += 1
         except Exception as exc:
