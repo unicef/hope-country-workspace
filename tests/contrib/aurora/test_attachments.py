@@ -103,3 +103,34 @@ def test_extract_files_empties_invalid_file_and_logs(mocker: MockerFixture) -> N
     assert marked == {"photo": "", "id_card": "flexfile-pending:id_card"}
     assert set(contents) == {"id_card"}
     logger.warning.assert_called_once_with("Aurora file skipped", extra={"record_id": 7, "field": "photo"})
+
+
+@pytest.fixture
+def bomb_limit(mocker: MockerFixture) -> None:
+    """Make a 160x100 image exceed twice Pillow's pixel limit, so opening it raises DecompressionBombError."""
+    mocker.patch.object(Image, "MAX_IMAGE_PIXELS", 1_000)
+
+
+def _large_png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (160, 100), "red").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.mark.usefixtures("bomb_limit")
+def test_decode_file_rejects_decompression_bomb() -> None:
+    with pytest.raises(Image.DecompressionBombError):
+        guess_mimetype(_large_png())
+
+    assert decode_file(_b64(_large_png()), name="photo") is None
+
+
+@pytest.mark.usefixtures("bomb_limit")
+def test_extract_files_skips_decompression_bomb_and_keeps_other_files(mocker: MockerFixture) -> None:
+    logger = mocker.patch("country_workspace.contrib.aurora.attachments.logger")
+
+    marked, contents = extract_files({"photo": _b64(_large_png()), "id_card": _b64(PDF)}, record_id=3)
+
+    assert marked == {"photo": "", "id_card": "flexfile-pending:id_card"}
+    assert set(contents) == {"id_card"}
+    logger.warning.assert_called_once_with("Aurora file skipped", extra={"record_id": 3, "field": "photo"})

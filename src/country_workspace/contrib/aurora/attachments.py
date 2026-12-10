@@ -27,7 +27,10 @@ PDF_MIMETYPE = "application/pdf"
 
 
 def guess_mimetype(content: bytes) -> str:
-    """Return the mimetype of `content`, sniffed from its bytes since Aurora sends none."""
+    """Return the mimetype of `content`, sniffed from its bytes since Aurora sends none.
+
+    Raises `Image.DecompressionBombError` for an image too large to open safely.
+    """
     if content.startswith(PDF_SIGNATURE):
         return PDF_MIMETYPE
     try:
@@ -39,7 +42,7 @@ def guess_mimetype(content: bytes) -> str:
 
 
 def decode_file(value: Any, name: str) -> FlexFileContent | None:
-    """Return the file encoded in `value`, or `None` when it is empty or not valid base64."""
+    """Return the file encoded in `value`, or `None` when it is empty, not valid base64 or a decompression bomb."""
     if not isinstance(value, str) or not (encoded := "".join(value.split())):
         return None
     try:
@@ -48,7 +51,10 @@ def decode_file(value: Any, name: str) -> FlexFileContent | None:
         return None
     if not content:
         return None
-    mimetype = guess_mimetype(content)
+    try:
+        mimetype = guess_mimetype(content)
+    except Image.DecompressionBombError:
+        return None
     extension = mimetypes.guess_extension(mimetype) if mimetype != DEFAULT_MIMETYPE else None
     return FlexFileContent(content=content, mimetype=mimetype, filename=f"{name}{extension or ''}")
 
