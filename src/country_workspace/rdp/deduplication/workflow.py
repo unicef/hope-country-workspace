@@ -11,8 +11,11 @@ from country_workspace.rdp.exceptions import RdpWorkflowError
 from country_workspace.rdp.operations.repository import get_rdp_operation
 from country_workspace.rdp.operations.workflow import schedule_rdp_operations
 from country_workspace.rdp.policy import ActionCheck
+from country_workspace.tasks import approve_deduplication_set_task
 
+from .actions import ApprovalOutcome
 from .registry import get_deduplication_backend, get_deduplication_backends
+from .repository import qs_operations_pending_approval
 
 
 def deduplication_operations_for_rdp(rdp: Rdp) -> list[RdpOperation]:
@@ -113,15 +116,29 @@ def schedule_cancelled_rdp_set_rejection(
     return job
 
 
-def _approve_deduplication_sets(operation_ids: list[UUID]) -> None:
-    """Approve the remote sets of operations after their RDP was pushed."""
-    for operation_id in operation_ids:
+def approve_deduplication_set(*, operation_id: UUID) -> ApprovalOutcome:
+    """Approve the remote set of an operation after its RDP was pushed. Safe to repeat."""
+    try:
         operation = get_rdp_operation(pk=operation_id)
-        get_deduplication_backends()[operation.operation_type].approve(operation)
+    except RdpOperation.DoesNotExist:
+        return ApprovalOutcome.ABANDONED
+    return get_deduplication_backends()[operation.operation_type].approve(operation)
 
 
 def schedule_deduplication_approval(rdp: Rdp) -> None:
-    """Approve the remote sets of an RDP once the surrounding transaction commits."""
-    if operation_ids := [operation.id for operation in deduplication_operations_for_rdp(rdp)]:
-        # TODO(Vitali): Use Bitcaster to retry DedupEngine approval after a successful HOPE push.
-        transaction.on_commit(partial(_approve_deduplication_sets, operation_ids), robust=True)
+    """Queue approval of the remote sets of an RDP once HOPE has accepted the push.
+
+    Each approval runs in its own task, which retries on failure, so a DedupEngine outage
+    never blocks the push or leaves the program without a way to deduplicate again.
+    """
+    for operation in deduplication_operations_for_rdp(rdp):
+        transaction.on_commit(partial(approve_deduplication_set_task.delay, str(operation.id)), robust=True)
+
+
+def recover_pending_deduplication_approvals(*, program: Program, operation_type: RdpOperation.Type) -> bool:
+    """Approve sets left unapproved after successful pushes and return whether any was approved."""
+    backend = get_deduplication_backends()[operation_type]
+    approved = False
+    for operation in qs_operations_pending_approval(program=program, operation_type=operation_type):
+        approved |= backend.approve(operation) == ApprovalOutcome.APPROVED
+    return approved

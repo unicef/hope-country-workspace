@@ -604,8 +604,9 @@ def test_latest_clean_biographic_operation_clears_only_members_findings(
     program = rdp.program
     rdp.status = Rdp.PushStatus.SUCCESS
     rdp.save(update_fields=["status"])
-    program.beneficiary_group.master_detail = master_detail
-    program.beneficiary_group.save(update_fields=["master_detail"])
+    program.is_social_worker_program = not master_detail
+    program.beneficiary_group = None
+    program.save(update_fields=["is_social_worker_program", "beneficiary_group"])
     households = HouseholdFactory.create_batch(2, batch__program=program, individuals=[])
     first, second = (IndividualFactory(household=household) for household in households)
     duplicate = BiographicRdpOperationFindingFactory(

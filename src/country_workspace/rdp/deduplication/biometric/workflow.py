@@ -15,6 +15,7 @@ from country_workspace.rdp.types import JSONValue
 
 from ..findings import local_individual_pks, parse_individual_id, require_rdp_individual, rdp_individual_pks
 from ..processing import FetchOutcome, RemoteFailure, get_or_create_remote_set, sync_remote_result
+from ..workflow import recover_pending_deduplication_approvals
 from .processor import BiometricDedupProcessor
 from .remote import make_operation_client
 
@@ -163,7 +164,12 @@ def _get_or_create_biometric_set_state(
 
     def ensure_can_create() -> None:
         if not client.can_create_deduplication_set():
-            raise RemoteError("DedupEngine: another deduplication set is active for this program.")
+            # A set left unapproved after a successful push blocks the program; recover it before giving up.
+            recovered = recover_pending_deduplication_approvals(
+                program=operation.rdp.program, operation_type=RdpOperation.Type.BIOMETRIC_DEDUPLICATION
+            )
+            if not (recovered and client.can_create_deduplication_set()):
+                raise RemoteError("DedupEngine: another deduplication set is active for this program.")
 
     payload = get_or_create_remote_set(
         operation,

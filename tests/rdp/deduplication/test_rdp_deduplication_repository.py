@@ -9,8 +9,8 @@ from country_workspace.rdp.deduplication.repository import operation_for_rdp, qs
 from country_workspace.rdp.deduplication.biometric.repository import (
     biometric_operation_for_rdp,
     qs_biometric_affected_individuals,
-    qs_operations_pending_approval,
 )
+from country_workspace.rdp.deduplication.repository import qs_operations_pending_approval
 from country_workspace.rdp.deduplication.types import DeduplicationLogAction
 
 pytestmark = pytest.mark.django_db
@@ -61,6 +61,7 @@ def test_biometric_operation_for_rdp_ignores_other_types(ocr_operation: RdpOpera
 
 
 APPROVE_SET = DeduplicationLogAction.APPROVE_SET.value
+BIOMETRIC = RdpOperation.Type.BIOMETRIC_DEDUPLICATION
 
 
 def _approval_log(*results: dict) -> list[dict]:
@@ -83,19 +84,27 @@ def test_operations_pending_approval(successful_rdp: Rdp, log: list[dict], pendi
 
     operation = BiometricRdpOperationFactory(rdp=successful_rdp, status=RdpOperation.Status.SUCCESS, log=log)
 
-    assert (operation in qs_operations_pending_approval(program=successful_rdp.program)) is pending
+    assert (
+        operation in qs_operations_pending_approval(program=successful_rdp.program, operation_type=BIOMETRIC)
+    ) is pending
 
 
 def test_operations_pending_approval_ignores_other_rdps(successful_rdp: Rdp) -> None:
-    from testutils.factories import BiometricRdpOperationFactory, OcrRdpOperationFactory, RdpFactory
+    from testutils.factories import (
+        BiographicRdpOperationFactory,
+        BiometricRdpOperationFactory,
+        OcrRdpOperationFactory,
+        RdpFactory,
+    )
 
     program = successful_rdp.program
     OcrRdpOperationFactory(rdp=successful_rdp, status=RdpOperation.Status.SUCCESS)
+    BiographicRdpOperationFactory(rdp=successful_rdp, status=RdpOperation.Status.SUCCESS)
     BiometricRdpOperationFactory(rdp=RdpFactory(program=program, status=Rdp.PushStatus.PENDING))
     BiometricRdpOperationFactory(rdp=RdpFactory(program=program, status=Rdp.PushStatus.CANCELLED))
     BiometricRdpOperationFactory(rdp=RdpFactory(status=Rdp.PushStatus.SUCCESS))
 
-    assert not qs_operations_pending_approval(program=program).exists()
+    assert not qs_operations_pending_approval(program=program, operation_type=BIOMETRIC).exists()
 
 
 def test_operations_pending_approval_are_ordered_by_push_date(successful_rdp: Rdp) -> None:
@@ -110,7 +119,7 @@ def test_operations_pending_approval_are_ordered_by_push_date(successful_rdp: Rd
     # `push_date` is `auto_now_add`, so it can only be moved back with an update.
     Rdp.objects.filter(pk=older_rdp.pk).update(push_date=successful_rdp.push_date - timedelta(days=1))
 
-    assert list(qs_operations_pending_approval(program=program)) == [older, newer]
+    assert list(qs_operations_pending_approval(program=program, operation_type=BIOMETRIC)) == [older, newer]
 
 
 def test_biometric_affected_individuals(

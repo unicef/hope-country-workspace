@@ -47,17 +47,18 @@ def _dedup_approval_retry_countdown(retries: int) -> int:
 
 
 @app.task(bind=True)
-def approve_deduplication_set_task(task: Any, operation_id: str, group_reference_id: str) -> str:
+def approve_deduplication_set_task(task: Any, operation_id: str) -> str:
     """Approve a DedupEngine set after a successful push, retrying with backoff while DedupEngine fails.
 
     A set that stays unapproved blocks further deduplication of the program, so a temporary DedupEngine
     failure must not be final. If retries run out, the task fails, so it shows up as failed in monitoring,
-    and the approval is recovered the next time the program starts a deduplication
+    and a biometric approval is recovered the next time the program starts a deduplication
     (see `recover_pending_deduplication_approvals`).
     """
-    from country_workspace.rdp.deduplication.biometric.actions import ApprovalOutcome, approve_deduplication_set
+    from country_workspace.rdp.deduplication.actions import ApprovalOutcome
+    from country_workspace.rdp.deduplication.workflow import approve_deduplication_set
 
-    outcome = approve_deduplication_set(operation_id=UUID(operation_id), group_reference_id=group_reference_id)
+    outcome = approve_deduplication_set(operation_id=UUID(operation_id))
     if outcome == ApprovalOutcome.RETRY:
         retries = task.request.retries
         if retries >= DEDUP_APPROVAL_MAX_RETRIES:

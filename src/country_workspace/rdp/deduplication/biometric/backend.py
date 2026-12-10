@@ -22,4 +22,6 @@ BIOMETRIC_BACKEND = DeduplicationBackend(
     non_blocking_states=frozenset(NON_BLOCKING_DEDUPLICATION_SET_STATES),
     clean_state=DeduplicationSetState.DEDUPLICATED,
     reject_ignored_states=frozenset({DeduplicationSetState.REJECTED}),
+    approved_state=DeduplicationSetState.APPROVED,
+    approvable_states=frozenset({DeduplicationSetState.DEDUPLICATED}),
 )

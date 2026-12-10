@@ -23,4 +23,6 @@ BIOGRAPHIC_BACKEND = DeduplicationBackend(
     clean_state=DatasetState.DEDUPLICATED,
     # A dataset that holds no slot (pending, failed, canceled, approved, rejected) has nothing left to reject.
     reject_ignored_states=frozenset(NON_BLOCKING_DATASET_STATES),
+    approved_state=DatasetState.APPROVED,
+    approvable_states=frozenset({DatasetState.DEDUPLICATED}),
 )

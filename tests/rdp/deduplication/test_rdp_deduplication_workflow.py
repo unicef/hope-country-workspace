@@ -1,12 +1,17 @@
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
 from pytest_mock import MockerFixture
 
+from country_workspace.contrib.dedup_engine import DeduplicationSetState
+from country_workspace.exceptions import RemoteUnavailableError
 from country_workspace.models import Program, Rdp, RdpOperation
 from country_workspace.rdp import RdpWorkflowError
 from country_workspace.rdp.deduplication import workflow
+from country_workspace.rdp.deduplication.actions import ApprovalOutcome
 from country_workspace.rdp.deduplication.backend import DeduplicationBackend, RejectionDecision
+from country_workspace.rdp.deduplication.biometric.backend import BIOMETRIC_BACKEND
 from country_workspace.rdp.policy import ActionCheck
 
 pytestmark = pytest.mark.django_db
@@ -349,24 +354,106 @@ def test_schedule_deduplication_approval_without_operations(
     on_commit.assert_not_called()
 
 
-def test_schedule_deduplication_approval_approves_every_operation_after_commit(
+def test_schedule_deduplication_approval_queues_a_task_per_operation_after_commit(
     rdp: Rdp,
     operations: list[RdpOperation],
     backends: dict[str, DeduplicationBackend],
     mocker: MockerFixture,
 ) -> None:
     on_commit = mocker.patch.object(workflow.transaction, "on_commit")
+    task = mocker.patch.object(workflow, "approve_deduplication_set_task")
 
     workflow.schedule_deduplication_approval(rdp)
 
-    on_commit.assert_called_once()
-    callback = on_commit.call_args.args[0]
-    assert on_commit.call_args.kwargs == {"robust": True}
+    assert on_commit.call_count == len(operations)
+    assert all(call.kwargs == {"robust": True} for call in on_commit.call_args_list)
+    task.delay.assert_not_called()
+
+    for call in on_commit.call_args_list:
+        call.args[0]()
+
+    assert task.delay.call_args_list == [mocker.call(str(operation.id)) for operation in operations]
+
+
+def test_approve_deduplication_set_dispatches_to_backend(
+    operations: list[RdpOperation], backends: dict[str, DeduplicationBackend]
+) -> None:
+    operation = operations[0]
+    backend = backends[operation.operation_type]
+    backend.approve.return_value = ApprovalOutcome.APPROVED
+
+    assert workflow.approve_deduplication_set(operation_id=operation.id) == ApprovalOutcome.APPROVED
+
+    assert backend.approve.call_args.args[0].pk == operation.pk
+
+
+def test_approve_deduplication_set_abandons_missing_operation(backends: dict[str, DeduplicationBackend]) -> None:
+    assert workflow.approve_deduplication_set(operation_id=uuid4()) == ApprovalOutcome.ABANDONED
+
     for backend in backends.values():
         backend.approve.assert_not_called()
 
-    callback()
 
-    for operation in operations:
-        backends[operation.operation_type].approve.assert_called_once()
-        assert backends[operation.operation_type].approve.call_args.args[0].pk == operation.pk
+@pytest.mark.parametrize(
+    ("outcomes", "expected"),
+    [
+        ([], False),
+        ([ApprovalOutcome.APPROVED], True),
+        ([ApprovalOutcome.RETRY, ApprovalOutcome.ABANDONED], False),
+        ([ApprovalOutcome.RETRY, ApprovalOutcome.APPROVED], True),
+    ],
+)
+def test_recover_pending_deduplication_approvals(
+    backends: dict[str, DeduplicationBackend],
+    mocker: MockerFixture,
+    outcomes: list[ApprovalOutcome],
+    expected: bool,
+) -> None:
+    program = mocker.MagicMock(spec=Program)
+    operations = [mocker.MagicMock(spec=RdpOperation) for _ in outcomes]
+    pending = mocker.patch.object(workflow, "qs_operations_pending_approval", return_value=operations)
+    backend = backends[RdpOperation.Type.BIOMETRIC_DEDUPLICATION]
+    backend.approve.side_effect = outcomes
+
+    assert (
+        workflow.recover_pending_deduplication_approvals(
+            program=program, operation_type=RdpOperation.Type.BIOMETRIC_DEDUPLICATION
+        )
+        is expected
+    )
+
+    pending.assert_called_once_with(program=program, operation_type=RdpOperation.Type.BIOMETRIC_DEDUPLICATION)
+    assert backend.approve.call_args_list == [mocker.call(operation) for operation in operations]
+
+
+@pytest.fixture
+def flaky_biometric_backend(mocker: MockerFixture) -> DeduplicationBackend:
+    """The biometric backend whose first approval fails while the set can still be approved."""
+    backend = replace(
+        BIOMETRIC_BACKEND,
+        approve_remote=mocker.Mock(side_effect=[RemoteUnavailableError("down"), None]),
+        retrieve_state=mocker.Mock(return_value=DeduplicationSetState.DEDUPLICATED),
+    )
+    mocker.patch.object(workflow, "get_deduplication_backends", return_value={backend.operation_type.value: backend})
+    return backend
+
+
+def test_failed_approval_stays_pending_until_it_succeeds(
+    successful_rdp: Rdp, successful_biometric_operation: RdpOperation, flaky_biometric_backend: DeduplicationBackend
+) -> None:
+    program = successful_rdp.program
+    operation_type = RdpOperation.Type.BIOMETRIC_DEDUPLICATION
+
+    assert workflow.recover_pending_deduplication_approvals(program=program, operation_type=operation_type) is False
+    assert list(workflow.qs_operations_pending_approval(program=program, operation_type=operation_type)) == [
+        successful_biometric_operation
+    ]
+
+    assert workflow.recover_pending_deduplication_approvals(program=program, operation_type=operation_type) is True
+    assert not workflow.qs_operations_pending_approval(program=program, operation_type=operation_type).exists()
+
+    successful_biometric_operation.refresh_from_db()
+    assert [entry["result"]["success"] for entry in successful_biometric_operation.log] == [False, True]
+
+    assert workflow.recover_pending_deduplication_approvals(program=program, operation_type=operation_type) is False
+    assert flaky_biometric_backend.approve_remote.call_count == 2

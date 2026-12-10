@@ -7,7 +7,7 @@ from country_workspace.models import RdpOperation
 from country_workspace.rdp.exceptions import RdpWorkflowError
 from country_workspace.rdp.policy import ActionCheck
 
-from .actions import approve_remote_set_after_successful_push, reject_remote_set
+from .actions import ApprovalOutcome, approve_remote_set, reject_remote_set
 
 
 class RejectionDecision(NamedTuple):
@@ -48,6 +48,9 @@ class DeduplicationBackend:
     clean_state: str
     # States in which there is nothing left to reject (besides the set not existing).
     reject_ignored_states: frozenset[str]
+    # The state of an approved set, and the states from which a failed approval can still be retried.
+    approved_state: str
+    approvable_states: frozenset[str]
 
     def check_cancellation(self, operation: RdpOperation) -> RejectionDecision:
         """Check whether the remote set must be rejected on cancellation."""
@@ -90,6 +93,28 @@ class DeduplicationBackend:
         except (RemoteError, RemoteUnavailableError) as exc:
             raise RdpWorkflowError({"errors": [str(exc)]}) from exc
 
-    def approve(self, operation: RdpOperation) -> None:
-        """Approve the remote set after a successful HOPE push."""
-        approve_remote_set_after_successful_push(operation, self.approve_remote)
+    def approve(self, operation: RdpOperation) -> ApprovalOutcome:
+        """Approve the remote set after a successful HOPE push. Safe to repeat."""
+        return approve_remote_set(operation, self.approve_remote, self._approval_failure_outcome)
+
+    def _approval_failure_outcome(self, operation: RdpOperation) -> tuple[ApprovalOutcome, str | None]:
+        """Classify a failed approval by looking at the set DedupEngine actually holds.
+
+        An approval request can fail after DedupEngine applied it (lost response, timeout), and only a set in an
+        approvable state can still be approved. Any other state, or a missing set, is final.
+        """
+        try:
+            state = self.retrieve_state(operation)
+        except (RemoteError, RemoteUnavailableError, KeyError, TypeError, ValueError):
+            return ApprovalOutcome.RETRY, None
+
+        if state is None:
+            return ApprovalOutcome.ABANDONED, f"DedupEngine: {self.remote_label} does not exist."
+        if state == self.approved_state:
+            return ApprovalOutcome.APPROVED, None
+        if state in self.approvable_states:
+            return ApprovalOutcome.RETRY, None
+        return (
+            ApprovalOutcome.ABANDONED,
+            f"DedupEngine: {self.remote_label} in state {str(state)!r} can not be approved.",
+        )

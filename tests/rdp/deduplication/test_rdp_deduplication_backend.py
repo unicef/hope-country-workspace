@@ -9,6 +9,7 @@ from country_workspace.contrib.dedup_engine import DatasetState, DeduplicationSe
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 from country_workspace.models import RdpOperation
 from country_workspace.rdp import RdpWorkflowError
+from country_workspace.rdp.deduplication.actions import ApprovalOutcome
 from country_workspace.rdp.deduplication.backend import DeduplicationBackend
 from country_workspace.rdp.deduplication.biographic.backend import BIOGRAPHIC_BACKEND
 from country_workspace.rdp.deduplication.biographic.forms import BiographicDeduplicationConfigForm
@@ -26,6 +27,7 @@ class Case:
     successful_operation_fixture: str
     # Remote states, by role.
     deduplicated: str
+    approved: str
     running: str
     # Left behind without a rejection when the RDP is cancelled.
     non_blocking: tuple[str, ...]
@@ -43,6 +45,7 @@ CASES = {
         operation_fixture="biometric_operation",
         successful_operation_fixture="successful_biometric_operation",
         deduplicated=DeduplicationSetState.DEDUPLICATED,
+        approved=DeduplicationSetState.APPROVED,
         running=DeduplicationSetState.ENCODING_IN_PROGRESS,
         non_blocking=(
             DeduplicationSetState.APPROVED,
@@ -58,6 +61,7 @@ CASES = {
         operation_fixture="biographic_operation",
         successful_operation_fixture="successful_biographic_operation",
         deduplicated=DatasetState.DEDUPLICATED,
+        approved=DatasetState.APPROVED,
         running=DatasetState.INDEXING,
         non_blocking=(
             DatasetState.PENDING,
@@ -264,23 +268,75 @@ def test_reject_records_and_wraps_a_failed_rejection(
 
 
 def test_approve_records_success(backend: DeduplicationBackend, successful_operation: RdpOperation) -> None:
-    backend.approve(successful_operation)
+    assert backend.approve(successful_operation) == ApprovalOutcome.APPROVED
 
     backend.approve_remote.assert_called_once_with(successful_operation)
+    backend.retrieve_state.assert_not_called()
     entry = _last_log(successful_operation)
     assert entry["action"] == DeduplicationLogAction.APPROVE_SET
     assert entry["result"] == {"success": True}
 
 
-@pytest.mark.parametrize("error", [RemoteError("rejected"), RemoteUnavailableError("down")])
-def test_approve_only_records_a_failure(
-    backend: DeduplicationBackend, successful_operation: RdpOperation, error: Exception
+@pytest.mark.parametrize("error", [RemoteError("remote"), RemoteUnavailableError("down")])
+def test_approve_retries_while_set_can_be_approved(
+    case: Case, backend: DeduplicationBackend, successful_operation: RdpOperation, error: Exception
 ) -> None:
     backend.approve_remote.side_effect = error
+    backend.retrieve_state.return_value = case.deduplicated
 
-    backend.approve(successful_operation)
+    assert backend.approve(successful_operation) == ApprovalOutcome.RETRY
 
     assert _last_log(successful_operation)["result"] == {"success": False, "error": str(error)}
+
+
+def test_approve_retries_when_state_is_unavailable(
+    backend: DeduplicationBackend, successful_operation: RdpOperation
+) -> None:
+    backend.approve_remote.side_effect = RemoteUnavailableError("down")
+    backend.retrieve_state.side_effect = RemoteUnavailableError("still down")
+
+    assert backend.approve(successful_operation) == ApprovalOutcome.RETRY
+
+    assert _last_log(successful_operation)["result"] == {"success": False, "error": "down"}
+
+
+def test_approve_is_idempotent(case: Case, backend: DeduplicationBackend, successful_operation: RdpOperation) -> None:
+    backend.approve_remote.side_effect = RemoteUnavailableError("response lost")
+    backend.retrieve_state.return_value = case.approved
+
+    assert backend.approve(successful_operation) == ApprovalOutcome.APPROVED
+
+    assert _last_log(successful_operation)["result"] == {"success": True}
+
+
+# Every backend state a set can not be approved from, and a set DedupEngine does not know.
+UNAPPROVABLE = [
+    pytest.param(name, state, reason, id=f"{name}-{state}")
+    for name, case in CASES.items()
+    for state, reason in [
+        (None, "does not exist"),
+        *[
+            (state, f"in state {state.value!r} can not be approved")
+            for state in type(case.deduplicated)
+            if state not in {case.deduplicated, case.approved}
+        ],
+    ]
+]
+
+
+@pytest.mark.parametrize(("case", "state", "reason"), UNAPPROVABLE, indirect=["case"])
+def test_approve_abandons_unapprovable_set(
+    backend: DeduplicationBackend, successful_operation: RdpOperation, state: str | None, reason: str
+) -> None:
+    backend.approve_remote.side_effect = RemoteError("remote")
+    backend.retrieve_state.return_value = state
+
+    assert backend.approve(successful_operation) == ApprovalOutcome.ABANDONED
+
+    result = _last_log(successful_operation)["result"]
+    assert result["success"] is False
+    assert result["abandoned"] is True
+    assert reason in result["error"]
 
 
 # --- backend declarations --------------------------------------------------------------------------------
