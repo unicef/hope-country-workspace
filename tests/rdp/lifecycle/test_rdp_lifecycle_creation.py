@@ -1,8 +1,9 @@
 import pytest
 from django.db import IntegrityError
+from flags.state import enable_flag
 from pytest_mock import MockerFixture, MockType
 
-from country_workspace.models import Program, Rdp, User
+from country_workspace.models import Program, Rdp, RdpOperation, User
 from country_workspace.rdp.exceptions import RdpWorkflowError
 from country_workspace.rdp.lifecycle import creation
 from country_workspace.rdp.types import CreateRdpConfig
@@ -52,18 +53,54 @@ def test_validate_rdp_creation_requires_beneficiary_group(program: Program, crea
         creation.validate_rdp_creation(program=program, config=creation_config)
 
 
-def test_create_rdp_core(creation_job: MockType, mocker: MockerFixture) -> None:
+@pytest.mark.parametrize("with_ocr", [False, True])
+def test_create_rdp_core(
+    creation_job: MockType,
+    mocker: MockerFixture,
+    with_ocr: bool,
+) -> None:
+    if with_ocr:
+        enable_flag("OCR")
+        creation_job.config["operations"] = [
+            {
+                "operation_type": RdpOperation.Type.OCR.value,
+                "config": {"threshold_type": "count", "threshold_value": "0"},
+            }
+        ]
+
     mocker.patch.object(creation, "validate_rdp_creation")
     created = mocker.MagicMock(id=123)
-    mocker.patch.object(creation, "create_rdp", return_value=created)
+    create = mocker.patch.object(creation, "create_rdp", return_value=created)
     update = mocker.patch.object(creation.AsyncJob.objects, "filter")
     schedule = mocker.patch.object(creation, "schedule_rdp_processing")
 
     assert creation.create_rdp_core(creation_job) == {"rdp_id": 123}
 
+    create.assert_called_once_with(config=creation_job.config)
     update.assert_called_once_with(id=creation_job.id)
     update.return_value.update.assert_called_once_with(rdp=created)
     schedule.assert_called_once_with(rdp=created)
+
+
+def test_create_rdp_core_rejects_disabled_ocr(
+    creation_job: MockType,
+    mocker: MockerFixture,
+) -> None:
+    creation_job.config["operations"] = [
+        {
+            "operation_type": RdpOperation.Type.OCR.value,
+            "config": {"threshold_type": "count", "threshold_value": "0"},
+        }
+    ]
+    mocker.patch.object(creation, "validate_rdp_creation")
+    create = mocker.patch.object(creation, "create_rdp")
+    schedule = mocker.patch.object(creation, "schedule_rdp_processing")
+
+    with pytest.raises(RdpWorkflowError, match="OCR is disabled"):
+        creation.create_rdp_core(creation_job)
+
+    create.assert_not_called()
+    schedule.assert_not_called()
 
 
 def test_create_rdp_core_during_program_cleanup(creation_job: MockType, mocker: MockerFixture) -> None:

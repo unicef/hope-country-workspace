@@ -8,7 +8,7 @@ RDPs are managed within the selected **[Program](../program.md)** in the **[Anal
 
 ```mermaid
 flowchart LR
-    A[Create RDP] --> B[Run RDP operations]
+    A[Create RDP] --> B["Run configured operations (if any)"]
     B --> C{Review required?}
     C -->|No| D[Push to HOPE Core]
     C -->|Yes| E[REVIEW_PENDING]
@@ -41,7 +41,7 @@ See **[Create an RDP](create.md)** for details.
 
 Country Workspace currently supports **[OCR](operations/ocr.md)** and **[biometric deduplication](operations/deduplication.md)**.
 
-OCR is enabled for every Program. Biometric deduplication runs when enabled in the Program configuration. Each operation has its own processing state, findings, recovery, and review threshold.
+OCR is controlled by a global feature flag and is disabled by default. Biometric deduplication runs when enabled in the Program configuration. Each operation has its own processing state, findings, recovery, and review threshold.
 
 See **[RDP operations](operations/index.md)** for the common operation lifecycle.
 

@@ -37,7 +37,13 @@ def _publish_once(manager: ChangeManager, routing_key: str, event: "Event") -> P
 def publish(routing_key: str, payload: dict[str, Any]) -> PublishOutcome:
     """Publish a payload, resetting a stale streaming engine once on failure."""
     event = make_event(payload)
-    outcome = _publish_once(initialize_engine(), routing_key, event)
+    manager = initialize_engine()
+
+    if routing_key == OCR_REQUEST_ROUTING_KEY and not isinstance(manager.backend, RabbitMQBackend):
+        logger.error("OCR: RabbitMQ is not configured.")
+        return PublishOutcome.NOT_SENT
+
+    outcome = _publish_once(manager, routing_key, event)
     if outcome is PublishOutcome.SUCCESS:
         return outcome
 

@@ -2,6 +2,7 @@ from typing import NamedTuple
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
+from flags.state import flag_enabled
 
 from country_workspace.contrib.dedup_engine import DeduplicationSetState, retrieve_deduplication_set_state
 from country_workspace.models import Program, Rdp, RdpOperation
@@ -113,6 +114,9 @@ def _clean_rdp_operation_configs(
     configs: list[CreateRdpOperationConfig] = []
 
     for operation in rdp.operations.order_by("operation_type"):
+        if operation.operation_type == RdpOperation.Type.OCR and not flag_enabled("OCR"):
+            continue
+
         config: dict[str, JSONValue] = dict(operation.config)
 
         if operation.id in plan.exceeded_thresholds:

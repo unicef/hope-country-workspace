@@ -3,6 +3,7 @@ from django.test import RequestFactory
 from django.urls import reverse
 from django_webtest import DjangoTestApp
 from django_webtest.pytest_plugin import MixinWithInstanceVariables
+from flags.state import enable_flag
 from hope_flex_fields.models import DataChecker
 from pytest_mock import MockerFixture
 from strategy_field.utils import fqn
@@ -83,6 +84,7 @@ def create_rdp_job(
     program: CountryProgram,
     beneficiary: CountryHousehold | CountryIndividual,
     *,
+    ocr_enabled: bool,
     fields: dict[str, str] | None = None,
 ) -> AsyncJob:
     model_name = "countryhousehold" if not program.is_social_worker_program else "countryindividual"
@@ -94,6 +96,7 @@ def create_rdp_job(
         form["action"].select("create_rdp")
 
         create_form = form.submit().forms["create-rdp-form"]
+        assert any(name.startswith("ocr-") for name in create_form.fields if name) is ocr_enabled
         create_form["batch_name"] = "Test Batch"
         for name, value in (fields or {}).items():
             create_form[name] = value
@@ -120,13 +123,18 @@ def test_create_rdp_action_visibility(
             assert ("create_rdp" in actions) is (has_beneficiary_group and model is expected_model)
 
 
+@pytest.mark.parametrize("ocr_enabled", [False, True])
 def test_create_rdp_action(
     app: DjangoTestApp,
     program: CountryProgram,
     beneficiary: CountryHousehold | CountryIndividual,
     queue,
+    ocr_enabled: bool,
 ) -> None:
-    job = create_rdp_job(app, program, beneficiary)
+    if ocr_enabled:
+        enable_flag("OCR")
+
+    job = create_rdp_job(app, program, beneficiary, ocr_enabled=ocr_enabled)
 
     queue.assert_called_once()
     assert queue.call_args.args[0].pk == job.pk
@@ -139,24 +147,32 @@ def test_create_rdp_action(
         "country_office_id": program.country_office.id,
         "program_id": program.id,
         "pushed_by_id": app._user.id,
-        "operations": [
-            {
-                "operation_type": RdpOperation.Type.OCR,
-                "config": {
-                    "threshold_type": ThresholdType.COUNT,
-                    "threshold_value": "0",
-                },
-            }
-        ],
+        "operations": (
+            [
+                {
+                    "operation_type": RdpOperation.Type.OCR,
+                    "config": {
+                        "threshold_type": ThresholdType.COUNT,
+                        "threshold_value": "0",
+                    },
+                }
+            ]
+            if ocr_enabled
+            else []
+        ),
     }
 
 
+@pytest.mark.parametrize("ocr_enabled", [False, True])
 def test_create_rdp_action_with_biometric_deduplication(
     app: DjangoTestApp,
     program: CountryProgram,
     beneficiary: CountryHousehold | CountryIndividual,
     queue,
+    ocr_enabled: bool,
 ) -> None:
+    if ocr_enabled:
+        enable_flag("OCR")
     program.biometric_deduplication_enabled = True
     program.save(update_fields=["biometric_deduplication_enabled"])
 
@@ -164,13 +180,14 @@ def test_create_rdp_action_with_biometric_deduplication(
         app,
         program,
         beneficiary,
+        ocr_enabled=ocr_enabled,
         fields={
             "biometric_deduplication-threshold_type": ThresholdType.COUNT,
             "biometric_deduplication-threshold_value": "1",
         },
     )
 
-    assert job.config["operations"] == [
+    expected_operations = [
         {
             "operation_type": RdpOperation.Type.BIOMETRIC_DEDUPLICATION,
             "config": {
@@ -178,14 +195,18 @@ def test_create_rdp_action_with_biometric_deduplication(
                 "threshold_value": "1",
             },
         },
-        {
-            "operation_type": RdpOperation.Type.OCR,
-            "config": {
-                "threshold_type": ThresholdType.COUNT,
-                "threshold_value": "0",
-            },
-        },
     ]
+    if ocr_enabled:
+        expected_operations.append(
+            {
+                "operation_type": RdpOperation.Type.OCR,
+                "config": {
+                    "threshold_type": ThresholdType.COUNT,
+                    "threshold_value": "0",
+                },
+            }
+        )
+    assert job.config["operations"] == expected_operations
 
 
 def test_create_rdp_action_rejects_invalid_biometric_config(

@@ -1,12 +1,15 @@
 from uuid import UUID
 
 import pytest
+from flags.state import disable_flag, enable_flag
 from pytest_mock import MockerFixture
+from streaming.backends.console import ConsoleBackend
 
 from country_workspace.contrib.hope.constants import DOCUMENT_TYPES
-from country_workspace.models import RdpOperation
+from country_workspace.models import RdpOperation, RdpOperationUnit
 from country_workspace.rdp.exceptions import RdpWorkflowError
 from country_workspace.rdp.ocr import workflow
+from country_workspace.rdp.operations.workflow import run_rdp_operation_core
 from country_workspace.stream import PublishOutcome
 
 
@@ -276,6 +279,32 @@ def test_run_ocr_marks_not_sent_batch_failed(
     )
 
 
+def test_run_ocr_fails_without_rabbitmq(ocr_unit: RdpOperationUnit, mocker: MockerFixture) -> None:
+    enable_flag("OCR")
+    mocker.patch(
+        "country_workspace.stream.publish.initialize_engine",
+        return_value=mocker.Mock(backend=ConsoleBackend("console://")),
+    )
+    operation = ocr_unit.operation
+    operation.status = RdpOperation.Status.FAILURE
+    operation.save(update_fields=["status"])
+    job = mocker.Mock(config={"operation_id": str(operation.pk)})
+    mocker.patch.object(
+        workflow,
+        "build_ocr_document_request",
+        return_value={"individual_id": ocr_unit.individual_id, "filename": "A.png", "pattern": "P1"},
+    )
+
+    with pytest.raises(RdpWorkflowError, match="failed to publish"):
+        run_rdp_operation_core(job)
+
+    operation.refresh_from_db()
+    ocr_unit.refresh_from_db()
+    assert operation.status == RdpOperation.Status.FAILURE
+    assert ocr_unit.status == RdpOperationUnit.Status.FAILURE
+    assert ocr_unit.error == {"message": "OCR request was not sent."}
+
+
 def test_run_ocr_stops_when_attempt_is_no_longer_current(
     running_ocr_operation: RdpOperation,
     mocker: MockerFixture,
@@ -302,7 +331,9 @@ def test_run_ocr_stops_when_attempt_is_no_longer_current(
     finalize.assert_not_called()
 
 
-def _result_payload(operation: RdpOperation, *, correlation_id: str | None = None) -> dict[str, object]:
+def _result_payload(
+    operation: RdpOperation, *, correlation_id: str | None = None, individual_id: int = 1
+) -> dict[str, object]:
     return {
         "correlation_id": correlation_id or str(workflow._ocr_correlation_id(operation)),
         "rdp_id": operation.rdp_id,
@@ -311,7 +342,7 @@ def _result_payload(operation: RdpOperation, *, correlation_id: str | None = Non
         "batch_total": 1,
         "documents": [
             {
-                "individual_id": 1,
+                "individual_id": individual_id,
                 "status": "ok",
                 "found": False,
                 "match": None,
@@ -335,6 +366,26 @@ def test_handle_ocr_result(
 
     apply.assert_called_once_with(operation=running_ocr_operation, documents=payload["documents"])
     finalize.assert_called_once_with(operation=running_ocr_operation)
+
+
+def test_handle_ocr_result_completes_when_ocr_disabled(
+    ocr_unit: RdpOperationUnit,
+    mocker: MockerFixture,
+) -> None:
+    enable_flag("OCR")
+    operation = ocr_unit.operation
+    payload = _result_payload(operation, individual_id=ocr_unit.individual_id)
+    schedule = mocker.patch("country_workspace.rdp.operations.completion.schedule_rdp_push_evaluation")
+
+    disable_flag("OCR")
+    workflow.handle_ocr_result(payload)
+
+    operation.refresh_from_db()
+    ocr_unit.refresh_from_db()
+    assert operation.status == RdpOperation.Status.SUCCESS
+    assert ocr_unit.status == RdpOperationUnit.Status.SUCCESS
+    assert operation.findings.filter(individual_id=ocr_unit.individual_id).exists()
+    schedule.assert_called_once_with(rdp=operation.rdp)
 
 
 @pytest.mark.parametrize("case", ["missing_operation", "not_running", "stale_attempt"])

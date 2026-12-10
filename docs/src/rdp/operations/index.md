@@ -8,12 +8,12 @@ Operations run independently and keep their own configuration, status, attempts,
 
 | Operation | Availability | Purpose |
 | --- | --- | --- |
-| **[OCR](ocr.md)** | Enabled for every Program | Checks identity-document images against the expected document number. |
+| **[OCR](ocr.md)** | Enabled by the global `OCR` feature flag (disabled by default) | Checks identity-document images against the expected document number. |
 | **[Biometric deduplication](deduplication.md)** | Enabled by Program configuration | Checks beneficiary photos for duplicates and image-quality problems. |
 
 ## Configuration
 
-During **[RDP creation](../create.md#configure-rdp-processing)**, Country Workspace shows the configuration for each operation enabled for the selected Program.
+During **[RDP creation](../create.md#configure-rdp-processing)**, Country Workspace shows the configuration for each operation available for the selected Program.
 
 Each operation stores its own settings. These settings are reused when the operation is retried and are also used to determine whether its findings require **[manual review](../review.md)**.
 
@@ -33,7 +33,7 @@ flowchart LR
 
 A technical failure changes the operation to `FAILURE`. Business findings do not: an operation can complete with `SUCCESS` and still produce findings that require review.
 
-Country Workspace continues the RDP workflow only after all configured operations are `SUCCESS`.
+Country Workspace continues the RDP workflow only after all configured operations are `SUCCESS`. If no operations are configured, it proceeds directly to push evaluation.
 
 See **[RDP processing flow](../processing.md)** for the complete end-to-end workflow.
 
@@ -46,7 +46,7 @@ See **[RDP processing flow](../processing.md)** for the complete end-to-end work
 | `SUCCESS` | Processing completed successfully, with or without findings. |
 | `FAILURE` | Processing failed and requires recovery. |
 
-Use **Retry operations** for failed or otherwise recoverable operations. Failed operations are retried first; if none have failed, a `RUNNING` operation that supports manual recovery can be restarted. Operation-specific completed work is preserved where supported.
+Use **Retry operations** for eligible failed or otherwise recoverable operations. Eligible failed operations are retried first; if there are none, a `RUNNING` operation that supports manual recovery can be restarted. Operation-specific completed work is preserved where supported.
 
 See **[OCR](ocr.md#recovery)** and **[Biometric deduplication](deduplication.md#failed-biometric-operation)** for operation-specific behavior.
 

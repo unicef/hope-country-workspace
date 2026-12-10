@@ -1,9 +1,10 @@
 from decimal import Decimal
 
 import pytest
+from flags.state import disable_flag, enable_flag
 from pytest_mock import MockerFixture
 
-from country_workspace.models import RdpOperation
+from country_workspace.models import Program, RdpOperation
 from country_workspace.rdp.deduplication.forms import BiometricDeduplicationConfigForm
 from country_workspace.rdp.ocr.forms import OcrConfigForm
 from country_workspace.rdp.operations.definitions import (
@@ -14,27 +15,36 @@ from country_workspace.rdp.operations.definitions import (
 )
 
 
+pytestmark = pytest.mark.django_db
+
+
 @pytest.mark.parametrize(
-    ("enabled", "expected"),
+    ("biometric_enabled", "ocr_enabled", "expected"),
     [
-        (True, (RdpOperation.Type.BIOMETRIC_DEDUPLICATION, RdpOperation.Type.OCR)),
-        (False, (RdpOperation.Type.OCR,)),
+        (True, True, (RdpOperation.Type.BIOMETRIC_DEDUPLICATION, RdpOperation.Type.OCR)),
+        (True, False, (RdpOperation.Type.BIOMETRIC_DEDUPLICATION,)),
+        (False, True, (RdpOperation.Type.OCR,)),
+        (False, False, ()),
     ],
 )
 def test_get_enabled_rdp_operation_definitions(
-    program,
-    enabled: bool,
+    program: Program,
+    biometric_enabled: bool,
+    ocr_enabled: bool,
     expected: tuple[RdpOperation.Type, ...],
 ) -> None:
-    program.biometric_deduplication_enabled = enabled
+    program.biometric_deduplication_enabled = biometric_enabled
+    if ocr_enabled:
+        enable_flag("OCR")
 
     definitions = get_enabled_rdp_operation_definitions(program)
 
     assert tuple(definition.operation_type for definition in definitions) == expected
 
 
-def test_get_rdp_operation_forms(program) -> None:
+def test_get_rdp_operation_forms(program: Program) -> None:
     program.biometric_deduplication_enabled = True
+    enable_flag("OCR")
 
     forms = get_rdp_operation_forms(program=program)
 
@@ -47,6 +57,12 @@ def test_get_rdp_operation_forms(program) -> None:
     assert [form.prefix for _, form in forms] == [
         RdpOperation.Type.BIOMETRIC_DEDUPLICATION.value.lower(),
         RdpOperation.Type.OCR.value.lower(),
+    ]
+
+    disable_flag("OCR")
+
+    assert [definition.operation_type for definition, _ in get_rdp_operation_forms(program=program)] == [
+        RdpOperation.Type.BIOMETRIC_DEDUPLICATION,
     ]
 
 
