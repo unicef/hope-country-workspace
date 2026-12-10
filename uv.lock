@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.14.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -1789,7 +1789,7 @@ requires-dist = [
     { name = "django-smart-admin", specifier = ">=2.6" },
     { name = "django-smart-env", specifier = ">=0.1" },
     { name = "django-storages", extras = ["azure"], specifier = ">=1.14.4" },
-    { name = "django-streaming", specifier = ">=0.8.0" },
+    { name = "django-streaming", specifier = ">=0.8" },
     { name = "django-stubs-ext" },
     { name = "django-sysinfo", specifier = ">=2.6.2" },
     { name = "django-tailwind", specifier = ">=3.8" },
@@ -1797,7 +1797,7 @@ requires-dist = [
     { name = "drf-spectacular", extras = ["sidecar"], specifier = ">=0.30" },
     { name = "dukpy", specifier = ">=0.5" },
     { name = "flower", specifier = ">=2.0.1" },
-    { name = "hope-flex-fields", specifier = ">=0.10.0" },
+    { name = "hope-flex-fields", specifier = ">=0.12.0" },
     { name = "hope-smart-export", specifier = ">=0.3" },
     { name = "hope-smart-import", specifier = ">=0.5" },
     { name = "notebook", specifier = ">=7.6.3" },
@@ -1862,7 +1862,7 @@ type-check = [
 
 [[package]]
 name = "hope-flex-fields"
-version = "0.10.0"
+version = "0.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "deepdiff" },
@@ -1882,9 +1882,9 @@ dependencies = [
     { name = "requests" },
     { name = "xlsxwriter" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/43/83/22e1903590158197042d642bafa6aeeba67377f868ef9bd77107918697f8/hope_flex_fields-0.10.0.tar.gz", hash = "sha256:e0ebc298cef9f7b83406645a3aae3849c031c819152ff16889a426fd148351cb", size = 240836, upload-time = "2026-11-04T17:20:09.161Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/05/e5/0ae71e69e9d59f1c28f84815b92061d55f3d26db57d3bd15232e67f8c7aa/hope_flex_fields-0.12.0.tar.gz", hash = "sha256:b7e182f883488b219e654bd9ce7a305cab1b60b642c09ea5fe53113ed9a9ae0e", size = 241310, upload-time = "2026-12-08T11:48:08.551Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/10/87/a908483295d3fd1611b1b3482839303fcaf6d25b625eb928cff69cc945d8/hope_flex_fields-0.10.0-py3-none-any.whl", hash = "sha256:416e1e74d87f7cfffaa06ae09f282a4dbecc058a32a2f4d2b076a68776c4760e", size = 283654, upload-time = "2026-11-04T17:20:07.61Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/e8/cd5b5cdc703cf71b80b7264a6d4c810c6fdd39bd54e2e6c99dc71096ce82/hope_flex_fields-0.12.0-py3-none-any.whl", hash = "sha256:06289ddfc6096c99d6bf4888725f9016fdd2506a8c0cd4c9f32d3fc935e738f9", size = 284314, upload-time = "2026-12-08T11:48:07.254Z" },
 ]
 
 [[package]]
