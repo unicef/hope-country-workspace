@@ -34,13 +34,6 @@ def country_program(country_office):
     return program
 
 
-@pytest.fixture
-def country_program_md_true(country_program):
-    country_program.beneficiary_group.master_detail = True
-    country_program.beneficiary_group.save(update_fields=["master_detail"])
-    return country_program
-
-
 @pytest.mark.parametrize(
     "case",
     [
@@ -63,10 +56,8 @@ def test_program_action_permissions(user: User, client, country_program, case) -
         assert client.get(url).status_code == 200
 
 
-def test_export_import_template_downloads_workbook_matching_the_program(
-    user: User, client, country_program_md_true
-) -> None:
-    program = country_program_md_true
+def test_export_import_template_downloads_workbook_matching_the_program(user: User, client, country_program) -> None:
+    program = country_program
     url = reverse("workspace:workspaces_countryprogram_export_import_template", args=[program.pk])
     client.force_login(user)
 
@@ -84,9 +75,9 @@ def test_export_import_template_downloads_workbook_matching_the_program(
 
 @pytest.mark.parametrize("missing", ["household_checker", "individual_checker"])
 def test_export_import_template_needs_both_checkers_of_a_master_detail_program(
-    user: User, client, country_program_md_true, missing: str
+    user: User, client, country_program, missing: str
 ) -> None:
-    program = country_program_md_true
+    program = country_program
     setattr(program, missing, None)
     program.save(update_fields=[missing])
     export_url = reverse("workspace:workspaces_countryprogram_export_import_template", args=[program.pk])
@@ -126,9 +117,9 @@ def test_export_import_template_button_needs_the_dedicated_permission(
 @pytest.mark.parametrize(
     "case",
     [
-        ("workspace:workspaces_countryprogram_household_columns", "country_program_md_true"),
+        ("workspace:workspaces_countryprogram_household_columns", "country_program"),
         ("workspace:workspaces_countryprogram_individual_columns", "country_program"),
-        ("workspace:workspaces_countryprogram_household_defaults", "country_program_md_true"),
+        ("workspace:workspaces_countryprogram_household_defaults", "country_program"),
         ("workspace:workspaces_countryprogram_individual_defaults", "country_program"),
     ],
     ids=["hh_columns", "ind_columns", "hh_defaults", "ind_defaults"],

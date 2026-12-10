@@ -48,7 +48,7 @@ def program(request, office, household_checker, individual_checker):
         individual_checker=individual_checker,
         household_columns="__str__\nid\nxx",
         individual_columns="__str__\nid\nxx",
-        beneficiary_group__master_detail=request.param,
+        is_social_worker_program=not request.param,
     )
 
 
@@ -65,7 +65,7 @@ def job(program) -> AsyncJob:
 def households(program):
     from testutils.factories import CountryHouseholdFactory
 
-    if program.beneficiary_group.master_detail:
+    if not program.is_social_worker_program:
         return [CountryHouseholdFactory(batch__program=program) for _ in range(3)]
     return []
 
@@ -74,7 +74,7 @@ def households(program):
 def individuals(program):
     from testutils.factories import CountryIndividualFactory
 
-    if not program.beneficiary_group.master_detail:
+    if program.is_social_worker_program:
         return [CountryIndividualFactory(batch__program=program, household=None) for _ in range(3)]
     return []
 
@@ -96,7 +96,7 @@ def worksheet_mock():
 
 @pytest.fixture
 def test_data(households, individuals, program) -> dict[str, Any]:
-    is_master_detail = program.is_master_detail
+    is_master_detail = not program.is_social_worker_program
     entities = households if is_master_detail else individuals
     import_function = import_household_updates if is_master_detail else import_individual_updates
 
@@ -359,7 +359,7 @@ def test_import_bulk_update_file_normalizes_only_imported_fields(
     from country_workspace.contrib.hope.phone_numbers import PhoneNumberField
     from country_workspace.workspaces.admin.cleaners import bulk_update
 
-    master_detail = program.is_master_detail
+    master_detail = not program.is_social_worker_program
     entities = households if master_detail else individuals
     identifier = "household_id" if master_detail else "individual_id"
     reference = "head_of_household_id" if master_detail else "collector_id"
@@ -464,7 +464,7 @@ def test_import_bulk_update_file_ignores_export_status_columns(
 ) -> None:
     from django.utils import timezone
 
-    is_master_detail = program.beneficiary_group.master_detail
+    is_master_detail = not program.is_social_worker_program
     entities = households if is_master_detail else individuals
     updated = entities[0]
     unchanged = entities[1]
@@ -669,7 +669,7 @@ def photo_program(office, photo_checker):
         country_office=office,
         individual_checker=photo_checker,
         individual_columns="id\nfamily_name\nphoto",
-        beneficiary_group__master_detail=False,
+        is_social_worker_program=True,
     )
 
 

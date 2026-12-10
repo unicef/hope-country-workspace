@@ -8,7 +8,6 @@ class BeneficiaryGroup(models.Model):
     group_label_plural = models.CharField(max_length=255, help_text="Plural label for the group")
     member_label = models.CharField(max_length=255, help_text="Label for the member")
     member_label_plural = models.CharField(max_length=255, help_text="Plural label for the member")
-    master_detail = models.BooleanField(default=True, help_text="Indicates if this is a master-detail group")
 
     class Meta:
         verbose_name = "Beneficiary Group"

@@ -59,6 +59,40 @@ def test_current_modeladmin_returns_none_for_unmapped_resolved_url(rf):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("is_social_worker_program", [False, True])
+@pytest.mark.parametrize("has_beneficiary_group", [True, False])
+def test_get_menu_items_uses_program_type(
+    rf: RequestFactory, mocker: MockerFixture, is_social_worker_program: bool, has_beneficiary_group: bool
+) -> None:
+    program = ProgramFactory(
+        is_social_worker_program=is_social_worker_program,
+        beneficiary_group__group_label_plural="Families",
+        beneficiary_group__member_label_plural="Members",
+    )
+    if not has_beneficiary_group:
+        program.beneficiary_group = None
+    mocker.patch("country_workspace.workspaces.sites.get_selected_program", return_value=program)
+    individuals_url = reverse("workspace:workspaces_countryindividual_changelist")
+    request = rf.get(individuals_url)
+    request.user = AnonymousUser()
+
+    items = [item for item in workspace.get_menu_items(request) if item["icon"] in {"households", "individuals"}]
+    expected = [("Members" if has_beneficiary_group else "Individuals", individuals_url)]
+    if not is_social_worker_program:
+        expected.insert(
+            0,
+            (
+                "Families" if has_beneficiary_group else "Households",
+                reverse("workspace:workspaces_countryhousehold_changelist"),
+            ),
+        )
+
+    assert [(str(item["name"]), item["url"]) for item in items] == expected
+    assert items[-1]["selected"] is True
+    assert items[-1].get("indent", False) is (not is_social_worker_program)
+
+
+@pytest.mark.django_db
 def test_flex_file_denies_a_user_without_view_permission(rf):
     """A real admin is found for the owning model, but the caller has no perm on it."""
     individual = IndividualFactory()

@@ -148,13 +148,13 @@ class Command(BaseCommand):
         self.stdout.write("Generating demo data")
 
         p_filter = {"country_office__active": True, "enabled": True}
-        programs = Program.objects.filter(**p_filter).select_related("country_office", "beneficiary_group")
+        programs = Program.objects.filter(**p_filter).select_related("country_office")
         if not programs:
             raise CommandError("No active programs found")
 
         for program in programs:
             batch = BatchFactory(country_office=program.country_office, program=program)
-            if program.beneficiary_group and program.beneficiary_group.master_detail:
-                HouseholdFactory.create_batch(2, batch=batch)
-            else:
+            if program.is_social_worker_program:
                 IndividualFactory.create_batch(2, batch=batch, household=None)
+            else:
+                HouseholdFactory.create_batch(2, batch=batch)

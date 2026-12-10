@@ -18,7 +18,6 @@ class BeneficiaryGroupFactory(AutoRegisterModelFactory):
     group_label_plural = factory.LazyAttribute(lambda obj: f"{obj.group_label}s")
     member_label = factory.Faker("word")
     member_label_plural = factory.LazyAttribute(lambda obj: f"{obj.member_label}s")
-    master_detail = factory.fuzzy.FuzzyChoice([True, False])
 
     class Meta:
         model = BeneficiaryGroup
@@ -34,6 +33,7 @@ class ProgramFactory(AutoRegisterModelFactory):
     household_checker = factory.SubFactory(DataCheckerFactory)
     individual_checker = factory.SubFactory(DataCheckerFactory)
     beneficiary_group = factory.SubFactory(BeneficiaryGroupFactory)
+    is_social_worker_program = False
     serializer = factory.SubFactory(DataSerializerFactory)
 
     class Meta:

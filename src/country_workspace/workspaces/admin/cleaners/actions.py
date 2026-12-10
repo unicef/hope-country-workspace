@@ -264,7 +264,7 @@ def create_rdp(
         return redirect(".")
 
     program = model_admin.get_selected_program(request)
-    master_detail = program.beneficiary_group.master_detail
+    master_detail = not program.is_social_worker_program
     selected_pks = queryset.values_list("pk", flat=True)
     is_create = request.method == "POST" and "_create" in request.POST
     data = request.POST if is_create else None

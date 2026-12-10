@@ -1,5 +1,6 @@
 import pytest
 from django.contrib import messages
+from django.contrib.admin.utils import flatten_fieldsets
 from django.http import HttpResponseRedirect, QueryDict
 from pytest_mock import MockerFixture
 
@@ -34,6 +35,25 @@ def test_import_returns_form_when_invalid(program_admin, mock_request, mocker: M
     create.assert_not_called()
     program_admin.message_user.assert_not_called()
     assert result is form
+
+
+@pytest.mark.parametrize("tab", ["rdi", "aurora", "ona"])
+@pytest.mark.parametrize("is_social_worker_program", [False, True])
+def test_import_uses_program_type_without_beneficiary_group(
+    program_admin, mock_request, mocker: MockerFixture, tab: str, is_social_worker_program: bool
+) -> None:
+    program = program_admin._program
+    program.beneficiary_group = None
+    program.is_social_worker_program = is_social_worker_program
+    form = mocker.Mock()
+    form.is_valid.return_value = True
+    form.cleaned_data = {"batch_name": "Batch", "first_line": 2, "form_id": "9153"}
+    mocker.patch.object(import_data_mod, IMPORT_FORMS[tab], return_value=form)
+    mock_request.FILES = {"rdi-file": mocker.Mock()}
+    create = mocker.patch.object(import_data_mod.AsyncJob.objects, "create")
+
+    assert getattr(program_admin, f"import_{tab}")(mock_request, program) is None
+    assert create.call_args.kwargs["config"]["master_detail"] is (not is_social_worker_program)
 
 
 def test_import_kobo_schedules_job(program_admin, mock_request, mocker: MockerFixture) -> None:
@@ -162,7 +182,7 @@ def test_import_ona_schedules_job_with_explicit_config(program_admin, mock_reque
         "batch_name": "Named batch",
         "validate_after_import": False,
         "form_id": "9153",
-        "master_detail": False,
+        "master_detail": True,
         "individuals_key": "members",
         "household_mapping_id": 1,
         "individual_mapping_id": 2,
@@ -170,6 +190,19 @@ def test_import_ona_schedules_job_with_explicit_config(program_admin, mock_reque
         "individual_transformer_id": 4,
     }
     job.queue.assert_called_once_with()
+
+
+@pytest.mark.parametrize("is_social_worker_program", [False, True])
+def test_get_fieldsets_without_beneficiary_group(program_admin, mock_request, is_social_worker_program: bool) -> None:
+    program = program_admin._program
+    program.beneficiary_group = None
+    program.is_social_worker_program = is_social_worker_program
+
+    fields = flatten_fieldsets(program_admin.get_fieldsets(mock_request, program))
+
+    assert ("household_checker" in fields) is (not is_social_worker_program)
+    assert ("household_columns" in fields) is (not is_social_worker_program)
+    assert {"individual_checker", "individual_columns"} <= set(fields)
 
 
 def test_set_defaults_get(program_admin, mock_request, mocker: MockerFixture) -> None:

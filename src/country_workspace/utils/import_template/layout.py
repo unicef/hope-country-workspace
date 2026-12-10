@@ -80,12 +80,8 @@ class SheetPlan(NamedTuple):
         return self.spec.name
 
 
-def _is_master_detail(program: "Program") -> bool:
-    return bool(program.beneficiary_group and program.beneficiary_group.master_detail)
-
-
 def get_sheet_plans(program: "Program") -> list[SheetPlan]:
     """Plan every sheet the import reads; nothing unless the programme has a data checker for each of them."""
-    specs = MASTER_DETAIL_SHEETS if _is_master_detail(program) else PEOPLE_ONLY_SHEETS
+    specs = PEOPLE_ONLY_SHEETS if program.is_social_worker_program else MASTER_DETAIL_SHEETS
     plans = [SheetPlan(spec, getattr(program, spec.checker_attr)) for spec in specs]
     return plans if all(plan.checker for plan in plans) else []

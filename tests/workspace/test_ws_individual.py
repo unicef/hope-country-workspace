@@ -244,7 +244,7 @@ def photo_program(office, photo_checker):
         # "name" must come first: the changelist links its first column to the change form,
         # and test_ind_change_form_attaches_an_uploaded_photo navigates via that link.
         individual_columns="name\nid\nfamily_name\nphoto",
-        beneficiary_group__master_detail=False,
+        is_social_worker_program=True,
     )
 
 
@@ -397,8 +397,8 @@ def test_ind_change_opens_related_individual_from_rdp_finding(
     from country_workspace.contrib.dedup_engine import FindingStatusCode
     from country_workspace.models import Batch, RdpOperation
 
-    program.beneficiary_group.master_detail = False
-    program.beneficiary_group.save(update_fields=["master_detail"])
+    program.is_social_worker_program = True
+    program.save(update_fields=["is_social_worker_program"])
 
     current = CountryIndividualFactory(
         household=None,

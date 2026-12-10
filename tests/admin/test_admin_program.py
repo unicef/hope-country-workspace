@@ -6,7 +6,8 @@ from django.urls import reverse
 from pytest_mock import MockerFixture
 from strategy_field.utils import fqn
 
-from country_workspace.models import AsyncJob, Rdp
+from country_workspace.admin.program import ProgramAdmin
+from country_workspace.models import AsyncJob, Program, Rdp
 from country_workspace.tasks import clean_program_data
 
 if TYPE_CHECKING:
@@ -42,6 +43,11 @@ def app(
     django_app = django_app_factory(csrf_checks=False)
     django_app.set_user(admin_user)
     return django_app
+
+
+def test_program_type_is_readonly() -> None:
+    assert not Program._meta.get_field("is_social_worker_program").editable
+    assert "is_social_worker_program" in ProgramAdmin.readonly_fields
 
 
 @pytest.mark.parametrize("dedup_configured", [False, True])

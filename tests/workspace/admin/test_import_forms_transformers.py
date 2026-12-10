@@ -4,10 +4,11 @@ from country_workspace.workspaces.admin.forms import BaseImportForm
 from testutils.factories import CountryProgramFactory, TransformerFactory
 from testutils.factories.program import BeneficiaryGroupFactory
 
+pytestmark = pytest.mark.django_db
 
-@pytest.mark.django_db
+
 def test_base_import_form_includes_transformers_when_program_provided() -> None:
-    program = CountryProgramFactory(beneficiary_group=BeneficiaryGroupFactory(master_detail=True))
+    program = CountryProgramFactory(is_social_worker_program=False)
     t1 = TransformerFactory(office=program.country_office)
     t2 = TransformerFactory(office=program.country_office)
 
@@ -23,11 +24,13 @@ def test_base_import_form_includes_transformers_when_program_provided() -> None:
     assert list(it_qs.order_by("id")) == [t1, t2]
 
 
-@pytest.mark.django_db
-def test_base_import_form_hides_household_fields_for_people_program(household_checker, individual_checker) -> None:
-    beneficiary_group = BeneficiaryGroupFactory(master_detail=False)
+@pytest.mark.parametrize("has_group", [True, False], ids=["with_group", "without_group"])
+def test_base_import_form_hides_household_fields_for_people_program(
+    household_checker, individual_checker, has_group: bool
+) -> None:
     program = CountryProgramFactory(
-        beneficiary_group=beneficiary_group,
+        is_social_worker_program=True,
+        beneficiary_group=BeneficiaryGroupFactory() if has_group else None,
         household_checker=household_checker,
         individual_checker=individual_checker,
     )
@@ -41,13 +44,11 @@ def test_base_import_form_hides_household_fields_for_people_program(household_ch
     assert "individual_transformer" in form.fields
 
 
-@pytest.mark.django_db
 def test_base_import_form_pops_individual_mapping_when_no_individual_checker(household_checker) -> None:
     program = CountryProgramFactory(
-        beneficiary_group=BeneficiaryGroupFactory(master_detail=False),
+        is_social_worker_program=True,
         household_checker=household_checker,
         individual_checker=None,
-        beneficiary_group__master_detail=False,
     )
     TransformerFactory(office=program.country_office)
 
@@ -59,7 +60,6 @@ def test_base_import_form_pops_individual_mapping_when_no_individual_checker(hou
     assert "individual_transformer" in form.fields
 
 
-@pytest.mark.django_db
 def test_base_import_form_pops_both_transformers_when_no_program() -> None:
     """When no program is passed, both transformer fields are removed."""
     form = BaseImportForm(program=None)

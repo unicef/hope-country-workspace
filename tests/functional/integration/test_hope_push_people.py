@@ -20,7 +20,6 @@ def beneficiary_group():
     return BeneficiaryGroupFactory(
         group_label_plural="Households",
         member_label_plural="Individuals",
-        master_detail=False,
     )
 
 
@@ -34,6 +33,7 @@ def program(office, program_id, household_checker, individual_checker, beneficia
         household_checker=household_checker,
         individual_checker=individual_checker,
         beneficiary_group=beneficiary_group,
+        is_social_worker_program=True,
     )
 
 

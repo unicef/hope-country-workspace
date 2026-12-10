@@ -33,8 +33,8 @@ def clean_members(
         OcrRdpOperationFindingFactory,
     )
 
-    rdp.program.beneficiary_group.master_detail = master_detail
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
+    rdp.program.is_social_worker_program = not master_detail
+    rdp.program.save(update_fields=["is_social_worker_program"])
     if master_detail:
         households = CountryHouseholdFactory.create_batch(4, batch__program=rdp.program, individuals=[])
         individuals = [CountryIndividualFactory(household=household) for household in reversed(households)]
@@ -64,8 +64,9 @@ def test_lock_rdp_for_update(rdp: Rdp) -> None:
 def test_rdp_selection_and_individuals(rdp: Rdp, master_detail: bool) -> None:
     from testutils.factories import CountryHouseholdFactory, CountryIndividualFactory
 
-    rdp.program.beneficiary_group.master_detail = master_detail
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
+    rdp.program.is_social_worker_program = not master_detail
+    rdp.program.beneficiary_group = None
+    rdp.program.save(update_fields=["is_social_worker_program", "beneficiary_group"])
 
     if master_detail:
         household = CountryHouseholdFactory(batch__program=rdp.program, individuals=0)
@@ -115,6 +116,8 @@ def test_clean_rdp_selection(
 def test_create_rdp(program: Program, user: User) -> None:
     from testutils.factories import CountryIndividualFactory
 
+    program.is_social_worker_program = True
+    program.save(update_fields=["is_social_worker_program"])
     individuals = [
         CountryIndividualFactory(household=None, batch__program=program),
         CountryIndividualFactory(household=None, batch__program=program),
@@ -177,8 +180,8 @@ def test_qs_individuals_for_push_includes_members_and_collectors(program: Progra
 def test_set_rdp_beneficiaries_removed(rdp: Rdp, master_detail: bool) -> None:
     from testutils.factories import CountryHouseholdFactory, CountryIndividualFactory
 
-    rdp.program.beneficiary_group.master_detail = master_detail
-    rdp.program.beneficiary_group.save(update_fields=["master_detail"])
+    rdp.program.is_social_worker_program = not master_detail
+    rdp.program.save(update_fields=["is_social_worker_program"])
 
     if master_detail:
         household = CountryHouseholdFactory(batch__program=rdp.program, individuals=0)

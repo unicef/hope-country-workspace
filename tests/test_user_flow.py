@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from django.conf import LazySettings
     from responses import RequestsMock
 
-    from country_workspace.models import Household
+    from country_workspace.models import Household, Individual
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def program(request, office, household_checker, individual_checker):
         individual_checker=individual_checker,
         household_columns="name\nid\nxx",
         individual_columns="name\nid\nxx",
-        beneficiary_group__master_detail=request.param,
+        is_social_worker_program=not request.param,
     )
 
 
@@ -44,7 +44,17 @@ def user():
 
 @pytest.fixture
 def data(program):
-    from testutils.factories import HouseholdFactory
+    from testutils.factories import HouseholdFactory, IndividualFactory
+
+    if program.is_social_worker_program:
+        return IndividualFactory.create_batch(
+            10,
+            household=None,
+            batch__program=program,
+            batch__country_office=program.country_office,
+            last_checked=timezone.now(),
+            errors={},
+        )
 
     households = HouseholdFactory.create_batch(
         10,
@@ -63,7 +73,7 @@ def app(django_app_factory: "MixinWithInstanceVariables", mocked_responses: "Req
     return django_app
 
 
-def test_login(app, user, data: "list[Household]", settings: "LazySettings", program):
+def test_login(app, user, data: "list[Household | Individual]", settings: "LazySettings", program):
     from testutils.perms import user_grant_permissions
 
     settings.FLAGS = {"LOCAL_LOGIN": [("boolean", True)]}
@@ -86,7 +96,6 @@ def test_login(app, user, data: "list[Household]", settings: "LazySettings", pro
         ["workspaces.view_countryhousehold", "workspaces.view_countryindividual", "workspaces.view_countryprogram"],
         program.country_office,
     ):
-        hh = data[0]
         res = app.get(reverse("workspace:select_tenant"), user=user)
         res.forms["select-tenant"]["tenant"] = program.country_office.pk
         res = res.forms["select-tenant"].submit().follow()
@@ -95,14 +104,12 @@ def test_login(app, user, data: "list[Household]", settings: "LazySettings", pro
         res.forms["select-program"]["program"].force_value(program.pk)
         res = res.forms["select-program"].submit().follow()
 
-        if program.beneficiary_group.master_detail:
+        if not program.is_social_worker_program:
             res = res.click(program.beneficiary_group.group_label_plural)
-            res = res.click(hh.name)
         else:
             res = res.click(program.beneficiary_group.member_label_plural)
             if "Show all" in res.text:
                 res = res.click("Show all")
-            individual = hh.members.order_by("pk").first()
-            res = res.click(individual.name)
 
+        res = res.click(data[0].name)
         res.click("Close", verbose=True)

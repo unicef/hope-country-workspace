@@ -24,7 +24,6 @@ def beneficiary_group():
     return BeneficiaryGroupFactory(
         group_label_plural="Households",
         member_label_plural="Individuals",
-        master_detail=True,
     )
 
 

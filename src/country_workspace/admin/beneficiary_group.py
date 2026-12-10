@@ -8,7 +8,7 @@ from .base import BaseModelAdmin
 
 @admin.register(BeneficiaryGroup)
 class BeneficiaryGroupAdmin(BaseModelAdmin):
-    list_display = ("name", "group_label", "group_label_plural", "member_label", "member_label_plural", "master_detail")
+    list_display = ("name", "group_label", "group_label_plural", "member_label", "member_label_plural")
     search_fields = (
         "name",
         "group_label",

@@ -157,7 +157,11 @@ def test_import_data_reuses_field_metadata(
 ) -> None:
     household_checker = DataCheckerFactory(fields=[("address", forms.CharField)])
     individual_checker = DataCheckerFactory(fields=[("phone_no", forms.CharField)])
-    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    program = ProgramFactory(
+        is_social_worker_program=not master_detail,
+        household_checker=household_checker,
+        individual_checker=individual_checker,
+    )
     job.program = program
     job.owner = UserFactory()
     config = {

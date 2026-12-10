@@ -20,7 +20,7 @@ def lock_rdp_for_update(*, pk: int) -> Rdp:
 
 def rdp_selection(*, rdp: Rdp) -> tuple[bool, list[int]]:
     """Return the RDP selection mode and beneficiary IDs."""
-    master_detail = rdp.program.beneficiary_group.master_detail
+    master_detail = not rdp.program.is_social_worker_program
     beneficiaries = rdp.households if master_detail else rdp.individuals
     return master_detail, list(beneficiaries.order_by("pk").values_list("pk", flat=True))
 

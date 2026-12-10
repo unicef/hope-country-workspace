@@ -145,7 +145,7 @@ def program(
         individual_checker=individual_checker,
         household_columns="name\nid\nxx",
         individual_columns="name\nid\nxx",
-        beneficiary_group__master_detail=request.param,
+        is_social_worker_program=not request.param,
     )
     project = ProjectFactory(program=program)
     RegistrationFactory(project=project, active=True, reference_pk=1)
@@ -211,7 +211,7 @@ def _test_import_rdi_hh_and_individuals(
     program: "CountryProgram",
     reference_field_names: tuple,
 ):
-    if not program.beneficiary_group.master_detail:
+    if program.is_social_worker_program:
         pytest.skip("Test requires master_detail=True")
 
     form_import_rdi["rdi-household_id_column"] = "household_id"
@@ -265,7 +265,7 @@ def _test_import_rdi_people_only(
     program: "CountryProgram",
     form_import_rdi: forms.Form,
 ) -> None:
-    if program.beneficiary_group.master_detail:
+    if not program.is_social_worker_program:
         pytest.skip("Test requires master_detail=False")
 
     form_import_rdi["rdi-people_prefix"] = "pp_"
@@ -349,7 +349,7 @@ def test_import_data_aurora_success(
     res = form_aurora.submit()
 
     assert res.status_code in (200, 302)
-    if program.beneficiary_group.master_detail:
+    if not program.is_social_worker_program:
         assert program.individuals.count() == expected_people
         assert program.households.count() == expected_people
     else:
