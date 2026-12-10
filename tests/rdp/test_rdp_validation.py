@@ -107,3 +107,23 @@ def test_preflight_errors_reports_household_image_fields_that_hold_no_image(phot
     errors = preflight_errors(pks=[household.pk], master_detail=True)
 
     assert errors == [f"HH #{household.pk}: field 'photo' holds 'photo.jpg' instead of a file"]
+
+
+@pytest.mark.parametrize("with_image_field", [True, False], ids=["image_field", "no_image_field"])
+def test_preflight_errors_loads_flex_fields_only_to_check_image_fields(with_image_field: bool) -> None:
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from hope_flex_fields.fields import FlexImageField
+    from testutils.factories import CountryBatchFactory, CountryIndividualFactory, DataCheckerFactory
+
+    checker = DataCheckerFactory(fields=[("photo", FlexImageField)] if with_image_field else [])
+    batch = CountryBatchFactory(program__individual_checker=checker)
+    individual = CountryIndividualFactory(
+        household=None, batch=batch, last_checked=timezone.now(), errors={}, flex_fields={"photo": "#VALUE!"}
+    )
+
+    with CaptureQueriesContext(connection) as queries:
+        errors = preflight_errors(pks=[individual.pk], master_detail=False)
+
+    assert bool(errors) is with_image_field
+    assert any('"flex_fields"' in query["sql"] for query in queries.captured_queries) is with_image_field
