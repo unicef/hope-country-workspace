@@ -11,3 +11,10 @@ def test_biographic_endpoints() -> None:
     assert str(dataset.approve) == f"{dataset}approve/"
     assert str(dataset.reject) == f"{dataset}reject/"
     assert str(dataset.cancel) == f"{dataset}cancel/"
+
+
+def test_biographic_program_endpoint() -> None:
+    root = APIRoot("https://de")
+
+    assert str(root.program("afg", "prog")) == "https://de/api/biographic/afg/prog/"
+    assert str(root.datasets("afg", "prog")) == "https://de/api/biographic/afg/prog/datasets/"

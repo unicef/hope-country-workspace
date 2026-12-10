@@ -526,10 +526,12 @@ def test_clean_program_data_without_dedup_engine(
     mocker: MockerFixture,
 ) -> None:
     make_client = mocker.patch("country_workspace.tasks.make_biometric_client")
+    make_biographic = mocker.patch("country_workspace.tasks.make_biographic_client")
 
     clean_program_data(cleanup_job)
 
     make_client.assert_not_called()
+    make_biographic.assert_not_called()
     assert not Batch.objects.filter(pk=batch.pk).exists()
 
 
@@ -541,7 +543,9 @@ def test_clean_program_data_deletes_stored_and_current_dedup_groups(
     cleanup_job.save(update_fields=["config"])
     current_reference = cleanup_job.program.unicef_id
     make_client = mocker.patch("country_workspace.tasks.make_biometric_client")
+    make_biographic = mocker.patch("country_workspace.tasks.make_biographic_client")
     client = make_client.return_value.__enter__.return_value
+    biographic_client = make_biographic.return_value.__enter__.return_value
 
     with override_config(DEDUP_API_URL="https://dedup.example.org", DEDUP_API_TOKEN="token"):
         clean_program_data(cleanup_job)
@@ -551,6 +555,11 @@ def test_clean_program_data_deletes_stored_and_current_dedup_groups(
         mocker.call(current_reference),
     ]
     assert client.delete_deduplication_set_group.call_count == 2
+    make_biographic.assert_called_once_with(
+        business_area_slug=cleanup_job.program.country_office.slug,
+        program_code=cleanup_job.program.code,
+    )
+    biographic_client.delete_program.assert_called_once_with()
 
 
 def test_clean_program_data_rejects_missing_dedup_config(
@@ -593,3 +602,42 @@ def test_clean_program_data_stops_on_dedup_error(
     cleanup_job.program.refresh_from_db()
     assert cleanup_job.program.cleanup_in_progress is True
     assert Batch.objects.filter(pk=batch.pk).exists()
+
+
+def test_clean_program_data_stops_on_biographic_dedup_error(
+    cleanup_job,
+    batch,
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch("country_workspace.tasks.make_biometric_client")
+    make_biographic = mocker.patch("country_workspace.tasks.make_biographic_client")
+    make_biographic.return_value.__enter__.return_value.delete_program.side_effect = RemoteError("busy")
+
+    with (
+        override_config(DEDUP_API_URL="https://dedup.example.org", DEDUP_API_TOKEN="token"),
+        pytest.raises(RemoteError),
+    ):
+        clean_program_data(cleanup_job)
+
+    cleanup_job.program.refresh_from_db()
+    assert cleanup_job.program.cleanup_in_progress is True
+    assert Batch.objects.filter(pk=batch.pk).exists()
+
+
+def test_clean_program_data_skips_biographic_dedup_for_program_without_route(
+    cleanup_job,
+    batch,
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch("country_workspace.tasks.make_biometric_client")
+    make_biographic = mocker.patch("country_workspace.tasks.make_biographic_client")
+    mocker.patch(
+        "country_workspace.rdp.deduplication.biographic.remote.program_route",
+        side_effect=RemoteError("no route"),
+    )
+
+    with override_config(DEDUP_API_URL="https://dedup.example.org", DEDUP_API_TOKEN="token"):
+        clean_program_data(cleanup_job)
+
+    make_biographic.assert_not_called()
+    assert not Batch.objects.filter(pk=batch.pk).exists()

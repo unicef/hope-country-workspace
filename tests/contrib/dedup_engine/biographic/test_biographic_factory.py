@@ -32,3 +32,17 @@ def test_make_client(mocker: MockerFixture, dataset_id: UUID | str) -> None:
         api_root=api_root_cls.return_value,
         dataset_id="5f1d3a0e-8c0b-4f5e-9d7a-2b6c1e4a9f10",
     )
+
+
+def test_make_client_without_dataset(mocker: MockerFixture) -> None:
+    mocker.patch("country_workspace.contrib.dedup_engine.factory.Session")
+    mocker.patch("country_workspace.contrib.dedup_engine.factory.Auth")
+    client_cls = mocker.patch("country_workspace.contrib.dedup_engine.biographic.factory.Client")
+    mocker.patch("country_workspace.contrib.dedup_engine.biographic.factory.APIRoot")
+    mocker.patch("country_workspace.contrib.dedup_engine.factory.HTTPAdapter")
+
+    with override_config(DEDUP_API_URL="https://de", DEDUP_API_TOKEN="token"):
+        with make_client(business_area_slug="afg", program_code="prog"):
+            pass
+
+    assert client_cls.call_args.kwargs["dataset_id"] is None
