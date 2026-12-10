@@ -2,8 +2,9 @@ from typing import Any
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from flags.state import flag_enabled
 
-from country_workspace.models import AsyncJob, Program, Rdp
+from country_workspace.models import AsyncJob, Program, Rdp, RdpOperation
 from country_workspace.rdp.exceptions import RdpWorkflowError
 from country_workspace.rdp.operations.workflow import schedule_rdp_operations
 from country_workspace.rdp.push.workflow import schedule_rdp_push_evaluation
@@ -62,6 +63,11 @@ def create_rdp_core(job: AsyncJob) -> dict[str, Any]:
             program = Program.objects.select_for_update().get(pk=config["program_id"])
             if program.cleanup_in_progress:
                 raise RdpWorkflowError({"errors": ["Program cleanup is in progress."]})
+
+            if any(
+                operation["operation_type"] == RdpOperation.Type.OCR for operation in config["operations"]
+            ) and not flag_enabled("OCR"):
+                raise RdpWorkflowError({"errors": ["RDP: OCR is disabled."]})
 
             rdp = create_rdp(config=config)
             AsyncJob.objects.filter(id=job.id).update(rdp=rdp)

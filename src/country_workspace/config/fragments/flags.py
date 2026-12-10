@@ -5,4 +5,5 @@ FLAGS = {
     "DEVELOP_DEBUG_TOOLBAR": [],
     "DJANGO_ADMIN": [],
     "LOCAL_LOGIN": [],
+    "OCR": [],
 }

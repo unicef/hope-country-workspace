@@ -1,12 +1,18 @@
 # OCR
 
-OCR checks identity-document images before an **[RDP](../index.md)** can be pushed to HOPE Core.
+OCR checks identity-document images as part of **[RDP](../index.md)** processing.
 
-It runs as an **[RDP operation](index.md)** for every Program. Country Workspace sends document requests to Hope Documents through RabbitMQ and applies the returned results to the RDP operation.
+When enabled, it runs as an **[RDP operation](index.md)** for every Program. Country Workspace sends document requests to Hope Documents through RabbitMQ and applies the returned results to the RDP operation.
 
 ## Configuration
 
-When creating an RDP, Country Workspace shows the OCR findings threshold.
+The global `OCR` feature flag is disabled by default. In Django Admin, use a `boolean` condition (`True` to enable, `False` to disable) to change OCR availability without restarting Country Workspace.
+
+Before enabling OCR, set `STREAMING_BROKER_URL` to a RabbitMQ URL (`rabbit://` or `amqp://`) and make sure Hope Documents and the Country Workspace consumer for `ocr_results` are running. An unset or blank URL defaults to `console://`; OCR requests require a RabbitMQ backend and fail with any other backend.
+
+The feature flag does not start or stop the streaming services. When OCR is disabled, its RabbitMQ connection and consumer are not required once ongoing OCR attempts have completed.
+
+When OCR is enabled, the RDP creation page shows the OCR findings threshold.
 
 The threshold can be configured as **Number of findings** or **Findings rate**. The rate is calculated per 100 Individuals with an OCR document selected for the operation.
 
@@ -22,7 +28,7 @@ Individuals without an eligible document are not included in OCR processing. For
 
 ## Processing
 
-OCR starts automatically as part of normal RDP processing.
+Configured OCR operations start automatically as part of normal RDP processing. If an attempt is due to start while OCR is disabled, the operation fails instead of running. Already running attempts can complete.
 
 ```mermaid
 sequenceDiagram
@@ -54,7 +60,7 @@ Both are valid OCR outcomes. They create findings but do not by themselves repre
 
 A successful match creates no adverse finding.
 
-OCR findings are available through the shared **[RDP Findings UI](index.md#findings-and-review)** and participate in the OCR review threshold.
+OCR findings are available through the shared **[RDP Findings UI](index.md#findings-and-review)** and participate in the OCR review threshold. Disabling OCR does not remove existing findings or operation history.
 
 ## Recovery
 
@@ -62,7 +68,7 @@ Completed OCR work is preserved across retries. Recovery processes only work tha
 
 While OCR is `RUNNING`, the **Operations** section shows **Processed** and **Last result**. **Processed** includes completed work preserved from earlier attempts, while **Last result** reflects only the current attempt. For a failed OCR operation, **Processed** remains available.
 
-Use **Retry operations** when the OCR operation fails or when a running OCR attempt is no longer expected to complete normally. Results belonging to an earlier attempt are ignored safely.
+When OCR is enabled, use **Retry operations** when the OCR operation fails or when a running OCR attempt is no longer expected to complete normally. Results belonging to an earlier attempt are ignored safely. A failed OCR operation still blocks the push when OCR is disabled; re-enable OCR to retry or cancel the RDP when allowed.
 
 If a document selected for OCR is no longer available when it needs to be processed again, the affected work fails instead of silently selecting a different document.
 
@@ -72,6 +78,6 @@ See **[Troubleshooting](../troubleshooting.md)** for recovery guidance.
 
 After all configured operations complete successfully, Country Workspace evaluates the OCR threshold independently from other operation thresholds.
 
-If the OCR threshold is exceeded, the RDP moves to `REVIEW_PENDING`. OCR findings can then participate in **Create clean RDP** decisions together with findings from other exceeded operations.
+If the OCR threshold is exceeded, the RDP moves to `REVIEW_PENDING`. OCR findings can then participate in **Create clean RDP** decisions together with findings from other exceeded operations. If OCR is disabled, these findings can still be used to clean the selection, but the replacement RDP does not include a new OCR operation.
 
 See **[Review and Clean RDP](../review.md)** for the available review decisions.

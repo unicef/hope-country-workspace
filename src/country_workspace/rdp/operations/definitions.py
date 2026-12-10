@@ -7,6 +7,7 @@ from django import forms
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import TextChoices
 from django.utils.translation import gettext_lazy as _
+from flags.state import flag_enabled
 
 from country_workspace.models import Program, RdpOperation
 from country_workspace.rdp.deduplication.forms import BiometricDeduplicationConfigForm
@@ -45,7 +46,7 @@ RDP_OPERATION_DEFINITIONS: dict[str, RdpOperationDefinition] = {
         short_label=_("OCR"),
         config_form=OcrConfigForm,
         finding_types=OcrFindingType,
-        is_enabled=lambda __: True,
+        is_enabled=lambda __: flag_enabled("OCR"),
         runner=run_ocr,
         can_retry_while_running=True,
     ),

@@ -18,18 +18,18 @@ sequenceDiagram
     CW->>CW: Run preflight checks
     CW->>CW: Create RDP as PENDING
 
-    par OCR
+    par OCR, when configured and enabled at start
         CW->>HD: Publish OCR requests via RabbitMQ
         HD-->>CW: Return OCR results via RabbitMQ
         CW->>CW: Store OCR findings
-    and Biometric deduplication, when enabled
+    and Biometric deduplication, when configured
         CW->>DE: Create/resume set and upload photos
         DE-->>CW: Notify state change
         CW->>DE: Retrieve result and findings
         CW->>CW: Store biometric findings
     end
 
-    CW->>CW: Wait for all operations to reach SUCCESS
+    CW->>CW: Wait for all configured operations to reach SUCCESS (if any)
     CW->>CW: Evaluate review thresholds
 
     alt Manual review required
@@ -45,7 +45,7 @@ sequenceDiagram
             opt Biometric operation
                 CW->>DE: Reject source Deduplication Set
             end
-            CW->>CW: Start replacement operations after required rejection
+            CW->>CW: Start replacement processing after any required rejection
         else Cancel RDP
             User->>CW: Cancel RDP
         end
@@ -57,9 +57,9 @@ sequenceDiagram
 
 ## Operation processing
 
-The configured operations are created with the RDP and run independently. **[OCR](operations/ocr.md)** sends identity documents to Hope Documents through RabbitMQ, while **[biometric deduplication](operations/deduplication.md)** uses DedupEngine when enabled for the Program.
+The configured operations are created with the RDP and run independently. **[OCR](operations/ocr.md)** sends identity documents to Hope Documents through RabbitMQ when enabled by its global feature flag (disabled by default), while **[biometric deduplication](operations/deduplication.md)** uses DedupEngine when enabled for the Program. If no operations are configured, the RDP proceeds directly to push evaluation.
 
-A technical operation failure leaves the RDP in `PENDING` and prevents it from continuing. Use **Retry operations** for failed or otherwise recoverable operations; the RDP is evaluated for the next step only after all configured operations reach `SUCCESS`.
+A technical operation failure leaves the RDP in `PENDING` and prevents it from continuing. Use **Retry operations** for eligible failed or otherwise recoverable operations; the RDP is evaluated for the next step only after all configured operations reach `SUCCESS`.
 
 See **[RDP operations](operations/index.md)** for the common operation lifecycle and recovery behavior.
 

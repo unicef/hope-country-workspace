@@ -1,6 +1,6 @@
 # OCR processing flow
 
-OCR is executed across **Country Workspace (CW)**, **RabbitMQ**, and **Hope Documents (HD)**.
+OCR is executed across **Country Workspace (CW)**, **RabbitMQ**, and **Hope Documents (HD)** when enabled by the global `OCR` feature flag (disabled by default). See **[OCR configuration](../rdp/operations/ocr.md#configuration)**.
 
 > **RabbitMQ batches are transport only. Persistent `RdpOperationUnit` records are the source of truth for OCR completion.**
 
@@ -21,6 +21,7 @@ sequenceDiagram
     participant HD as Hope Documents
 
     CW->>DB: Claim operation and increment attempt
+    Note over CW,DB: If OCR is disabled, fail before preparing units
     CW->>DB: Create or reset OCR units
 
     alt No eligible OCR documents
@@ -66,6 +67,7 @@ sequenceDiagram
 
 Key rules:
 
+- already running attempts can complete after OCR is disabled;
 - batches are independent and results may arrive out of order;
 - CW applies results by `individual_id`, not batch order;
 - `batch_index` and `batch_total` are not used for completion;
@@ -138,12 +140,12 @@ On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDI
 
 ## Publish failures
 
-CW publishes through `django-streaming`. The helper retries the same event once after resetting the streaming engine.
+CW publishes through `django-streaming`. OCR requests require a RabbitMQ backend. On a publish failure, the helper retries the same event once after resetting the streaming engine, unless the configured backend is not RabbitMQ.
 
 The publish outcome distinguishes:
 
 - `SUCCESS` - publishing completed without an observed failure. This is not publisher-confirmed delivery.
-- `NOT_SENT` - both attempts failed before RabbitMQ publishing started. The affected pending units are marked `FAILURE`.
+- `NOT_SENT` - the configured backend is not RabbitMQ, or neither attempt reached publishing. The affected pending units are marked `FAILURE`.
 - `UNKNOWN` - at least one attempt may already have reached RabbitMQ. The affected units remain `PENDING` so a valid late result can still be applied.
 
 Because publisher confirms are not used, an `UNKNOWN` outcome cannot determine whether the message was delivered or lost.
@@ -156,7 +158,7 @@ Retrying the same event can also produce duplicate delivery; duplicate results a
 
 ## Manual retry
 
-Manual retry means the operator considers the current attempt stuck.
+Manual retry requires OCR to be enabled. A running attempt is restarted only when the operator considers it stuck.
 
 ```text
 RUNNING attempt N
@@ -170,7 +172,7 @@ RUNNING attempt N
 
 Late results from attempt N are ignored because their `correlation_id` is stale.
 
-If several operations are retryable, `FAILURE` operations are retried first; a still-`RUNNING` OCR operation is restarted only when no operation is currently `FAILURE`.
+If several operations are retryable, eligible `FAILURE` operations are retried first; a still-`RUNNING` OCR operation is restarted only when no eligible operation is in `FAILURE`.
 
 ---
 

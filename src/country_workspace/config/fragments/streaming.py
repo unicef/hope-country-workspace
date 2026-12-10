@@ -1,6 +1,6 @@
 from .. import env
 
-STREAMING_BROKER_URL = env("STREAMING_BROKER_URL")
+STREAMING_BROKER_URL = env("STREAMING_BROKER_URL").strip() or "console://"
 
 if STREAMING_BROKER_URL.startswith("amqp://"):
     STREAMING_BROKER_URL = STREAMING_BROKER_URL.replace("amqp://", "rabbit://", 1)

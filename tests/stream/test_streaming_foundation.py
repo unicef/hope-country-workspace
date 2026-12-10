@@ -1,6 +1,7 @@
 import importlib
 import os
 
+import pytest
 from django.conf import settings
 from pytest_mock import MockerFixture
 from streaming.manager import ChangeManager, initialize_engine
@@ -24,13 +25,27 @@ def test_engine_uses_configured_manager_class() -> None:
     assert manager.backend.client_name == settings.STREAMING["CLIENT_NAME"]
 
 
-def test_amqp_broker_url_is_rewritten_to_rabbit(mocker: MockerFixture) -> None:
+@pytest.mark.parametrize(
+    ("broker_url", "expected"),
+    [
+        (None, "console://"),
+        ("", "console://"),
+        ("  ", "console://"),
+        ("amqp://guest:guest@localhost:5672/vh", "rabbit://guest:guest@localhost:5672/vh"),
+        (" rabbit://guest:guest@localhost:5672/vh ", "rabbit://guest:guest@localhost:5672/vh"),
+    ],
+)
+def test_streaming_broker_url(mocker: MockerFixture, broker_url: str | None, expected: str) -> None:
     from country_workspace.config.fragments import streaming
 
-    environment = mocker.patch.dict(os.environ, {"STREAMING_BROKER_URL": "amqp://guest:guest@localhost:5672/vh"})
+    environment = mocker.patch.dict(os.environ)
     try:
+        if broker_url is None:
+            os.environ.pop("STREAMING_BROKER_URL", None)
+        else:
+            os.environ["STREAMING_BROKER_URL"] = broker_url
         importlib.reload(streaming)
-        assert streaming.STREAMING["BROKER_URL"] == "rabbit://guest:guest@localhost:5672/vh"
+        assert streaming.STREAMING["BROKER_URL"] == expected
     finally:
         mocker.stop(environment)
         importlib.reload(streaming)

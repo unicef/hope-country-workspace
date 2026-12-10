@@ -1,7 +1,11 @@
 import pytest
+from django.db import OperationalError
+from flags.state import enable_flag
 from pytest_mock import MockerFixture
+from testutils.factories import OcrRdpOperationFactory
 
 from country_workspace.models import Rdp, RdpOperation, User
+from country_workspace.rdp.exceptions import RdpWorkflowError
 from country_workspace.rdp.operations import definitions, workflow
 
 
@@ -86,6 +90,100 @@ def test_run_rdp_operation_core_records_runner_error(
     handle_error.assert_called_once_with(operation=biometric_operation, exc=error)
 
 
+@pytest.mark.parametrize(
+    ("status", "ocr_enabled"),
+    [
+        (RdpOperation.Status.PENDING, True),
+        (RdpOperation.Status.PENDING, False),
+        (RdpOperation.Status.FAILURE, False),
+    ],
+)
+def test_run_rdp_operation_core_ocr(
+    rdp: Rdp,
+    mocker: MockerFixture,
+    status: RdpOperation.Status,
+    ocr_enabled: bool,
+) -> None:
+    if ocr_enabled:
+        enable_flag("OCR")
+
+    attempt = 0 if status == RdpOperation.Status.PENDING else 1
+    operation = OcrRdpOperationFactory(rdp=rdp, status=status, attempt=attempt)
+    job = mocker.MagicMock(config={"operation_id": str(operation.id)})
+    definition = mocker.Mock()
+    mocker.patch.dict(
+        definitions.RDP_OPERATION_DEFINITIONS,
+        {RdpOperation.Type.OCR: definition},
+    )
+
+    if ocr_enabled:
+        assert workflow.run_rdp_operation_core(job) == {
+            "operation_id": str(operation.id),
+            "started": True,
+        }
+        definition.runner.assert_called_once_with(operation)
+    else:
+        with pytest.raises(RdpWorkflowError, match="OCR is disabled"):
+            workflow.run_rdp_operation_core(job)
+        definition.runner.assert_not_called()
+
+    operation.refresh_from_db()
+    assert operation.attempt == attempt + 1
+    assert operation.status == (RdpOperation.Status.RUNNING if ocr_enabled else RdpOperation.Status.FAILURE)
+    if not ocr_enabled:
+        assert operation.error == {"message": "RDP: OCR is disabled."}
+
+
+def test_run_rdp_operation_core_preserves_running_ocr(
+    running_ocr_operation: RdpOperation,
+    mocker: MockerFixture,
+) -> None:
+    operation = running_ocr_operation
+    attempt = operation.attempt
+    job = mocker.MagicMock(config={"operation_id": str(operation.id)})
+    definition = mocker.Mock()
+    mocker.patch.dict(
+        definitions.RDP_OPERATION_DEFINITIONS,
+        {RdpOperation.Type.OCR: definition},
+    )
+
+    assert workflow.run_rdp_operation_core(job) == {
+        "operation_id": str(operation.id),
+        "started": False,
+    }
+
+    operation.refresh_from_db()
+    assert operation.status == RdpOperation.Status.RUNNING
+    assert operation.attempt == attempt
+    definition.runner.assert_not_called()
+
+
+def test_run_rdp_operation_core_rolls_back_claim_on_flag_error(
+    rdp: Rdp,
+    mocker: MockerFixture,
+) -> None:
+    operation = OcrRdpOperationFactory(
+        rdp=rdp,
+        status=RdpOperation.Status.FAILURE,
+        attempt=1,
+        error={"message": "Previous error"},
+    )
+    job = mocker.MagicMock(config={"operation_id": str(operation.id)})
+    mocker.patch.object(
+        workflow,
+        "flag_enabled",
+        side_effect=OperationalError("Flag unavailable"),
+    )
+
+    with pytest.raises(OperationalError, match="Flag unavailable"):
+        workflow.run_rdp_operation_core(job)
+
+    operation.refresh_from_db()
+    assert operation.status == RdpOperation.Status.FAILURE
+    assert operation.attempt == 1
+    assert operation.error == {"message": "Previous error"}
+
+
 def test_schedule_rdp_operation(
     biometric_operation: RdpOperation,
     user,
@@ -160,6 +258,7 @@ def test_retry_rdp_operations_prefers_failed_operations(
     user: User,
     mocker: MockerFixture,
 ) -> None:
+    enable_flag("OCR")
     RdpOperation.objects.create(
         rdp=rdp,
         operation_type=RdpOperation.Type.OCR,
@@ -180,6 +279,7 @@ def test_retry_rdp_operations_restarts_running_ocr(
     user: User,
     mocker: MockerFixture,
 ) -> None:
+    enable_flag("OCR")
     operation = RdpOperation.objects.create(
         rdp=rdp,
         operation_type=RdpOperation.Type.OCR,
@@ -206,10 +306,32 @@ def test_retry_rdp_operations_skips_running_operation_if_fail_is_stale(
     user: User,
     mocker: MockerFixture,
 ) -> None:
+    enable_flag("OCR")
     mocker.patch.object(workflow, "fail_rdp_operation", return_value=False)
     schedule = mocker.patch.object(workflow, "schedule_rdp_operation")
 
     assert workflow.retry_rdp_operations(rdp_id=running_ocr_operation.rdp_id, owner_id=user.pk) == 0
+    schedule.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [RdpOperation.Status.FAILURE, RdpOperation.Status.RUNNING],
+)
+def test_retry_rdp_operations_ignores_disabled_ocr(
+    rdp: Rdp,
+    user: User,
+    mocker: MockerFixture,
+    status: RdpOperation.Status,
+) -> None:
+    operation = OcrRdpOperationFactory(rdp=rdp, status=status, attempt=1)
+    schedule = mocker.patch.object(workflow, "schedule_rdp_operation")
+
+    assert workflow.has_retryable_rdp_operations(rdp_id=rdp.pk) is False
+    assert workflow.retry_rdp_operations(rdp_id=rdp.pk, owner_id=user.pk) == 0
+
+    operation.refresh_from_db()
+    assert operation.status == status
     schedule.assert_not_called()
 
 

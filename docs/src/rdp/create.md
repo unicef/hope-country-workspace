@@ -18,7 +18,7 @@ Select the beneficiary records and choose **Create RDP**.
 
 The optional **Batch name** becomes the RDP name. If it is left blank, Country Workspace generates a name in the form `RDP YYYY-MM-DD HH:MM:SS`.
 
-The creation page also shows configuration for the **[RDP operations](operations/index.md)** enabled for the Program. **[OCR](operations/ocr.md)** is always configured; **[biometric deduplication](operations/deduplication.md)** is included when it is enabled for the Program.
+The creation page also shows configuration for the **[RDP operations](operations/index.md)** available for the Program. **[OCR](operations/ocr.md)** is included when its global feature flag is enabled (disabled by default); **[biometric deduplication](operations/deduplication.md)** is included when it is enabled for the Program.
 
 Each operation has its own review threshold, configured as **Number of findings** or **Findings rate**. The rate denominator depends on the operation.
 
@@ -36,17 +36,17 @@ flowchart LR
         --> D{Creation checks pass?}
     D -->|No| E[Creation fails]
     D -->|Yes| F[Create RDP<br/>PENDING]
-    F --> G[Start RDP operations]
+    F --> G[Start RDP processing]
 ```
 
 If the checks succeed, Country Workspace creates the RDP in `PENDING`, links the selected beneficiaries, creates its configured operations, and starts processing automatically.
 
-If a check fails, the RDP is not created and the failure is recorded in the background job.
+If a check fails, the RDP is not created and the failure is recorded in the background job. This also applies if OCR is configured in the job but disabled when it runs.
 
 ## After creation
 
 Configured operations run independently while the RDP remains `PENDING`.
 
-After all operations complete successfully, Country Workspace evaluates their review thresholds. The RDP then either continues automatically toward the **[HOPE Core push](push.md)** or moves to `REVIEW_PENDING`.
+After all operations complete successfully, Country Workspace evaluates their review thresholds. The RDP then either continues automatically toward the **[HOPE Core push](push.md)** or moves to `REVIEW_PENDING`. If no operations are configured, it proceeds directly to push evaluation.
 
 See **[RDP operations](operations/index.md)** for operation processing, **[Review and Clean RDP](review.md)** for manual review, and **[Lifecycle and statuses](lifecycle.md)** for the complete state flow.

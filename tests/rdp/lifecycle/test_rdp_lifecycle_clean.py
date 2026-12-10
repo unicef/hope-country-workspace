@@ -3,6 +3,7 @@ from uuid import UUID
 import pytest
 from django.db import IntegrityError
 from django.utils import timezone
+from flags.state import enable_flag
 from pytest_mock import MockerFixture
 
 from country_workspace.contrib.dedup_engine import DeduplicationSetState
@@ -159,9 +160,26 @@ def test_create_clean_rdp_rechecks_state_after_lock(reviewed_rdp: Rdp, mocker: M
 
 
 @pytest.mark.parametrize(
-    ("with_biometric", "clean_all"), [(False, False), (True, False), (True, True)], ids=["ocr", "mixed", "all"]
+    ("with_biometric", "clean_all", "ocr_enabled"),
+    [
+        (False, False, True),
+        (True, False, True),
+        (True, True, True),
+        (False, False, False),
+        (True, False, False),
+    ],
+    ids=["ocr", "mixed", "all", "ocr_disabled", "mixed_ocr_disabled"],
 )
-def test_create_clean_rdp(reviewed_rdp: Rdp, mocker: MockerFixture, with_biometric: bool, clean_all: bool) -> None:
+def test_create_clean_rdp(
+    reviewed_rdp: Rdp,
+    mocker: MockerFixture,
+    with_biometric: bool,
+    clean_all: bool,
+    ocr_enabled: bool,
+) -> None:
+    if ocr_enabled:
+        enable_flag("OCR")
+
     if not with_biometric:
         reviewed_rdp.operations.filter(operation_type=RdpOperation.Type.BIOMETRIC_DEDUPLICATION).delete()
     operations = list(reviewed_rdp.operations.order_by("operation_type"))
@@ -182,9 +200,15 @@ def test_create_clean_rdp(reviewed_rdp: Rdp, mocker: MockerFixture, with_biometr
     assert result.program_id == reviewed_rdp.program_id
     assert result.pushed_by_id == reviewed_rdp.pushed_by_id
     assert list(result.individuals.order_by("pk")) == expected_members
-    assert set(result.operations.values_list("status", flat=True)) == {RdpOperation.Status.PENDING}
+    assert set(result.operations.values_list("status", flat=True)) == (
+        {RdpOperation.Status.PENDING} if with_biometric or ocr_enabled else set()
+    )
     configs = {operation.operation_type: operation.config for operation in result.operations.all()}
-    assert configs[RdpOperation.Type.OCR] == {"threshold_type": "count", "threshold_value": "0"}
+    if ocr_enabled:
+        assert configs[RdpOperation.Type.OCR] == {"threshold_type": "count", "threshold_value": "0"}
+    else:
+        assert RdpOperation.Type.OCR not in configs
+        assert reviewed_rdp.operations.get(operation_type=RdpOperation.Type.OCR).findings.exists()
     reviewed_rdp.refresh_from_db()
     assert reviewed_rdp.status == Rdp.PushStatus.CANCELLED
     entry = reviewed_rdp.operation_log[-1]
