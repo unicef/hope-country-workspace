@@ -122,6 +122,7 @@ def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
     is_social_worker_program = record.get("is_social_worker_program")
     if not isinstance(is_social_worker_program, bool):
         raise HopeSyncError("Missing or invalid is_social_worker_program value")
+
     program = (
         Program.objects.select_for_update()
         .filter(hope_id=record["id"])
@@ -141,7 +142,7 @@ def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
             "Program has existing data, non-cleanup jobs or cleanup in progress."
         )
 
-    return {
+    defaults: dict[str, Any] = {
         "beneficiary_group": bg,
         "biometric_deduplication_enabled": record["biometric_deduplication_enabled"],
         "code": record["code"],
@@ -152,6 +153,10 @@ def prepare_program_defaults(record: dict[str, Any]) -> dict[str, Any] | None:
         "status": record["status"],
         "sector": record["sector"],
     }
+    if program is not None:
+        defaults.update(household_checker=None, individual_checker=None)
+
+    return defaults
 
 
 def get_default_ignored_fields(entity_type: Literal["ind", "hh"]) -> str | None:
