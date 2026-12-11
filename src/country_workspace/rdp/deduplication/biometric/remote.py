@@ -12,10 +12,10 @@ from country_workspace.models import RdpOperation
 
 @contextmanager
 def make_operation_client(operation: RdpOperation) -> Generator[BiometricClient, None, None]:
-    """Open a DedupEngine client bound to the set of an operation, which has the id of the operation."""
+    """Open a DedupEngine client bound to the set of an operation, which has the id of its RDP."""
     with make_biometric_client(
         operation.rdp.program.unicef_id,
-        deduplication_set_id=str(operation.id),
+        deduplication_set_id=str(operation.rdp.deduplication_id),
     ) as client:
         yield client
 
@@ -24,7 +24,7 @@ def retrieve_operation_state(operation: RdpOperation) -> DeduplicationSetState |
     """Return the DedupEngine state of the operation set, or None when it does not exist."""
     return retrieve_deduplication_set_state(
         group_reference_id=operation.rdp.program.unicef_id,
-        deduplication_set_id=str(operation.id),
+        deduplication_set_id=str(operation.rdp.deduplication_id),
     )
 
 

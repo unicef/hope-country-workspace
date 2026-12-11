@@ -70,6 +70,15 @@ class Rdp(BaseModel):
         help_text=_("Date and time when this RDP was created."),
     )
     pushed_by = models.ForeignKey(User, on_delete=models.CASCADE, help_text=_("User who initiated this RDP."))
+    deduplication_id = models.UUIDField(
+        default=uuid4,
+        unique=True,
+        editable=False,
+        help_text=_(
+            "Id of this RDP's DedupEngine sets, biometric and biographic alike. "
+            "Sent to HOPE as the RDI's country_workspace_id."
+        ),
+    )
     push_attempt_id = models.UUIDField(
         null=True,
         editable=False,

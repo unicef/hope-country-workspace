@@ -70,9 +70,9 @@ def get_or_create_remote_set[Payload](  # noqa: PLR0913
 ) -> Payload:
     """Return the remote set of an operation, creating it when DedupEngine does not know it yet.
 
-    The remote set always has the id of the operation, so a retry or a recovery finds the set the previous attempt
-    created instead of making another one. The set is only created when there is something to send, and the id
-    DedupEngine reports must be the one that was asked for.
+    The remote set always has the id of the operation's RDP (shared by its biometric and biographic sets, and sent to
+    HOPE), so a retry or a recovery finds the set the previous attempt created instead of making another one. The set
+    is only created when there is something to send, and the id DedupEngine reports must be the one that was asked for.
     """
     if (payload := retrieve()) is not None:
         return payload
@@ -83,6 +83,7 @@ def get_or_create_remote_set[Payload](  # noqa: PLR0913
         before_create()
 
     payload = create(build_dedup_operation_callback_url(operation_id=operation.id))
-    if (created_id := remote_id(payload)) != str(operation.id):
-        raise RemoteError(f"DedupEngine: {label} id mismatch: expected={operation.id}, got={created_id!r}")
+    expected_id = str(operation.rdp.deduplication_id)
+    if (created_id := remote_id(payload)) != expected_id:
+        raise RemoteError(f"DedupEngine: {label} id mismatch: expected={expected_id}, got={created_id!r}")
     return payload

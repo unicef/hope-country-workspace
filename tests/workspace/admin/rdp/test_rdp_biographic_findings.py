@@ -32,7 +32,7 @@ def test_operations_display_successful_biographic(
     assert admin_instance.operations_display(biographic_operation.rdp) == "rendered"
 
     row = render.call_args.args[1]["rows"][0]
-    assert row["operation_id"] == str(biographic_operation.id)
+    assert row["operation_id"] == str(biographic_operation.rdp.deduplication_id)
     assert row["findings"] == 1
     assert row["affected_individuals"] == 2
     affected.assert_called_once_with(operation=biographic_operation)

@@ -361,7 +361,7 @@ def test_get_or_create_biometric_set_state_recovers_unapproved_set(
     client.retrieve_deduplication_set_or_none.return_value = None
     client.can_create_deduplication_set.side_effect = [False, True]
     client.create_deduplication_set.return_value = {
-        "id": str(biometric_operation.id),
+        "id": str(biometric_operation.rdp.deduplication_id),
         "state": DeduplicationSetState.EMPTY,
     }
     processor = mocker.patch.object(workflow, "BiometricDedupProcessor")
@@ -406,7 +406,7 @@ def test_get_or_create_biometric_set_state_creates_set(
     client.retrieve_deduplication_set_or_none.return_value = None
     client.can_create_deduplication_set.return_value = True
     client.create_deduplication_set.return_value = {
-        "id": str(biometric_operation.id),
+        "id": str(biometric_operation.rdp.deduplication_id),
         "state": DeduplicationSetState.EMPTY,
     }
     processor = mocker.patch.object(workflow, "BiometricDedupProcessor")

@@ -182,7 +182,7 @@ def test_run_creates_dataset_uploads_and_processes(
     mocker: MockerFixture,
 ) -> None:
     client.retrieve_dataset_or_none.return_value = None
-    client.create_dataset.return_value = {"dataset_id": str(people_operation.id), "status": "pending"}
+    client.create_dataset.return_value = {"dataset_id": str(people_operation.rdp.deduplication_id), "status": "pending"}
     client.create_records.return_value = {"received": 3, "records_count": 3}
 
     run(people_operation)
@@ -204,7 +204,7 @@ def test_run_resumes_pending_dataset_without_creating_a_new_one(people_operation
 
 def test_run_recreates_dataset_that_no_longer_exists(people_operation: RdpOperation, client, run) -> None:
     client.retrieve_dataset_or_none.return_value = None
-    client.create_dataset.return_value = {"dataset_id": str(people_operation.id), "status": "pending"}
+    client.create_dataset.return_value = {"dataset_id": str(people_operation.rdp.deduplication_id), "status": "pending"}
 
     run(people_operation)
 

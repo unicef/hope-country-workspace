@@ -27,7 +27,7 @@ def test_program_route_requires_slug_and_code(biographic_operation: RdpOperation
         remote.program_route(program)
 
 
-def test_make_operation_client_uses_the_operation_id_as_dataset_id(
+def test_make_operation_client_uses_the_rdp_deduplication_id_as_dataset_id(
     biographic_operation: RdpOperation, mocker: MockerFixture
 ) -> None:
     make_client = mocker.patch.object(remote, "make_biographic_client")
@@ -39,7 +39,7 @@ def test_make_operation_client_uses_the_operation_id_as_dataset_id(
     make_client.assert_called_once_with(
         business_area_slug=program.country_office.slug,
         program_code=program.code,
-        dataset_id=biographic_operation.id,
+        dataset_id=biographic_operation.rdp.deduplication_id,
     )
 
 
@@ -60,7 +60,7 @@ def test_retrieve_operation_state(
     retrieve.assert_called_once_with(
         business_area_slug=program.country_office.slug,
         program_code=program.code,
-        dataset_id=biographic_operation.id,
+        dataset_id=biographic_operation.rdp.deduplication_id,
     )
 
 

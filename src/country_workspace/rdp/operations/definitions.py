@@ -1,7 +1,9 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import Any, cast
+from uuid import UUID
 
 from django import forms
 from django.core.serializers.json import DjangoJSONEncoder
@@ -31,7 +33,14 @@ class RdpOperationDefinition:
     is_enabled: Callable[[Program], bool]
     runner: Callable[[RdpOperation], None]
     operation_id_label: str = _("Operation ID")
+    # The id shown under `operation_id_label`.
+    displayed_id: Callable[[RdpOperation], UUID] = attrgetter("id")
     can_retry_while_running: bool = False
+
+
+def _deduplication_id(operation: RdpOperation) -> UUID:
+    """Return the id of the operation's DedupEngine set: its RDP's, shared by the biometric and biographic sets."""
+    return operation.rdp.deduplication_id
 
 
 RDP_OPERATION_DEFINITIONS: dict[str, RdpOperationDefinition] = {
@@ -43,6 +52,7 @@ RDP_OPERATION_DEFINITIONS: dict[str, RdpOperationDefinition] = {
         is_enabled=lambda program: program.biometric_deduplication_enabled,
         runner=run_biometric_deduplication,
         operation_id_label=_("Deduplication set ID"),
+        displayed_id=_deduplication_id,
     ),
     RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION: RdpOperationDefinition(
         operation_type=RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION,
@@ -52,6 +62,7 @@ RDP_OPERATION_DEFINITIONS: dict[str, RdpOperationDefinition] = {
         is_enabled=lambda __: True,
         runner=run_biographic_deduplication,
         operation_id_label=_("Dataset ID"),
+        displayed_id=_deduplication_id,
     ),
     RdpOperation.Type.OCR: RdpOperationDefinition(
         operation_type=RdpOperation.Type.OCR,

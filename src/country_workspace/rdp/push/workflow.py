@@ -13,7 +13,6 @@ from country_workspace.contrib.hope.rdi import HopeApi, HopeRdiResetUnconfirmedE
 from country_workspace.models import AsyncJob, Rdp
 from country_workspace.models.rdp import RdpLogEntryType
 from country_workspace.notifications.signals import rdi_push_completed_signal, rdp_push_status_changed_signal
-from country_workspace.rdp.deduplication.biometric.repository import biometric_operation_for_rdp
 from country_workspace.rdp.deduplication.workflow import schedule_deduplication_approval
 from country_workspace.rdp.exceptions import RdpWorkflowError
 from country_workspace.rdp.operations.repository import has_incomplete_rdp_operations
@@ -56,13 +55,6 @@ def _build_push_ready_callback_token(*, rdp_id: int, push_attempt_id: UUID) -> s
     )
 
 
-def _country_workspace_id_for_rdp(rdp: Rdp) -> str:
-    """Return the stable HOPE workspace identifier for an RDP."""
-    if operation := biometric_operation_for_rdp(rdp=rdp):
-        return str(operation.id)
-    return f"rdp-{rdp.pk}"
-
-
 def _workflow_config_for_rdp(*, rdp: Rdp, imported_by_email: str) -> PushWorkflowConfig:
     """Build push workflow config for an existing RDP."""
     master_detail, pks = rdp_selection(rdp=rdp)
@@ -70,7 +62,8 @@ def _workflow_config_for_rdp(*, rdp: Rdp, imported_by_email: str) -> PushWorkflo
     return {
         "batch_name": rdp.name or str(rdp),
         "co_slug": program.country_office.slug,
-        "country_workspace_id": _country_workspace_id_for_rdp(rdp),
+        # HOPE fetches the RDI's biometric and biographic findings from the DedupEngine sets with this id.
+        "country_workspace_id": str(rdp.deduplication_id),
         "imported_by_email": imported_by_email,
         "master_detail": master_detail,
         "pks": pks,

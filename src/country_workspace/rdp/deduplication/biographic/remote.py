@@ -21,12 +21,12 @@ def program_route(program: Program) -> tuple[str, str]:
 
 @contextmanager
 def make_operation_client(operation: RdpOperation) -> Generator[BiographicClient, None, None]:
-    """Open a DedupEngine client bound to the dataset of an operation, which has the id of the operation."""
+    """Open a DedupEngine client bound to the dataset of an operation, which has the id of its RDP."""
     business_area_slug, program_code = program_route(operation.rdp.program)
     with make_biographic_client(
         business_area_slug=business_area_slug,
         program_code=program_code,
-        dataset_id=operation.id,
+        dataset_id=operation.rdp.deduplication_id,
     ) as client:
         yield client
 
@@ -37,7 +37,7 @@ def retrieve_operation_state(operation: RdpOperation) -> DatasetState | None:
     return retrieve_dataset_state(
         business_area_slug=business_area_slug,
         program_code=program_code,
-        dataset_id=operation.id,
+        dataset_id=operation.rdp.deduplication_id,
     )
 
 

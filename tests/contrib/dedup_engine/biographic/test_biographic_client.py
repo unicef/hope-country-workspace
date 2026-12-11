@@ -16,7 +16,7 @@ from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 
 DATASETS = "https://de/api/biographic/afg/prog/datasets/"
 DATASET_ID = "5f1d3a0e-8c0b-4f5e-9d7a-2b6c1e4a9f10"
-DATASET = f"{DATASETS}{DATASET_ID}/"
+DATASET = f"https://de/api/biographic/datasets/{DATASET_ID}/"
 
 
 @pytest.fixture

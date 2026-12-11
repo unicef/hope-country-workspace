@@ -349,7 +349,7 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
 
             rows.append(
                 {
-                    "operation_id": str(operation.id),
+                    "operation_id": str(definition.displayed_id(operation) if definition else operation.id),
                     "operation_id_label": definition.operation_id_label if definition else _("Operation ID"),
                     "type": operation.get_operation_type_display(),
                     "status": operation.get_status_display(),

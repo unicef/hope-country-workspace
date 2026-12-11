@@ -8,7 +8,7 @@ from country_workspace.rdp.deduplication.biometric import remote
 pytestmark = pytest.mark.django_db
 
 
-def test_make_operation_client_uses_the_operation_id_as_set_id(
+def test_make_operation_client_uses_the_rdp_deduplication_id_as_set_id(
     biometric_operation: RdpOperation, mocker: MockerFixture
 ) -> None:
     make_client = mocker.patch.object(remote, "make_biometric_client")
@@ -18,7 +18,7 @@ def test_make_operation_client_uses_the_operation_id_as_set_id(
 
     make_client.assert_called_once_with(
         biometric_operation.rdp.program.unicef_id,
-        deduplication_set_id=str(biometric_operation.id),
+        deduplication_set_id=str(biometric_operation.rdp.deduplication_id),
     )
 
 
@@ -31,7 +31,7 @@ def test_retrieve_operation_state(
     assert remote.retrieve_operation_state(biometric_operation) == state
     retrieve.assert_called_once_with(
         group_reference_id=biometric_operation.rdp.program.unicef_id,
-        deduplication_set_id=str(biometric_operation.id),
+        deduplication_set_id=str(biometric_operation.rdp.deduplication_id),
     )
 
 

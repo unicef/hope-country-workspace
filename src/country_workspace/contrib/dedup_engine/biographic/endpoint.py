@@ -46,8 +46,7 @@ class Dataset(Endpoint):
 
 
 class Datasets(Endpoint):
-    def dataset(self, dataset_id: EndpointId) -> Dataset:
-        return Dataset(url_join(self.url, str(dataset_id)))
+    """Where a Program's datasets are created."""
 
 
 class Program(Endpoint):
@@ -55,8 +54,13 @@ class Program(Endpoint):
 
 
 class APIRoot(Endpoint):
+    """DedupEngine names a dataset by its id alone; only creating one and deleting the Program name the Program."""
+
     def program(self, business_area_slug: str, program_code: str) -> Program:
         return Program(url_join(self.url, "api", "biographic", business_area_slug, program_code))
 
     def datasets(self, business_area_slug: str, program_code: str) -> Datasets:
         return Datasets(url_join(self.program(business_area_slug, program_code).url, "datasets"))
+
+    def dataset(self, dataset_id: EndpointId) -> Dataset:
+        return Dataset(url_join(self.url, "api", "biographic", "datasets", str(dataset_id)))

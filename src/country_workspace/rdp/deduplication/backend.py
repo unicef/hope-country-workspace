@@ -22,7 +22,7 @@ class DeduplicationBackend:
     """DedupEngine-specific behaviour of one deduplication operation type.
 
     Biometric and biographic deduplication are sibling implementations of this contract.
-    The remote set of an operation is addressed by the operation id in both, so the generic RDP lifecycle
+    The remote set of an operation is addressed by its RDP's `deduplication_id` in both, so the generic RDP lifecycle
     (cancel, clean, push) only deals with operations. What differs between the types is declared here:
     how to reach DedupEngine and which remote states allow which step. The shared rules built on top of
     those declarations are the methods below.

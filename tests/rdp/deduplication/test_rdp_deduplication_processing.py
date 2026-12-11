@@ -103,7 +103,7 @@ def _get_or_create(operation: RdpOperation, mocker: MockerFixture, **overrides):
     arguments = {
         "label": "set",
         "retrieve": mocker.Mock(return_value=None),
-        "create": mocker.Mock(return_value={"id": str(operation.id)}),
+        "create": mocker.Mock(return_value={"id": str(operation.rdp.deduplication_id)}),
         "remote_id": lambda payload: payload["id"],
         "has_input": lambda: True,
         "no_input_error": {"message": "nothing to send"},
@@ -132,7 +132,7 @@ def test_get_or_create_creates_the_set_with_the_callback(
 
     payload, arguments = _get_or_create(biometric_operation, mocker, before_create=before_create)
 
-    assert payload == {"id": str(biometric_operation.id)}
+    assert payload == {"id": str(biometric_operation.rdp.deduplication_id)}
     before_create.assert_called_once_with()
     callback_url.assert_called_once_with(operation_id=biometric_operation.id)
     arguments["create"].assert_called_once_with("https://cb")
@@ -167,8 +167,9 @@ def test_get_or_create_rejects_an_id_mismatch(
     biometric_operation: RdpOperation, mocker: MockerFixture, callback_url
 ) -> None:
     other = str(uuid4())
+    expected = biometric_operation.rdp.deduplication_id
 
-    with pytest.raises(RemoteError, match=rf"dataset id mismatch: expected={biometric_operation.id}, got='{other}'"):
+    with pytest.raises(RemoteError, match=rf"dataset id mismatch: expected={expected}, got='{other}'"):
         _get_or_create(
             biometric_operation,
             mocker,

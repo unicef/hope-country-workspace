@@ -40,7 +40,7 @@ class Client(BaseClient):
     def dataset_endpoint(self) -> endpoint.Dataset:
         if not self.dataset_id:
             raise RemoteError("DedupEngine: dataset_id is not set")
-        return self.datasets_endpoint.dataset(self.dataset_id)
+        return self.api_root.dataset(self.dataset_id)
 
     def create_dataset(self, notification_url: str | None = None) -> response.Dataset:
         collection = resource.DatasetCollection(self.session, self.datasets_endpoint)

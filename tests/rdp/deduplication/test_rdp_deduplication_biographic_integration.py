@@ -57,9 +57,9 @@ def datasets(operation: RdpOperation) -> str:
 
 
 @pytest.fixture
-def dataset(datasets: str, operation: RdpOperation) -> str:
-    """The DedupEngine dataset of the operation: it has the id of the operation."""
-    return f"{datasets}{operation.id}/"
+def dataset(operation: RdpOperation) -> str:
+    """The DedupEngine dataset of the operation: it has the id of the operation, and needs no program in its path."""
+    return f"{HDE}/api/biographic/datasets/{operation.rdp.deduplication_id}/"
 
 
 def _finding(individual: Individual, matched: Individual, scope: str = "batch") -> dict:
@@ -88,15 +88,15 @@ def test_biographic_deduplication_from_run_to_approval(
 ) -> None:
     rdp, individuals = people_rdp
     hde.get(dataset, status=404)
-    hde.post(datasets, json={"dataset_id": str(operation.id), "status": "pending"}, status=201)
+    hde.post(datasets, json={"dataset_id": str(operation.rdp.deduplication_id), "status": "pending"}, status=201)
     hde.post(f"{dataset}records/", json={"received": 3, "records_count": 3})
-    hde.post(f"{dataset}process/", json={"dataset_id": str(operation.id), "status": "indexing"})
+    hde.post(f"{dataset}process/", json={"dataset_id": str(operation.rdp.deduplication_id), "status": "indexing"})
 
     run_biographic_deduplication(operation)
 
     assert hde.calls[0].request.url == dataset
     created = json.loads(hde.calls[1].request.body)
-    assert created["dataset_id"] == str(operation.id)
+    assert created["dataset_id"] == str(operation.rdp.deduplication_id)
     assert created["notify"] is True
     assert created["notification_url"].startswith("https://cw.example.org/")
     uploaded = json.loads(hde.calls[2].request.body)["records"]
@@ -130,7 +130,7 @@ def test_biographic_deduplication_from_run_to_approval(
     assert list(checked) == [operation]
 
     # Pushed to HOPE: the dataset becomes the population later RDPs are checked against.
-    hde.post(f"{dataset}approve/", json={"dataset_id": str(operation.id), "status": "approved"})
+    hde.post(f"{dataset}approve/", json={"dataset_id": str(operation.rdp.deduplication_id), "status": "approved"})
     BIOGRAPHIC_BACKEND.approve(operation)
     operation.refresh_from_db()
     assert operation.log[-1]["result"] == {"success": True}
@@ -154,7 +154,7 @@ def test_biographic_deduplication_cancellation_rejects_the_dataset(
 
     rdp.status = Rdp.PushStatus.CANCELLED
     rdp.save(update_fields=["status"])
-    hde.post(f"{dataset}reject/", json={"dataset_id": str(operation.id), "status": "rejected"})
+    hde.post(f"{dataset}reject/", json={"dataset_id": str(operation.rdp.deduplication_id), "status": "rejected"})
     job = mocker.MagicMock(config={"rdp_id": rdp.pk, "operation_ids": [str(operation.id)]})
 
     assert reject_cancelled_rdp_set_core(job) == {"rdp_id": rdp.pk}
@@ -214,7 +214,7 @@ def test_schedule_deduplication_approval_reaches_dedupengine(
     mocker,
 ) -> None:
     RdpOperation.objects.filter(pk=operation.pk).update(status=RdpOperation.Status.SUCCESS)
-    hde.post(f"{dataset}approve/", json={"dataset_id": str(operation.id), "status": "approved"})
+    hde.post(f"{dataset}approve/", json={"dataset_id": str(operation.rdp.deduplication_id), "status": "approved"})
     on_commit = mocker.patch("country_workspace.rdp.deduplication.workflow.transaction.on_commit")
 
     schedule_deduplication_approval(operation.rdp)
