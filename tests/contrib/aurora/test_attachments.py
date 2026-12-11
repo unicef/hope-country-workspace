@@ -8,7 +8,15 @@ import openpyxl
 from PIL import Image
 from pytest_mock import MockerFixture
 
-from country_workspace.contrib.aurora.attachments import XLSX_MIMETYPE, decode_file, extract_files, guess_mimetype
+from country_workspace.contrib.aurora.attachments import (
+    XLSX_MIMETYPE,
+    FilesByPk,
+    decode_file,
+    extract_files,
+    guess_mimetype,
+    overlay_files,
+)
+from country_workspace.exceptions import RemoteError
 from country_workspace.services.hope_blob import _attachment_extension
 from country_workspace.utils.flex_files import FlexFileContent
 
@@ -175,3 +183,63 @@ def test_decoded_account_attachment_is_accepted_by_hope(mocker: MockerFixture, c
     )
 
     assert _attachment_extension(mocker.MagicMock(pk=1), "bank_attachments", flex_file) == expected
+
+
+def test_overlay_files_replaces_inline_files_with_markers() -> None:
+    data = {
+        "name": "Alice",
+        "photo": "b64-photo",
+        "scans": ["b64-1", "b64-2"],
+        "individuals": [{"name": "Bob", "photo": "b64-bob"}, {"name": "Eve"}],
+    }
+    marked = {"photo": "m:photo", "scans": ["m:scans.0", ""], "individuals": [{"photo": "m:bob"}, {}]}
+
+    assert overlay_files(data, marked) == {
+        "name": "Alice",
+        "photo": "m:photo",
+        "scans": ["m:scans.0", ""],
+        "individuals": [{"name": "Bob", "photo": "m:bob"}, {"name": "Eve"}],
+    }
+    assert data["photo"] == "b64-photo"
+
+
+def test_overlay_files_keeps_extra_items_and_adds_missing_keys() -> None:
+    assert overlay_files({"items": [{"a": 1}, {"a": 2}]}, {"items": [{"f": "m"}], "doc": "m:doc"}) == {
+        "items": [{"a": 1, "f": "m"}, {"a": 2}],
+        "doc": "m:doc",
+    }
+    assert overlay_files({"items": []}, {"items": [{"f": "m"}]}) == {"items": [{"f": "m"}]}
+
+
+def test_files_by_pk_walks_both_streams_in_pk_order() -> None:
+    files = FilesByPk(iter([{"pk": 1, "files": {"a": "1"}}, {"pk": 3, "files": {"a": "3"}}, {"pk": 4, "files": None}]))
+
+    assert files.get(1) == {"a": "1"}
+    assert files.get(2) == {}
+    assert files.get("3") == {"a": "3"}
+    assert files.get(4) == {}
+    assert files.get(5) == {}
+    assert files.get(None) == {}
+
+
+def test_files_by_pk_skips_files_of_records_missing_from_the_records_stream() -> None:
+    files = FilesByPk(
+        iter([{"pk": 1, "files": {"a": "1"}}, {"pk": 2, "files": {"a": "2"}}, {"pk": 5, "files": {"a": "5"}}])
+    )
+
+    assert files.get(5) == {"a": "5"}
+
+
+def test_files_by_pk_gives_up_when_aurora_cannot_serve_files(mocker: MockerFixture) -> None:
+    logger = mocker.patch("country_workspace.contrib.aurora.attachments.logger")
+
+    def stream():
+        yield {"pk": 1, "files": {"a": "1"}}
+        raise RemoteError("500")
+
+    files = FilesByPk(stream(), registration=29)
+
+    assert files.get(1) == {"a": "1"}
+    assert files.get(2) is None
+    assert files.get(3) is None
+    logger.warning.assert_called_once()

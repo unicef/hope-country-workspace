@@ -9,7 +9,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from country_workspace.workspaces.admin.cleaners.validate import create_validation_jobs
-from country_workspace.contrib.aurora.attachments import extract_files
+from country_workspace.contrib.aurora.attachments import FilesByPk, extract_files, overlay_files
 from country_workspace.contrib.aurora.client import AuroraClient
 from country_workspace.contrib.aurora.crypto import decrypt_payload, merge
 from country_workspace.contrib.aurora.models import Registration
@@ -54,12 +54,16 @@ def _load_rsa_private_key(registration_reference_pk: str, program: Program) -> s
     return (registration.rsa_private_key or "").strip()
 
 
-def prepare_record(record: Mapping[str, Any], private_key: str) -> PreparedRecord:
+def prepare_record(
+    record: Mapping[str, Any], private_key: str, files: Mapping[str, Any] | None = None
+) -> PreparedRecord:
     """Return the record with its plaintext data under ``fields``, and its files.
 
-    Files of an encrypted record are replaced by pending markers and returned
-    apart, so that they are stored as FlexFiles once the record exists. Files
-    of a ``ser=full`` record cannot be told apart from fields and stay inline.
+    Files are replaced by pending markers and returned apart, so that they are
+    stored as FlexFiles once the record exists. An encrypted record carries its
+    files in its payload. A ``ser=full`` record has them merged into its data,
+    where only `files` (its ``ser=files`` record) tells them apart from fields:
+    without it they stay inline.
     """
     result = dict(record)
 
@@ -88,8 +92,12 @@ def prepare_record(record: Mapping[str, Any], private_key: str) -> PreparedRecor
         if isinstance(data, Mapping) and "Forbidden" in data:
             msg = f"Record {result.get('pk')}: Aurora refused to return merged data ({data.get('Forbidden')})"
             raise ImportError(msg)
-        result["fields"] = data
-        return PreparedRecord(result, {})
+        if not files:
+            result["fields"] = data
+            return PreparedRecord(result, {})
+        marked_files, contents = extract_files(files, record_id=result.get("pk"))
+        result["fields"] = overlay_files(data, marked_files)
+        return PreparedRecord(result, contents)
 
     return PreparedRecord(result, {})
 
@@ -118,9 +126,17 @@ def import_data(job: AsyncJob) -> ImportResult:
     total_people = 0
     total_households = 0
     client = AuroraClient()
-    for result in client.get(f"registration/{config['registration_reference_pk']}/records/", params={"ser": ser}):
+    path = f"registration/{config['registration_reference_pk']}/records/"
+    # ser=full merges files into the data: fetch them apart to tell them from fields
+    files_by_pk = (
+        None
+        if private_key
+        else FilesByPk(client.get(path, params={"ser": "files"}), registration=config["registration_reference_pk"])
+    )
+    for result in client.get(path, params={"ser": ser}):
         job.ensure_not_cancelled(refresh=True)
-        imported = import_result(batch, result, config, private_key=private_key)
+        files = files_by_pk.get(result.get("pk")) if files_by_pk else None
+        imported = import_result(batch, result, config, private_key=private_key, files=files)
         total_people += imported.people
         total_households += imported.households
 
@@ -161,6 +177,7 @@ def import_result(
     config: Config,
     *,
     private_key: str = "",
+    files: Mapping[str, Any] | None = None,
 ) -> ImportResult:
     people_counter = 0
     household_counter = 0
@@ -179,17 +196,17 @@ def import_result(
             return ImportResult(people=0)
 
         with transaction.atomic():
-            record, files = prepare_record(result, private_key)
+            record, contents = prepare_record(result, private_key, files)
             if config.get("master_detail"):
                 created_households, created_individuals = create_household_and_individuals(
-                    batch, record, config, files=files
+                    batch, record, config, files=contents
                 )
                 household_counter += created_households
                 people_counter += created_individuals
             else:
                 epoch_ms = int(batch.import_date.timestamp() * 1000)
                 originating_id = get_aurora_originating_id(record["pk"], epoch=epoch_ms)
-                create_individual(batch, record, config, originating_id, files=files)
+                create_individual(batch, record, config, originating_id, files=contents)
                 people_counter += 1
             last_successful_id = current_id
     except Exception as e:
