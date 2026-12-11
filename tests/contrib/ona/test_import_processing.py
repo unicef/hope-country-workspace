@@ -3,6 +3,7 @@ from unittest.mock import ANY
 
 import pytest
 from django import forms
+from flags.state import disable_flag, enable_flag
 from pytest_mock import MockerFixture
 from testutils.factories import BatchFactory, DataCheckerFactory, MappingImporterFactory, ProgramFactory
 
@@ -44,6 +45,16 @@ def job(mocker: MockerFixture, config: Config):
     job.program.country_office = mocker.MagicMock()
     job.owner = mocker.MagicMock()
     return job
+
+
+@pytest.fixture(autouse=True)
+def ona_import_enabled() -> bool:
+    return True
+
+
+@pytest.fixture(autouse=True)
+def ona_import_flag(db, ona_import_enabled: bool) -> None:
+    (enable_flag if ona_import_enabled else disable_flag)("ONA_IMPORT")
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +135,18 @@ def test_import_data_requires_form_id(job, config: Config) -> None:
 
     with pytest.raises(ImportError, match="form_id is required"):
         import_data(job)
+
+
+@pytest.mark.parametrize("ona_import_enabled", [False])
+def test_import_data_fails_when_disabled(mocker: MockerFixture, job) -> None:
+    create_batch = mocker.patch("country_workspace.contrib.ona.import_processing.Batch.objects.create")
+    client = mocker.patch("country_workspace.contrib.ona.import_processing.OnaClient")
+
+    with pytest.raises(ImportError, match="ONA / INFORM import is disabled"):
+        import_data(job)
+
+    create_batch.assert_not_called()
+    client.assert_not_called()
 
 
 @pytest.mark.parametrize(

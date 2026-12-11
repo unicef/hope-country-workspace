@@ -14,6 +14,10 @@ It does not push data directly to HOPE.
 
 ## Configuration
 
+The global `ONA_IMPORT` feature flag is disabled by default. In Django Admin, use a `boolean` condition (`True` to enable, `False` to disable) to show or hide the **ONA / INFORM** tab on the Import Data page without restarting Country Workspace.
+
+While the flag is disabled, a queued ONA import job, including a timeboxed continuation, fails before it fetches anything, and its batch stays in progress. Enable the flag and re-queue the job to resume from the saved cursor. Reprocessing an existing ONA batch does not call ONA and works with the flag disabled.
+
 The connector uses the following ONA / INFORM settings:
 
 - `ONA_API_TOKEN` — ONA API access token.

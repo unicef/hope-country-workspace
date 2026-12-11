@@ -8,6 +8,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from constance import config as constance_config
+from flags.state import flag_enabled
 from country_workspace.contrib.ona.attachments import download_attachments
 from country_workspace.contrib.ona.client import OnaClient
 from country_workspace.contrib.ona.transformers import (
@@ -96,6 +97,10 @@ def import_data(job: AsyncJob) -> ImportResult:
     config: Config = job.config
 
     job.ensure_not_cancelled(refresh=True)
+
+    # Checked here too: jobs queued, or continuations scheduled, before the flag was disabled.
+    if not flag_enabled("ONA_IMPORT"):
+        raise ImportError("ONA / INFORM import is disabled.")
 
     if not config.get("form_id"):
         raise ImportError("form_id is required for ONA import")

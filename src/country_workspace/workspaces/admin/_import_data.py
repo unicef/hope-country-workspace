@@ -9,6 +9,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonRes
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+from flags.state import flag_enabled
 from strategy_field.utils import fqn
 
 from country_workspace.contrib.aurora.forms import ImportAuroraForm
@@ -105,8 +106,9 @@ class ImportDataMixin:
                 program=program,
                 load_choices=False,
             ),
-            "ona": ImportOnaForm(prefix="ona", program=program, load_choices=False),
         }
+        if flag_enabled("ONA_IMPORT"):
+            forms["ona"] = ImportOnaForm(prefix="ona", program=program, load_choices=False)
 
         if request.method == "POST" and (tab := request.POST.get("_selected_tab")) in forms:
             forms[tab] = getattr(self, f"import_{tab}")(request, program)
@@ -135,6 +137,8 @@ class ImportDataMixin:
                 {"error": _("Please set country iso code for office to use Kobo import")},
                 status=400,
             )
+        if source == "ona" and not flag_enabled("ONA_IMPORT"):
+            return JsonResponse({"error": _("ONA / INFORM import is disabled.")}, status=404)
         try:
             if source == "kobo":
                 choices = get_kobo_project_choices(kobo_country_code)
