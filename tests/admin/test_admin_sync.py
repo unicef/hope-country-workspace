@@ -16,11 +16,14 @@ from country_workspace.admin.sync import (
     TargetArgs,
 )
 from country_workspace.contrib.aurora.models import Project
+from country_workspace.contrib.hope.exceptions import HopeSyncError
 from country_workspace.models import Office, Program, Country, AreaType, Area
 
 if TYPE_CHECKING:
     from django_webtest.pytest_plugin import MixinWithInstanceVariables
+
     from testutils.types import CWTestApp
+
     from country_workspace.models import User
 
 
@@ -70,6 +73,7 @@ def test_admin_sync(
         if not delta_sync
         else f"admin:{admin_app}_{model._meta.model_name}_sync_delta"
     )
+
     expected_text = (
         "Synchronization is scheduled."
         if not delta_sync
@@ -80,7 +84,6 @@ def test_admin_sync(
         )
     )
     expected_level = messages.SUCCESS if not delta_sync or scenario == "success" else messages.ERROR
-
     response = app.get(reverse(url_name))
 
     assert response.status_code == 302
@@ -88,6 +91,17 @@ def test_admin_sync(
     cfg = mock_run.call_args.kwargs["config"]
     assert all(target.get("args", {}).get("delta_sync", False) is delta_sync for target in cfg["targets"])
     mock_msg.assert_called_once_with(mocker.ANY, expected_text, level=expected_level)
+
+
+def test_admin_sync_delta_hope_sync_error(app: "CWTestApp", mocker: MockerFixture) -> None:
+    error = "Program type mismatch: Program has existing data."
+    mocker.patch("country_workspace.admin.sync.run_sync", side_effect=HopeSyncError(error))
+    mock_msg = mocker.patch.object(SyncAdminMixin, "message_user")
+
+    response = app.get(reverse("admin:country_workspace_program_sync_delta"))
+
+    assert response.status_code == 302
+    mock_msg.assert_called_once_with(mocker.ANY, error, level=messages.ERROR)
 
 
 @pytest.mark.parametrize(
@@ -111,7 +125,6 @@ def test_run_sync_invokes_correct_handler(
 ) -> None:
     handler_path = TARGET_TO_HANDLER_PATH_MAPPING[target]
     handler_mock = mocker.patch(handler_path)
-
     result = run_sync(
         SyncAdminConfig(
             targets=[
