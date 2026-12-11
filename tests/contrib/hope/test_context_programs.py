@@ -3,9 +3,9 @@ from typing import Any
 
 import pytest
 from constance.test import override_config
+from hope_flex_fields.models import DataChecker
 from pytest_mock import MockType, MockerFixture
 from strategy_field.utils import fqn
-
 from country_workspace.contrib.hope.client import HopeClient
 from country_workspace.contrib.hope.constants import (
     HOUSEHOLD_CHECKER_NAME,
@@ -44,7 +44,6 @@ from testutils.factories import (
     RdpFactory,
 )
 
-
 pytestmark = pytest.mark.django_db
 
 
@@ -67,7 +66,6 @@ def test_get_default_checkers(mocker: MockerFixture) -> None:
     dc = mocker.patch("country_workspace.contrib.hope.sync.context_programs.DataChecker")
 
     assert get_default_checkers().keys() == {"hh", "ind", "ppl"}
-
     assert set(dc.objects.filter.call_args.kwargs["name__in"]) == {
         HOUSEHOLD_CHECKER_NAME,
         INDIVIDUAL_CHECKER_NAME,
@@ -114,7 +112,6 @@ def test_sync_offices(
     )
 
     sync_offices(delta_sync)
-
     make_m2m_hook_mock.assert_called_once_with()
     sync_entity_mock.assert_called_once_with(
         SyncConfig(
@@ -138,7 +135,6 @@ def test_sync_beneficiary_groups(
     delta_sync: bool,
 ) -> None:
     sync_beneficiary_groups(delta_sync)
-
     sync_entity_mock.assert_called_once_with(
         SyncConfig(
             model=BeneficiaryGroup,
@@ -170,7 +166,6 @@ def test_get_should_process_program(
 ) -> None:
     record = {"status": status, "business_area_code": business_area_code}
     office = None if office_code is None else mocker.Mock(code=office_code)
-
     program_is_not_finished = status in (Program.ACTIVE, Program.DRAFT)
     office_matches = office is None or office.code == business_area_code
 
@@ -180,7 +175,6 @@ def test_get_should_process_program(
 
 def test_prepare_program_defaults_office_not_found(mocker: MockerFixture) -> None:
     mocker.patch.object(Office.objects, "get", side_effect=Office.DoesNotExist)
-
     with pytest.raises(SkipRecordError):
         prepare_program_defaults({"business_area_code": "code"})
 
@@ -206,7 +200,6 @@ def test_prepare_program_defaults_beneficiary_group_not_found(mocker: MockerFixt
 def test_prepare_program_defaults_invalid_flag(mocker: MockerFixture, record: dict[str, Any]) -> None:
     mocker.patch.object(Office.objects, "get")
     mocker.patch.object(BeneficiaryGroup.objects, "get")
-
     with pytest.raises(HopeSyncError, match="Missing or invalid is_social_worker_program value"):
         prepare_program_defaults({"business_area_code": "code", "beneficiary_group": "group", **record})
 
@@ -227,7 +220,6 @@ def test_prepare_program_defaults_all_found(mocker: MockerFixture, is_social_wor
         "start_date": (start_date := "2024-05-01"),
         "status": (status := "status"),
     }
-
     assert prepare_program_defaults(record) == {
         "biometric_deduplication_enabled": dedup_enabled,
         "beneficiary_group": get_group_mock.return_value,
@@ -325,7 +317,6 @@ def test_post_process_program_checkers(
 ) -> None:
     mocker.patch("country_workspace.contrib.hope.sync.context_programs.get_default_checkers", return_value=checkers)
     mocker.patch("country_workspace.contrib.hope.sync.context_programs.get_default_ignored_fields", return_value=None)
-
     program = mocker.Mock()
     program.is_social_worker_program = is_social_worker_program
 
@@ -335,7 +326,6 @@ def test_post_process_program_checkers(
     should_save = created and checkers_set
 
     post_process_program(program, created)
-
     if created:
         assert program.household_checker == household_checker
         assert program.individual_checker == individual_checker
@@ -347,7 +337,6 @@ def test_post_process_program_checkers(
 
 def test_post_process_program_sets_ignored_fields_on_creation(mocker: MockerFixture) -> None:
     mocker.patch("country_workspace.contrib.hope.sync.context_programs.get_default_checkers", return_value={})
-
     with override_config(
         KOBO_HH_FIELDS_TO_IGNORE="hh_field1, hh_field2",
         AURORA_HH_FIELDS_TO_IGNORE="",
@@ -360,7 +349,6 @@ def test_post_process_program_sets_ignored_fields_on_creation(mocker: MockerFixt
         program.is_social_worker_program = False
 
         post_process_program(program, created=True)
-
         assert program.hh_alien_columns_to_ignore == "hh_field1\nhh_field2"
         assert program.ind_alien_columns_to_ignore == "ind_field1"
         program.save.assert_called_once()
@@ -372,7 +360,6 @@ def test_post_process_program_sets_ignored_fields_on_creation(mocker: MockerFixt
 
 def test_post_process_program_does_not_set_ignored_fields_when_not_created(mocker: MockerFixture) -> None:
     mocker.patch("country_workspace.contrib.hope.sync.context_programs.get_default_checkers", return_value={})
-
     with override_config(
         KOBO_HH_FIELDS_TO_IGNORE="hh_field1",
         AURORA_HH_FIELDS_TO_IGNORE="",
@@ -406,9 +393,7 @@ def test_sync_programs(
     post_process_program_mock = mocker.patch(
         "country_workspace.contrib.hope.sync.context_programs.post_process_program"
     )
-
     sync_programs(delta_sync, office)
-
     sync_entity_mock.assert_called_once_with(
         SyncConfig(
             model=Program,
@@ -439,8 +424,7 @@ def test_sync_programs_changes_empty_program_type(
         AsyncJobFactory(program=program, type=AsyncJob.JobType.TASK, action=fqn(clean_program_data))
     DataCheckerFactory(name=HOUSEHOLD_CHECKER_NAME)
     DataCheckerFactory(name=INDIVIDUAL_CHECKER_NAME if is_social_worker_program else PEOPLE_CHECKER_NAME)
-    household_checker_id = program.household_checker_id
-    individual_checker_id = program.individual_checker_id
+    checker_ids = {program.household_checker_id, program.individual_checker_id} - {None}
     record = {
         "id": program.hope_id,
         "beneficiary_group": program.beneficiary_group.hope_id,
@@ -455,14 +439,14 @@ def test_sync_programs_changes_empty_program_type(
     }
     hope_client.get.return_value = iter([record])
     mocker.patch("country_workspace.contrib.hope.sync.base.HopeClient", return_value=hope_client)
-
     assert sync_programs() == {"add": 0, "upd": 1, "errors": []}
 
     program.refresh_from_db()
     assert program.is_social_worker_program is (not is_social_worker_program)
-    assert program.individual_checker_id == individual_checker_id
+    assert program.individual_checker_id is None
     assert program.name == record["name"]
-    assert program.household_checker_id == household_checker_id
+    assert program.household_checker_id is None
+    assert DataChecker.objects.filter(pk__in=checker_ids).count() == len(checker_ids)
     assert program.ind_alien_columns_to_ignore == "custom_field"
 
 
@@ -508,8 +492,8 @@ def test_sync_programs_rejects_type_change_and_continues(
         is_social_worker_program=not is_social_worker_program,
     )
     BatchFactory(program=other)
-    original_checker_id = program.individual_checker_id
-    other_checker_id = other.individual_checker_id
+    original_checker_ids = program.household_checker_id, program.individual_checker_id
+    other_checker_ids = other.household_checker_id, other.individual_checker_id
     original_name = program.name
     updated_name = f"{other.name} updated"
     record = {
@@ -532,15 +516,13 @@ def test_sync_programs_rejects_type_change_and_continues(
         ]
     )
     mocker.patch("country_workspace.contrib.hope.sync.base.HopeClient", return_value=hope_client)
-
     with pytest.raises(HopeSyncError, match=f"Failed to sync DB record '{program.hope_id}': Program type mismatch"):
         sync_programs()
-
     program.refresh_from_db()
     other.refresh_from_db()
     assert (program.name, program.is_social_worker_program) == (original_name, is_social_worker_program)
-    assert program.individual_checker_id == original_checker_id
-    assert other.individual_checker_id == other_checker_id
+    assert (program.household_checker_id, program.individual_checker_id) == original_checker_ids
+    assert (other.household_checker_id, other.individual_checker_id) == other_checker_ids
     assert other.name == updated_name
     assert Program.objects.get(hope_id="new-program").is_social_worker_program is (not is_social_worker_program)
 
@@ -561,7 +543,6 @@ def test_make_office_countries_m2m_hook(
     expect_pks: set[int] | None,
 ) -> None:
     iso2_to_pk = {"AA": 11, "BB": 22}
-
     mocker.patch(
         "country_workspace.contrib.hope.sync.context_programs.Country.objects.values_list",
         return_value=list(iso2_to_pk.items()),
@@ -579,7 +560,6 @@ def test_make_office_countries_m2m_hook(
         return
 
     office.countries.clear.assert_not_called()
-
     if expect_pks is None:
         office.countries.set.assert_not_called()
         return
