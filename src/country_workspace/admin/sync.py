@@ -11,6 +11,7 @@ from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
 from strategy_field.utils import fqn
 
+from country_workspace.contrib.hope.exceptions import HopeSyncError
 from country_workspace.models import AsyncJob
 
 
@@ -67,7 +68,11 @@ class SyncAdminMixin(ExtraButtonsMixin):
         config = SyncAdminConfig(
             targets=[TargetConfig(**config, args=TargetArgs(delta_sync=True)) for config in self.sync_config["targets"]]
         )
-        totals = run_sync(config=config)
+        try:
+            totals = run_sync(config=config)
+        except HopeSyncError as e:
+            self.message_user(request, str(e), level=messages.ERROR)
+            return
 
         if errors := reduce(add, (t["errors"] for t in totals.values() if t)):
             self.message_user(request, " | ".join(errors), level=messages.ERROR)
