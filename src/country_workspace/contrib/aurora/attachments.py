@@ -1,8 +1,10 @@
-"""Turn the files of an encrypted Aurora record into FlexFiles.
+"""Turn the files of an Aurora record into FlexFiles.
 
 Aurora stores the files of a registration apart from its fields: the ``files``
-part of a ``ser=encrypted`` payload mirrors the nesting of ``fields`` and holds
-the base64 content of every uploaded file, with no file name or mimetype.
+of a record mirror the nesting of its ``fields`` and hold the base64 content of
+every uploaded file, with no file name or mimetype. They come as the ``files``
+part of a ``ser=encrypted`` payload, or from ``ser=files`` for a registration
+that is not encrypted.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import logging
 import mimetypes
 import zipfile
 from base64 import b64decode
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from hope_flex_fields.references import DEFAULT_MIMETYPE
@@ -107,3 +109,59 @@ def extract_files(
 
     marked = {key: mark(value, (str(key),)) for key, value in files.items()}
     return marked, contents
+
+
+def overlay_files(data: Any, marked: Any) -> Any:
+    """Return `data` with the values of `marked` (from :func:`extract_files`) put at the same paths.
+
+    `data` is Aurora's merged data, where files sit inline as base64: each one is
+    replaced by its marker, and every other value is kept. Lists are matched by
+    index, so repeated groups and multi-file answers keep their order.
+    """
+    if isinstance(marked, Mapping) and isinstance(data, Mapping):
+        result = dict(data)
+        for key, value in marked.items():
+            result[key] = overlay_files(data[key], value) if key in data else value
+        return result
+    if isinstance(marked, list) and isinstance(data, list):
+        overlaid = [
+            overlay_files(data[index], value) if index < len(data) else value for index, value in enumerate(marked)
+        ]
+        return overlaid + data[len(marked) :]
+    return marked
+
+
+class FilesByPk:
+    """Find the ``ser=files`` record of each ``ser=full`` record of a registration.
+
+    Aurora serves both ordered by pk, so the files stream is walked forward
+    alongside the records, one page at a time. A record added or deleted between
+    the two requests just has no files. A failure to fetch the files (a
+    `RemoteError` from the client) is raised from :meth:`get`, so the import
+    stops before the record and the remaining ones are retried on the next run.
+    """
+
+    def __init__(self, records: Iterable[Mapping[str, Any]]) -> None:
+        self._records: Iterator[Mapping[str, Any]] = iter(records)
+        self._pending: Mapping[str, Any] | None = None
+
+    def get(self, pk: Any) -> dict[str, Any]:
+        """Return the files of record `pk`, or `{}` when it has none."""
+        try:
+            target = int(pk)
+        except (TypeError, ValueError):
+            return {}
+        while (record := self._next()) is not None:
+            current = int(record["pk"])
+            if current > target:
+                return {}
+            self._pending = None
+            if current == target:
+                files = record.get("files")
+                return dict(files) if isinstance(files, Mapping) else {}
+        return {}
+
+    def _next(self) -> Mapping[str, Any] | None:
+        if self._pending is None:
+            self._pending = next(self._records, None)
+        return self._pending

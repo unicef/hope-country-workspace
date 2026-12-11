@@ -17,11 +17,12 @@ from country_workspace.contrib.aurora.import_processing import (
     prepare_record,
     _validation_queryset,
 )
+from country_workspace.exceptions import RemoteError
 from country_workspace.models import AsyncJob, FlexFieldFile
 from country_workspace.utils.flex_files import FlexFileContent
 from country_workspace.models.jobs import GracefulJobCancellationError
 from country_workspace.utils.import_flow import records
-from tests.contrib.aurora.test_attachments import PNG, _b64
+from tests.contrib.aurora.test_attachments import PDF, PNG, _b64
 from tests.contrib.aurora.test_crypto import PRIVATE, _encrypt_fields
 from tests.extras.testutils.factories.aurora import RegistrationFactory
 from tests.extras.testutils.factories.program import ProgramFactory
@@ -134,8 +135,8 @@ def test_import_data_calls_client_and_aggregates(
     client_cls.return_value.get.assert_called_once_with(
         f"registration/{config['registration_reference_pk']}/records/", params={"ser": "encrypted"}
     )
-    import_result_mock.assert_any_call(batch, {"pk": "5"}, job.config, private_key=PRIVATE.decode())
-    import_result_mock.assert_any_call(batch, {"pk": "6"}, job.config, private_key=PRIVATE.decode())
+    import_result_mock.assert_any_call(batch, {"pk": "5"}, job.config, private_key=PRIVATE.decode(), files=None)
+    import_result_mock.assert_any_call(batch, {"pk": "6"}, job.config, private_key=PRIVATE.decode(), files=None)
     postprocessing.assert_called_once_with(
         batch,
         household_transformer_id=None,
@@ -221,13 +222,16 @@ def test_import_data_requests_full_serializer_without_private_key(
     mocker.patch("country_workspace.contrib.aurora.import_processing.Batch")
     client_cls = mocker.patch("country_workspace.contrib.aurora.import_processing.AuroraClient")
     client_cls.return_value.get.return_value = []
+    client_cls.return_value.retrieve.return_value = {"encrypt_data": False}
     mocker.patch("country_workspace.contrib.aurora.import_processing.run_batch_postprocessing")
 
     import_data(job)
 
-    client_cls.return_value.get.assert_called_once_with(
-        f"registration/{config['registration_reference_pk']}/records/", params={"ser": "full"}
-    )
+    path = f"registration/{config['registration_reference_pk']}/records/"
+    assert client_cls.return_value.get.call_args_list == [
+        mocker.call(path, params={"ser": "files"}),
+        mocker.call(path, params={"ser": "full"}),
+    ]
 
 
 @pytest.mark.django_db
@@ -245,13 +249,16 @@ def test_import_data_ignores_private_key_from_other_program(
     mocker.patch("country_workspace.contrib.aurora.import_processing.Batch")
     client_cls = mocker.patch("country_workspace.contrib.aurora.import_processing.AuroraClient")
     client_cls.return_value.get.return_value = []
+    client_cls.return_value.retrieve.return_value = {"encrypt_data": False}
     mocker.patch("country_workspace.contrib.aurora.import_processing.run_batch_postprocessing")
 
     import_data(job)
 
-    client_cls.return_value.get.assert_called_once_with(
-        f"registration/{config['registration_reference_pk']}/records/", params={"ser": "full"}
-    )
+    path = f"registration/{config['registration_reference_pk']}/records/"
+    assert client_cls.return_value.get.call_args_list == [
+        mocker.call(path, params={"ser": "files"}),
+        mocker.call(path, params={"ser": "full"}),
+    ]
 
 
 @pytest.mark.django_db
@@ -413,6 +420,36 @@ def test_prepare_record_raises_when_decryption_fails(mocker: MockerFixture) -> N
         prepare_record(record, PRIVATE.decode())
 
     assert isinstance(exc_info.value.__cause__, ValueError)
+
+
+def test_prepare_record_sets_files_of_merged_data_aside() -> None:
+    data = {
+        "given_name_i_c": "Alice",
+        "photo_i_c": _b64(PNG),
+        "individuals": [{"name": "Bob"}, {"name": "Eve", "id_card": _b64(PDF)}],
+    }
+    files = {"photo_i_c": _b64(PNG), "individuals": [{}, {"id_card": _b64(PDF)}]}
+    record = {"pk": 1, "data": data}
+
+    prepared, contents = prepare_record(record, "", files)
+
+    assert prepared["fields"] == {
+        "given_name_i_c": "Alice",
+        "photo_i_c": "flexfile-pending:photo_i_c",
+        "individuals": [{"name": "Bob"}, {"name": "Eve", "id_card": "flexfile-pending:individuals.1.id_card"}],
+    }
+    assert set(contents) == {"photo_i_c", "individuals.1.id_card"}
+    assert contents["photo_i_c"].mimetype == "image/png"
+
+
+@pytest.mark.parametrize("files", [None, {}], ids=["unavailable", "no_files"])
+def test_prepare_record_keeps_merged_data_without_files(files: dict | None) -> None:
+    record = {"pk": 1, "data": {"photo_i_c": _b64(PNG)}}
+
+    prepared, contents = prepare_record(record, "", files)
+
+    assert prepared["fields"] == {"photo_i_c": _b64(PNG)}
+    assert contents == {}
 
 
 def test_prepare_record_uses_pre_merged_data_when_present() -> None:
@@ -857,6 +894,115 @@ def test_import_result_stores_encrypted_files_as_flex_files(master_detail: bool)
     assert flex_file.mimetype == "image/png"
     assert "flexfile-pending:" not in str(individual.raw_data)
     assert _b64(PNG) not in str(individual.raw_data)
+    if master_detail:
+        household = batch.household_set.get()
+        assert FlexFieldFile.parse_reference(household.flex_fields["hh_photo"]) is not None
+
+
+@pytest.mark.django_db
+def test_import_data_pairs_files_with_records_by_pk(mocker: MockerFixture, job, config: Config) -> None:
+    registration = RegistrationFactory(reference_pk=int(config["registration_reference_pk"]), rsa_private_key="")
+    job.program = registration.project.program
+    mocker.patch.object(import_processing, "Batch")
+    mocker.patch.object(import_processing, "run_batch_postprocessing")
+    import_result_mock = mocker.patch.object(import_processing, "import_result", return_value=ImportResult(people=1))
+    streams = {
+        "full": [{"pk": 1, "data": {}}, {"pk": 2, "data": {}}, {"pk": 4, "data": {}}],
+        # record 3 was deleted and record 2 has no files
+        "files": [{"pk": 1, "files": {"photo": "a"}}, {"pk": 3, "files": {"photo": "c"}}, {"pk": 4, "files": {}}],
+    }
+    client = mocker.patch.object(import_processing, "AuroraClient").return_value
+    client.retrieve.return_value = {"id": 29, "encrypt_data": False}
+    client.get.side_effect = lambda path, params: iter(streams[params["ser"]])
+
+    import_data(job)
+
+    client.retrieve.assert_called_once_with(f"registration/{config['registration_reference_pk']}/")
+
+    assert [(c.args[1]["pk"], c.kwargs["files"]) for c in import_result_mock.call_args_list] == [
+        (1, {"photo": "a"}),
+        (2, {}),
+        (4, {}),
+    ]
+
+
+@pytest.mark.django_db
+def test_import_data_keeps_files_inline_for_registration_encrypted_by_aurora(
+    mocker: MockerFixture, job, config: Config
+) -> None:
+    registration = RegistrationFactory(reference_pk=int(config["registration_reference_pk"]), rsa_private_key="")
+    job.program = registration.project.program
+    mocker.patch.object(import_processing, "Batch")
+    mocker.patch.object(import_processing, "run_batch_postprocessing")
+    import_result_mock = mocker.patch.object(import_processing, "import_result", return_value=ImportResult(people=1))
+    client = mocker.patch.object(import_processing, "AuroraClient").return_value
+    client.retrieve.return_value = {"id": 29, "encrypt_data": True}
+    client.get.return_value = iter([{"pk": 1, "data": {}}, {"pk": 2, "data": {}}])
+
+    assert import_data(job) == ImportResult(people=2)
+    client.get.assert_called_once_with(
+        f"registration/{config['registration_reference_pk']}/records/", params={"ser": "full"}
+    )
+    assert [c.kwargs["files"] for c in import_result_mock.call_args_list] == [None, None]
+
+
+@pytest.mark.django_db
+def test_import_data_fails_when_files_cannot_be_fetched(mocker: MockerFixture, job, config: Config) -> None:
+    registration = RegistrationFactory(reference_pk=int(config["registration_reference_pk"]), rsa_private_key="")
+    job.program = registration.project.program
+    mocker.patch.object(import_processing, "Batch")
+    mocker.patch.object(import_processing, "run_batch_postprocessing")
+    import_result_mock = mocker.patch.object(import_processing, "import_result", return_value=ImportResult(people=1))
+
+    def files_stream():
+        yield {"pk": 1, "files": {"photo": "a"}}
+        raise RemoteError("500 fetching ser=files")
+
+    client = mocker.patch.object(import_processing, "AuroraClient").return_value
+    client.retrieve.return_value = {"id": 29, "encrypt_data": False}
+    client.get.side_effect = lambda path, params: (
+        files_stream() if params["ser"] == "files" else iter([{"pk": 1, "data": {}}, {"pk": 2, "data": {}}])
+    )
+
+    with pytest.raises(RemoteError):
+        import_data(job)
+    # record 2 is not imported, so the next import retries it with its files
+    assert [(c.args[1]["pk"], c.kwargs["files"]) for c in import_result_mock.call_args_list] == [(1, {"photo": "a"})]
+
+
+@pytest.mark.parametrize("master_detail", [False, True], ids=["people_only", "master_detail"])
+@pytest.mark.django_db
+def test_import_result_stores_files_of_merged_data_as_flex_files(master_detail: bool) -> None:
+    household_checker = DataCheckerFactory(fields=[("hh_photo", forms.CharField)])
+    individual_checker = DataCheckerFactory(fields=[("given_name", forms.CharField), ("photo", forms.CharField)])
+    program = ProgramFactory(household_checker=household_checker, individual_checker=individual_checker)
+    batch = BatchFactory(program=program)
+    config: Config = {
+        "batch_name": "Aurora batch",
+        "validate_after_import": False,
+        "registration_reference_pk": "29",
+        "master_detail": master_detail,
+    }
+    if master_detail:
+        files = {"household": [{"hh_photo": _b64(PNG)}], "individuals": [{"photo": _b64(PNG)}]}
+        data = {
+            "household": [{"name": "H", "hh_photo": _b64(PNG)}],
+            "individuals": [{"given_name": "Bob", "photo": _b64(PNG)}],
+        }
+    else:
+        files = {"photo": _b64(PNG)}
+        data = {"given_name": "Bob", "photo": _b64(PNG)}
+
+    result = import_result(batch, {"pk": "3", "data": data}, config, files=files)
+
+    assert result == ImportResult(people=1, households=int(master_detail))
+    individual = batch.individual_set.get()
+    flex_file = FlexFieldFile.objects.with_content().get(object_id=individual.pk, field_name="photo")
+    assert individual.flex_fields["photo"] == flex_file.reference
+    assert individual.flex_fields["given_name"] == "Bob"
+    assert flex_file.content_bytes == PNG
+    assert _b64(PNG) not in str(individual.raw_data)
+    assert "flexfile-pending:" not in str(individual.raw_data)
     if master_detail:
         household = batch.household_set.get()
         assert FlexFieldFile.parse_reference(household.flex_fields["hh_photo"]) is not None

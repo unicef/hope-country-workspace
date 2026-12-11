@@ -124,11 +124,11 @@ Use a **[Transformer](../mapping_transformers.md#transformers)** when imported v
 
 ### Files and repeating fieldsets
 
-For encrypted registrations, Aurora field data and file data are decrypted separately and merged before the beneficiary record is processed.
+Aurora keeps the files of a registration apart from its fields. For encrypted registrations, field data and file data are decrypted separately and merged before the beneficiary record is processed. For registrations without an RSA private key, Country Workspace reads Aurora's merged data and also requests the files on their own, to know which values are files.
 
-Uploaded files of an encrypted registration (photos, document scans) are stored as Country Workspace files, the same way as files imported from Kobo, ONA or Excel. The record keeps a reference to each file instead of its content. Aurora sends no file name or type, so Country Workspace detects the type from the content (images, PDF and Excel `.xlsx` workbooks, which covers every file type HOPE accepts as an account attachment) and names the file after its field (e.g. `photo.png`). A file that cannot be decoded, or an image too large to open safely, is skipped, its field is left empty, and the rest of the record is imported.
+Uploaded files (photos, document scans) are stored as Country Workspace files, the same way as files imported from Kobo, ONA or Excel. The record keeps a reference to each file instead of its content. Aurora sends no file name or type, so Country Workspace detects the type from the content (images, PDF and Excel `.xlsx` workbooks, which covers every file type HOPE accepts as an account attachment) and names the file after its field (e.g. `photo.png`). A file that cannot be decoded, or an image too large to open safely, is skipped, its field is left empty, and the rest of the record is imported.
 
-Registrations without an RSA private key are imported from Aurora's merged data, where files cannot be told apart from other fields: their file values stay inline in the record.
+Registrations encrypted with Aurora's own symmetric key are the exception: Aurora cannot return their files on their own, so their file values stay inline in the record. For any other registration, if the files cannot be fetched (for example Aurora is briefly unavailable), the import stops with an error; the records imported up to that point are kept, and the next import picks up from the first record that was not imported. Records imported before files were stored this way keep their inline values.
 
 File values must correspond directly, or through a **[Mapping Importer](../mapping_transformers.md#mapping-importers)**, to compatible fields in the corresponding Program DataChecker.
 
