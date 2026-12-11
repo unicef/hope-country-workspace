@@ -6,4 +6,5 @@ FLAGS = {
     "DJANGO_ADMIN": [],
     "LOCAL_LOGIN": [],
     "OCR": [],
+    "ONA_IMPORT": [],
 }

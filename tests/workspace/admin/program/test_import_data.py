@@ -3,6 +3,7 @@ import json
 import pytest
 from requests import RequestException
 from django.http import HttpResponseRedirect
+from flags.state import disable_flag, enable_flag
 from pytest_mock import MockerFixture
 
 from country_workspace.contrib.ona.exceptions import OnaApiError
@@ -23,6 +24,16 @@ FORM_CLASSES = {
 def plain_get_request(mock_request) -> None:
     mock_request.method = "GET"
     mock_request.GET = {}
+
+
+@pytest.fixture(autouse=True)
+def ona_import_enabled() -> bool:
+    return True
+
+
+@pytest.fixture(autouse=True)
+def ona_import_flag(ona_import_enabled: bool) -> None:
+    (enable_flag if ona_import_enabled else disable_flag)("ONA_IMPORT")
 
 
 @pytest.fixture
@@ -189,3 +200,38 @@ def test_render_choices_rejects_unknown_source(program_admin) -> None:
     response = program_admin._render_choices(program_admin._program, "rdi")
 
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize("ona_import_enabled", [False])
+def test_get_hides_ona_form_when_disabled(program_admin, mock_request, patched_forms, mocker: MockerFixture) -> None:
+    render = mocker.patch.object(import_data_mod, "render")
+
+    program_admin._render_import_data(mock_request, program=program_admin._program)
+
+    assert "form_ona" not in render.call_args.args[2]
+    import_data_mod.ImportOnaForm.assert_not_called()
+
+
+@pytest.mark.parametrize("ona_import_enabled", [False])
+def test_get_ona_choices_rejected_when_disabled(program_admin, mock_request, mocker: MockerFixture) -> None:
+    get_choices = mocker.patch.object(import_data_mod, "get_ona_form_choices")
+    mock_request.GET = {import_data_mod.CHOICES_PARAM: "ona"}
+
+    response = program_admin._render_import_data(mock_request, program=program_admin._program)
+
+    assert response.status_code == 404
+    assert "disabled" in json.loads(response.content)["error"]
+    get_choices.assert_not_called()
+
+
+@pytest.mark.parametrize("ona_import_enabled", [False])
+def test_post_ona_ignored_when_disabled(program_admin, mock_request, patched_forms, mocker: MockerFixture) -> None:
+    import_ona = mocker.patch.object(program_admin, "import_ona")
+    render = mocker.patch.object(import_data_mod, "render")
+    mock_request.method = "POST"
+    mock_request.POST = {"_selected_tab": "ona"}
+
+    response = program_admin._render_import_data(mock_request, program=program_admin._program)
+
+    assert response is render.return_value
+    import_ona.assert_not_called()

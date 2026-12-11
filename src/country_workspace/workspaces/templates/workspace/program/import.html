@@ -21,11 +21,13 @@
                                 Kobo
                             </button>
                         </li>
-                        <li class="me-2" role="presentation">
-                            <button data-tabs-target="#tab-ona" data-input-value="ona" type="button" role="tab" aria-selected="false">
-                                ONA / INFORM
-                            </button>
-                        </li>
+                        {% if form_ona %}
+                            <li class="me-2" role="presentation">
+                                <button data-tabs-target="#tab-ona" data-input-value="ona" type="button" role="tab" aria-selected="false">
+                                    ONA / INFORM
+                                </button>
+                            </li>
+                        {% endif %}
                     </ul>
                 </div>
                 <div id="tab-content">
@@ -38,9 +40,11 @@
                     <div class="hidden content" id="tab-kobo">
                         {% include "workspace/program/_import_kobo.html" %}
                     </div>
-                    <div class="hidden content" id="tab-ona">
-                        {% include "workspace/program/_import_ona.html" %}
-                    </div>
+                    {% if form_ona %}
+                        <div class="hidden content" id="tab-ona">
+                            {% include "workspace/program/_import_ona.html" %}
+                        </div>
+                    {% endif %}
                 </div>
             </div>
             {# <div class="block min-w-full"> #}
