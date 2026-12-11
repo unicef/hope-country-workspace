@@ -54,19 +54,28 @@ class AuroraClient:
             url += "/"
         return url
 
+    def _fetch(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        try:
+            ret = self.session.get(url, params=params, timeout=TIMEOUTS)  # nosec
+            ret.raise_for_status()
+        except requests.RequestException as e:
+            raise RemoteError(f"Remote Error fetching {url}: {e}") from e
+        try:
+            return ret.json()
+        except JSONDecodeError as e:
+            raise RemoteError(f"Wrong JSON response fetching {url}") from e
+
+    def retrieve(self, path: str) -> dict[str, Any]:
+        """Return the single object at `path`."""
+        url = self._get_url(path)
+        data = self._fetch(url)
+        if not isinstance(data, dict):
+            raise RemoteError(f"Wrong JSON response fetching {url}")
+        return data
+
     def get(self, path: str, params: dict[str, Any] | None = None) -> Generator[dict[str, Any], None, None]:
         url = self._get_url(path)
         while url:
-            try:
-                ret = self.session.get(url, params=params, timeout=TIMEOUTS)  # nosec
-                ret.raise_for_status()
-            except requests.RequestException as e:
-                raise RemoteError(f"Remote Error fetching {url}: {e}") from e
-
-            try:
-                data = ret.json()
-            except JSONDecodeError as e:
-                raise RemoteError(f"Wrong JSON response fetching {url}") from e
-
+            data = self._fetch(url, params)
             yield from data["results"]
             url = data.get("next")

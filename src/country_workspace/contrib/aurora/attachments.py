@@ -21,7 +21,6 @@ from typing import Any
 from hope_flex_fields.references import DEFAULT_MIMETYPE
 from PIL import Image, UnidentifiedImageError
 
-from country_workspace.exceptions import RemoteError
 from country_workspace.utils.flex_files import FlexFileContent, pending_marker
 
 logger = logging.getLogger(__name__)
@@ -137,44 +136,32 @@ class FilesByPk:
 
     Aurora serves both ordered by pk, so the files stream is walked forward
     alongside the records, one page at a time. A record added or deleted between
-    the two requests just has no files. If Aurora cannot serve the files (it
-    fails on registrations encrypted with its own symmetric key), the failure is
-    logged once and the remaining records keep their files inline, as when
-    nothing was fetched.
+    the two requests just has no files. A failure to fetch the files (a
+    `RemoteError` from the client) is raised from :meth:`get`, so the import
+    stops before the record and the remaining ones are retried on the next run.
     """
 
-    def __init__(self, records: Iterable[Mapping[str, Any]], *, registration: Any = None) -> None:
-        self._records: Iterator[Mapping[str, Any]] | None = iter(records)
+    def __init__(self, records: Iterable[Mapping[str, Any]]) -> None:
+        self._records: Iterator[Mapping[str, Any]] = iter(records)
         self._pending: Mapping[str, Any] | None = None
-        self._registration = registration
 
-    def get(self, pk: Any) -> dict[str, Any] | None:
-        """Return the files of record `pk`, `{}` when it has none, or `None` when they are unavailable."""
-        if self._records is None:
-            return None
+    def get(self, pk: Any) -> dict[str, Any]:
+        """Return the files of record `pk`, or `{}` when it has none."""
         try:
             target = int(pk)
         except (TypeError, ValueError):
             return {}
-        try:
-            while (record := self._next()) is not None:
-                current = int(record["pk"])
-                if current > target:
-                    return {}
-                self._pending = None
-                if current == target:
-                    files = record.get("files")
-                    return dict(files) if isinstance(files, Mapping) else {}
-        except (RemoteError, KeyError, TypeError, ValueError) as exc:
-            logger.warning(
-                "Aurora files unavailable, keeping them inline",
-                extra={"registration": self._registration, "record_id": pk, "error": str(exc)},
-            )
-            self._records = None
-            return None
+        while (record := self._next()) is not None:
+            current = int(record["pk"])
+            if current > target:
+                return {}
+            self._pending = None
+            if current == target:
+                files = record.get("files")
+                return dict(files) if isinstance(files, Mapping) else {}
         return {}
 
     def _next(self) -> Mapping[str, Any] | None:
-        if self._pending is None and self._records is not None:
+        if self._pending is None:
             self._pending = next(self._records, None)
         return self._pending

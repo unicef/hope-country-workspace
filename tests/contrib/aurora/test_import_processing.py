@@ -222,6 +222,7 @@ def test_import_data_requests_full_serializer_without_private_key(
     mocker.patch("country_workspace.contrib.aurora.import_processing.Batch")
     client_cls = mocker.patch("country_workspace.contrib.aurora.import_processing.AuroraClient")
     client_cls.return_value.get.return_value = []
+    client_cls.return_value.retrieve.return_value = {"encrypt_data": False}
     mocker.patch("country_workspace.contrib.aurora.import_processing.run_batch_postprocessing")
 
     import_data(job)
@@ -248,6 +249,7 @@ def test_import_data_ignores_private_key_from_other_program(
     mocker.patch("country_workspace.contrib.aurora.import_processing.Batch")
     client_cls = mocker.patch("country_workspace.contrib.aurora.import_processing.AuroraClient")
     client_cls.return_value.get.return_value = []
+    client_cls.return_value.retrieve.return_value = {"encrypt_data": False}
     mocker.patch("country_workspace.contrib.aurora.import_processing.run_batch_postprocessing")
 
     import_data(job)
@@ -910,9 +912,12 @@ def test_import_data_pairs_files_with_records_by_pk(mocker: MockerFixture, job, 
         "files": [{"pk": 1, "files": {"photo": "a"}}, {"pk": 3, "files": {"photo": "c"}}, {"pk": 4, "files": {}}],
     }
     client = mocker.patch.object(import_processing, "AuroraClient").return_value
+    client.retrieve.return_value = {"id": 29, "encrypt_data": False}
     client.get.side_effect = lambda path, params: iter(streams[params["ser"]])
 
     import_data(job)
+
+    client.retrieve.assert_called_once_with(f"registration/{config['registration_reference_pk']}/")
 
     assert [(c.args[1]["pk"], c.kwargs["files"]) for c in import_result_mock.call_args_list] == [
         (1, {"photo": "a"}),
@@ -922,7 +927,7 @@ def test_import_data_pairs_files_with_records_by_pk(mocker: MockerFixture, job, 
 
 
 @pytest.mark.django_db
-def test_import_data_keeps_files_inline_when_aurora_cannot_serve_them(
+def test_import_data_keeps_files_inline_for_registration_encrypted_by_aurora(
     mocker: MockerFixture, job, config: Config
 ) -> None:
     registration = RegistrationFactory(reference_pk=int(config["registration_reference_pk"]), rsa_private_key="")
@@ -930,18 +935,39 @@ def test_import_data_keeps_files_inline_when_aurora_cannot_serve_them(
     mocker.patch.object(import_processing, "Batch")
     mocker.patch.object(import_processing, "run_batch_postprocessing")
     import_result_mock = mocker.patch.object(import_processing, "import_result", return_value=ImportResult(people=1))
+    client = mocker.patch.object(import_processing, "AuroraClient").return_value
+    client.retrieve.return_value = {"id": 29, "encrypt_data": True}
+    client.get.return_value = iter([{"pk": 1, "data": {}}, {"pk": 2, "data": {}}])
+
+    assert import_data(job) == ImportResult(people=2)
+    client.get.assert_called_once_with(
+        f"registration/{config['registration_reference_pk']}/records/", params={"ser": "full"}
+    )
+    assert [c.kwargs["files"] for c in import_result_mock.call_args_list] == [None, None]
+
+
+@pytest.mark.django_db
+def test_import_data_fails_when_files_cannot_be_fetched(mocker: MockerFixture, job, config: Config) -> None:
+    registration = RegistrationFactory(reference_pk=int(config["registration_reference_pk"]), rsa_private_key="")
+    job.program = registration.project.program
+    mocker.patch.object(import_processing, "Batch")
+    mocker.patch.object(import_processing, "run_batch_postprocessing")
+    import_result_mock = mocker.patch.object(import_processing, "import_result", return_value=ImportResult(people=1))
 
     def files_stream():
+        yield {"pk": 1, "files": {"photo": "a"}}
         raise RemoteError("500 fetching ser=files")
-        yield  # pragma: no cover
 
     client = mocker.patch.object(import_processing, "AuroraClient").return_value
+    client.retrieve.return_value = {"id": 29, "encrypt_data": False}
     client.get.side_effect = lambda path, params: (
         files_stream() if params["ser"] == "files" else iter([{"pk": 1, "data": {}}, {"pk": 2, "data": {}}])
     )
 
-    assert import_data(job) == ImportResult(people=2)
-    assert [c.kwargs["files"] for c in import_result_mock.call_args_list] == [None, None]
+    with pytest.raises(RemoteError):
+        import_data(job)
+    # record 2 is not imported, so the next import retries it with its files
+    assert [(c.args[1]["pk"], c.kwargs["files"]) for c in import_result_mock.call_args_list] == [(1, {"photo": "a"})]
 
 
 @pytest.mark.parametrize("master_detail", [False, True], ids=["people_only", "master_detail"])

@@ -102,6 +102,15 @@ def prepare_record(
     return PreparedRecord(result, {})
 
 
+def _encrypted_by_aurora(client: AuroraClient, registration_pk: Any) -> bool:
+    """Tell whether Aurora encrypts the records of the registration with its own symmetric key.
+
+    Aurora cannot serve the files of such a registration apart (``ser=files``
+    fails), so they stay inline in the ``ser=full`` data.
+    """
+    return bool(client.retrieve(f"registration/{registration_pk}/").get("encrypt_data"))
+
+
 @import_processor_context()
 def import_data(job: AsyncJob) -> ImportResult:
     config: Config = job.config
@@ -111,6 +120,10 @@ def import_data(job: AsyncJob) -> ImportResult:
 
     private_key = _load_rsa_private_key(str(config["registration_reference_pk"]), job.program)
     ser = "encrypted" if private_key else "full"
+    client = AuroraClient()
+    path = f"registration/{config['registration_reference_pk']}/records/"
+    # ser=full merges files into the data: fetch them apart to tell them from fields
+    fetch_files = not private_key and not _encrypted_by_aurora(client, config["registration_reference_pk"])
 
     batch = Batch.objects.create(
         name=config["batch_name"],
@@ -125,14 +138,7 @@ def import_data(job: AsyncJob) -> ImportResult:
 
     total_people = 0
     total_households = 0
-    client = AuroraClient()
-    path = f"registration/{config['registration_reference_pk']}/records/"
-    # ser=full merges files into the data: fetch them apart to tell them from fields
-    files_by_pk = (
-        None
-        if private_key
-        else FilesByPk(client.get(path, params={"ser": "files"}), registration=config["registration_reference_pk"])
-    )
+    files_by_pk = FilesByPk(client.get(path, params={"ser": "files"})) if fetch_files else None
     for result in client.get(path, params={"ser": ser}):
         job.ensure_not_cancelled(refresh=True)
         files = files_by_pk.get(result.get("pk")) if files_by_pk else None

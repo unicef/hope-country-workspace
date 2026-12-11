@@ -230,16 +230,13 @@ def test_files_by_pk_skips_files_of_records_missing_from_the_records_stream() ->
     assert files.get(5) == {"a": "5"}
 
 
-def test_files_by_pk_gives_up_when_aurora_cannot_serve_files(mocker: MockerFixture) -> None:
-    logger = mocker.patch("country_workspace.contrib.aurora.attachments.logger")
-
+def test_files_by_pk_raises_when_aurora_cannot_serve_files() -> None:
     def stream():
         yield {"pk": 1, "files": {"a": "1"}}
         raise RemoteError("500")
 
-    files = FilesByPk(stream(), registration=29)
+    files = FilesByPk(stream())
 
     assert files.get(1) == {"a": "1"}
-    assert files.get(2) is None
-    assert files.get(3) is None
-    logger.warning.assert_called_once()
+    with pytest.raises(RemoteError):
+        files.get(2)
