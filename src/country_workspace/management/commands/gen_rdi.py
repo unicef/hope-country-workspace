@@ -30,6 +30,12 @@ class Command(BaseCommand):
             help="Field name to exclude (base name, repeatable or comma-separated).",
         )
         p.add_argument("--image-dir", help="Directory with source images.")
+        p.add_argument(
+            "--no-images",
+            dest="generate_images",
+            action="store_false",
+            help="Leave all image fields empty and ignore --image-dir.",
+        )
 
     def _parse_exclude_fields(self, opts: dict[str, Any]) -> tuple[str, ...]:
         raw = opts.get("exclude_fields") or []
@@ -43,37 +49,32 @@ class Command(BaseCommand):
         people_mode = people_count is not None
         if hh_mode and people_mode:
             raise CommandError("Cannot mix HH parameters (-H, --inds-*) with People parameters (-P).")
-        mode = GenerationMode.HH_IND if hh_mode else GenerationMode.PEOPLE
+        if (inds_min is None) != (inds_max is None):
+            raise CommandError("Pass both --inds-min and --inds-max, or neither.")
 
-        if mode is GenerationMode.HH_IND:
-            if hh_count is not None and hh_count <= 0:
-                raise CommandError("--households must be > 0")
-            if (inds_min is None) != (inds_max is None):
-                raise CommandError("Pass both --inds-min and --inds-max, or neither.")
-            if inds_min is not None and (inds_min <= 0 or inds_min > inds_max):
-                raise CommandError("--inds-min must be > 0 and <= --inds-max")
-        elif people_count is not None and people_count <= 0:
-            raise CommandError("--people must be > 0")
-        return mode
+        return GenerationMode.HH_IND if hh_mode else GenerationMode.PEOPLE
 
-    def _build_cfg(self, opts: dict[str, Any], *, mode: GenerationMode, exclude: tuple[str, ...]) -> dict[str, Any]:
-        hh_count = opts.get("households")
+    def _build_cfg(self, opts: dict[str, Any], *, mode: GenerationMode, exclude: tuple[str, ...]) -> GeneratorConfig:
+        defaults = GeneratorConfig()
+        hh_count, people_count = opts.get("households"), opts.get("people")
         inds_min, inds_max = opts.get("inds_min"), opts.get("inds_max")
-        people_count = opts.get("people")
-        return (
-            {"mode": mode, "office_slug": opts["office"]}
-            | ({"filename": opts.get("filename")} if opts.get("filename") else {})
-            | ({"hh_amount": hh_count} if hh_count is not None else {})
-            | ({"inds_per_hh": (inds_min, inds_max)} if inds_min is not None else {})
-            | ({"people": people_count} if people_count is not None else {})
-            | ({"locale": opts.get("locale")} if opts.get("locale") else {})
-            | ({"seed": opts.get("seed")} if opts.get("seed") is not None else {})
-            | {"with_postfix": opts.get("with_postfix", False)}
-            | ({"exclude_fields": exclude} if exclude else {})
-            | ({"image_dir": opts.get("image_dir")} if opts.get("image_dir") else {})
+        seed = opts.get("seed")
+        return GeneratorConfig(
+            mode=mode,
+            office_slug=opts["office"],
+            filename=opts.get("filename") or defaults.filename,
+            hh_amount=hh_count if hh_count is not None else defaults.hh_amount,
+            inds_per_hh=(inds_min, inds_max) if inds_min is not None else defaults.inds_per_hh,
+            people=people_count if people_count is not None else defaults.people,
+            locale=opts.get("locale") or defaults.locale,
+            seed=seed if seed is not None else defaults.seed,
+            with_postfix=opts.get("with_postfix", defaults.with_postfix),
+            exclude_fields=exclude or defaults.exclude_fields,
+            image_dir=opts.get("image_dir") or defaults.image_dir,
+            generate_images=opts["generate_images"],
         )
 
-    def handle(self, *_: Any, **opts: dict) -> None:
+    def handle(self, *_: Any, **opts: Any) -> None:
         self.stdout.write(self.style.WARNING("Generating RDI..."))
 
         mode = self._select_mode_and_validate(opts)
@@ -81,7 +82,7 @@ class Command(BaseCommand):
         cfg = self._build_cfg(opts, mode=mode, exclude=exclude)
 
         try:
-            used_name = generate(GeneratorConfig(**cfg))
+            used_name = generate(cfg)
         except ValueError as exc:
             raise CommandError(str(exc)) from exc
 
