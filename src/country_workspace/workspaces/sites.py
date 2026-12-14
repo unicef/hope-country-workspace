@@ -19,7 +19,7 @@ from django_celery_results.models import TaskResult
 from hope_flex_fields.references import DEFAULT_MIMETYPE
 from smart_admin.autocomplete import SmartAutocompleteJsonView
 
-from ..models import AsyncJob
+from ..models import AsyncJob, Individual
 from ..models.flex_file import FlexFieldFile
 from ..state import state
 from .cleanup import ProgramCleanupSiteMixin
@@ -434,7 +434,12 @@ class TenantAdminSite(ProgramCleanupSiteMixin, admin.AdminSite):
         model_admin = self._get_model_admin(flex_file.content_type.model_class())
         if model_admin is None or not model_admin.has_view_or_change_permission(request):
             raise PermissionDenied
-        if not model_admin.get_queryset(request).filter(pk=flex_file.object_id).exists():
+        if not model_admin.get_queryset(request).filter(pk=flex_file.object_id).exists() and (
+            "rdp_id" not in request.GET
+            or not issubclass(model_admin.model, Individual)
+            or not isinstance(obj := model_admin.get_object(request, str(flex_file.object_id)), Individual)
+            or FlexFieldFile.parse_reference((obj.flex_fields or {}).get("photo")) != flex_file.pk
+        ):
             raise Http404
 
         response = FileResponse(

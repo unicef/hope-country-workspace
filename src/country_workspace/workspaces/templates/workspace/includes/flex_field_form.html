@@ -1,4 +1,4 @@
-{% load workspace_urls workspace_validation %}
+{% load workspace_urls workspace_validation workspace_list %}
 {% if has_change_permission %}
     {% for field in form %}
         {% field_error field as err %}
@@ -29,7 +29,11 @@
                 {{ k }}
             </th>
             <td>
-                {{ v }}
+                {% if selected_rdp and k == "photo" %}
+                    {{ v|flex_field_value:selected_rdp.pk }}
+                {% else %}
+                    {{ v }}
+                {% endif %}
             </td>
         </tr>
     {% endfor %}
