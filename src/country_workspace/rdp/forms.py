@@ -86,11 +86,10 @@ class CleanRdpForm(forms.Form):
         required=True,
         widget=forms.CheckboxSelectMultiple,
         help_text=_(
-            "Checked operations exclude beneficiaries affected by their findings.\n"
-            "Unchecked operations keep their beneficiaries and approve only findings that still apply "
-            "after the selected cleanups.\n\n"
-            "Findings for beneficiaries excluded by another checked operation no longer count. "
-            "At least one operation must be checked."
+            "Select at least one operation to create a Clean RDP. To keep all beneficiaries, "
+            'use "Push all to HOPE" instead.\n\n'
+            "Checked operations: exclude beneficiaries affected by their findings.\n"
+            "Unchecked operations: accept findings for the remaining beneficiaries."
         ),
     )
 
