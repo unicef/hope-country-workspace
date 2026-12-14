@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from django_webtest import DjangoTestApp
     from django_webtest.pytest_plugin import MixinWithInstanceVariables
 
+    from country_workspace.models import User
     from country_workspace.workspaces.models import CountryIndividual, CountryProgram
 
 pytestmark = [pytest.mark.admin, pytest.mark.smoke, pytest.mark.django_db]
@@ -455,3 +456,106 @@ def test_ind_change_opens_related_individual_from_rdp_finding(
             params={"_changelist_filters": urlencode({"rdp_id": rdp.pk})},
             status=302,
         )
+
+
+@pytest.mark.parametrize(
+    ("is_social_worker_program", "related_removed"),
+    [(False, True), (True, True), (False, False)],
+    ids=["households", "people", "active-related"],
+)
+def test_findings_renders_individual_photos_with_rdp_context(
+    app: "DjangoTestApp",
+    program: "CountryProgram",
+    user: "User",
+    is_social_worker_program: bool,
+    related_removed: bool,
+) -> None:
+    from testutils.factories import (
+        BatchFactory,
+        BiometricRdpOperationFactory,
+        BiometricRdpOperationFindingFactory,
+        CountryIndividualFactory,
+        CountryProgramFactory,
+        HouseholdFactory,
+        RdpFactory,
+    )
+    from testutils.perms import user_grant_permissions
+
+    from country_workspace.contrib.dedup_engine import FindingStatusCode
+    from country_workspace.models import RdpOperation
+    from country_workspace.models.flex_file import FlexFieldFile
+    from country_workspace.utils.flex_files import write_flex_file
+
+    program.is_social_worker_program = is_social_worker_program
+    program.save(update_fields=["is_social_worker_program"])
+    batch = BatchFactory(program=program)
+    current, related, unrelated = (
+        CountryIndividualFactory(
+            batch=batch,
+            household=(
+                None if is_social_worker_program else HouseholdFactory(batch=batch, removed=removed, individuals=[])
+            ),
+            removed=removed,
+        )
+        for removed in (True, related_removed, True)
+    )
+    previous_rdp = RdpFactory(program=program, status=Rdp.PushStatus.SUCCESS, pushed_by=app._user)
+    previous_rdp.add_beneficiaries(
+        [
+            member.pk if is_social_worker_program else member.household_id
+            for member in (related, unrelated)
+            if member.removed
+        ],
+        is_household=not is_social_worker_program,
+    )
+    rdp = RdpFactory(program=program, status=Rdp.PushStatus.SUCCESS, pushed_by=app._user)
+    rdp.add_beneficiaries(
+        [current.pk if is_social_worker_program else current.household_id],
+        is_household=not is_social_worker_program,
+    )
+    operation = BiometricRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.SUCCESS)
+    BiometricRdpOperationFindingFactory(
+        operation=operation,
+        finding_type=FindingStatusCode.DUPLICATE.name,
+        individual=current,
+        related_individual=related,
+    )
+
+    old_reference = write_flex_file(related, "photo", b"old photo", "image/png", "old.png")
+    old_photo_url = reverse("workspace:flex_file", args=[FlexFieldFile.parse_reference(old_reference)])
+    photo_urls = []
+    for member in (current, related, unrelated):
+        reference = write_flex_file(member, "photo", PHOTO, "image/png", "photo.png")
+        member.flex_fields["photo"] = reference
+        member.save(update_fields=["flex_fields"])
+        photo_urls.append(reverse("workspace:flex_file", args=[FlexFieldFile.parse_reference(reference)]))
+    query = {"rdp_id": rdp.pk}
+    findings_url = reverse("workspace:workspaces_countryrdp_findings", args=[rdp.pk, operation.pk])
+
+    with select_office(app, program.country_office, program):
+        response = app.get(findings_url)
+        for member, url in zip((current, related), photo_urls[:2], strict=True):
+            src = f"{url}?{urlencode(query)}"
+            assert f'<img src="{src}"' in response.text
+            assert f'<a href="{src}"' in response.text
+            assert app.get(src).body == PHOTO
+            detail_url = reverse("workspace:workspaces_countryindividual_change", args=[member.pk], query=query)
+            detail = app.get(detail_url)
+            assert detail.context["has_change_permission"] is False
+            assert f'<img src="{src}"' in detail.text
+            assert f'<a href="{src}"' in detail.text
+            if member.removed:
+                app.get(url, status=404)
+            else:
+                assert app.get(url).body == PHOTO
+        app.get(photo_urls[2], params=query, status=404)
+        app.get(old_photo_url, params=query, status=404)
+
+    other_program = CountryProgramFactory(country_office=program.country_office)
+    with select_office(app, program.country_office, other_program):
+        app.get(photo_urls[1], params=query, status=404)
+
+    with user_grant_permissions(user, "workspaces.view_countryindividual", program):
+        app.set_user(user)
+        with select_office(app, program.country_office, program):
+            app.get(photo_urls[1], params=query, status=404)

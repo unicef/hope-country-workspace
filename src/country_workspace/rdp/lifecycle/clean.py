@@ -68,7 +68,11 @@ def _prepare_clean_rdp_plan(
 
     exceeded_thresholds = {operation.id: result for operation, result in exceeded_operation_thresholds(rdp=rdp)}
     if not clean_operation_ids:
-        return ActionCheck(False, "RDP: select at least one operation to clean."), None
+        return ActionCheck(
+            False,
+            "RDP: select at least one operation to exclude findings. "
+            'To keep all beneficiaries, use "Push all to HOPE" on the original RDP instead.',
+        ), None
     if not clean_operation_ids <= set(exceeded_thresholds):
         return ActionCheck(False, "RDP: selected clean operations are no longer valid."), None
 

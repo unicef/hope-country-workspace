@@ -128,7 +128,7 @@
                                                                     <div class="mb-1 text-label">
                                                                         {% translate "Image" %}
                                                                     </div>
-                                                                    {{ finding.individual_photo|flex_field_image }}
+                                                                    {{ finding.individual_photo|flex_field_image:original.pk }}
                                                                 </div>
                                                             {% endif %}
                                                             <div>
@@ -136,7 +136,7 @@
                                                                     <div class="mb-1 text-label">
                                                                         {% translate "Related image" %}
                                                                     </div>
-                                                                    {{ finding.related_individual_photo|flex_field_image }}
+                                                                    {{ finding.related_individual_photo|flex_field_image:original.pk }}
                                                                 {% endif %}
                                                                 {% if finding.related_individual_url %}
                                                                     <div class="{% if finding.related_individual_photo %}mt-2{% endif %} space-y-1">
@@ -185,7 +185,7 @@
                                                                 <div class="mb-1 text-label">
                                                                     {% translate "Image" %}
                                                                 </div>
-                                                                {{ finding.individual_photo|flex_field_image }}
+                                                                {{ finding.individual_photo|flex_field_image:original.pk }}
                                                             </div>
                                                         {% endif %}
                                                     {% endif %}

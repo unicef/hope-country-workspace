@@ -1,5 +1,6 @@
 import datetime
 from typing import TYPE_CHECKING, Any, Generator
+from urllib.parse import urlencode
 
 from django import forms
 from django.contrib.admin.templatetags.admin_list import (
@@ -93,19 +94,21 @@ def flex_field_display(value: Any) -> Any:
 
 
 @register.filter(name="flex_field_image")
-def flex_field_image(value: Any) -> Any:
+def flex_field_image(value: Any, rdp_id: int | None = None) -> Any:
     """Render a file value as a thumbnail linking to the full image."""
     if not (src := flex_file_src(value)):
         return ""
+    if rdp_id is not None and FlexFieldFile.parse_reference(value) is not None:
+        src = f"{src}?{urlencode({'rdp_id': rdp_id})}"
     return format_html(
         '<a href="{}" target="_blank"><img src="{}" style="max-height: 120px; width: auto" /></a>', src, src
     )
 
 
 @register.filter(name="flex_field_value")
-def flex_field_value(value: Any) -> Any:
+def flex_field_value(value: Any, rdp_id: int | None = None) -> Any:
     """Render file values as a thumbnail linking to the full image, with its id."""
-    if not (image := flex_field_image(value)):
+    if not (image := flex_field_image(value, rdp_id)):
         return value
     # legacy inline images have no row to identify, and their value is the whole payload
     if (file_id := FlexFieldFile.parse_reference(value)) is None:

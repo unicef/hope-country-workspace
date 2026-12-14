@@ -9,6 +9,7 @@ from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.workspaces.models import CountryIndividual
 from country_workspace.workspaces.templatetags.workspace_list import (
     flex_field_display,
+    flex_field_image,
     flex_field_value,
     items_for_result,
 )
@@ -43,6 +44,13 @@ def test_flex_field_value_renders_a_legacy_inline_image_without_an_id() -> None:
 
     assert '<img src="%s"' % LEGACY_DATA_URI in rendered
     assert "text-gray-500" not in rendered
+
+
+def test_flex_field_image_keeps_legacy_inline_image_with_rdp_context() -> None:
+    rendered = flex_field_image(LEGACY_DATA_URI, 17)
+
+    assert f'<img src="{LEGACY_DATA_URI}"' in rendered
+    assert f'<a href="{LEGACY_DATA_URI}"' in rendered
 
 
 @pytest.mark.parametrize(
