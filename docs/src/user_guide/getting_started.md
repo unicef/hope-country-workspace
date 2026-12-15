@@ -2,33 +2,31 @@
 
 ## 1. Select an Office and Programme
 
-Sign in to Country Workspace, select your Office, and choose a Programme
-from the dropdown in the top header.
+Sign in to Country Workspace. In the top bar, select your Office and
+Programme. Open **Programme** in the left menu to review its settings.
 
 ![Programme page](../img/user_guide/getting_started/programme.png)
 
-*Additional Programme settings are available further down the page.*
+*The screenshot shows the upper part of the Programme page.*
 
-The selected Office and Programme define the working context for
-beneficiary records, imports, Batches, and RDPs.
+The selected Programme determines which records, Batches, and Registration
+Data Pushes you see. Your permissions determine the available actions.
 
-Use the left menu to navigate the workspace and the background jobs
-indicator in the top header to monitor ongoing processing.
-
-The available beneficiary sections depend on the Program type,
-and available actions depend on your permissions.
+Use the jobs indicator in the top bar to monitor background tasks.
 
 See [Interfaces](../interfaces.md) and
 [User Roles and Permissions](../config/user_roles.md) for details.
 
 ## 2. Review the Programme configuration
 
-Before importing data, check the Program's validation configuration:
+Under **Validators**, check the settings for your Programme type.
 
-- Household and Individual DataCheckers for household-based Programs.
-- Individual DataChecker for people-only Programs.
-- Beneficiary validator and Alien Field validation settings.
+- **Household-based** — check the Household and Individual DataCheckers
+  and the Beneficiary Validator.
+- **People-only** — check the Individual DataChecker.
 
-See [Program](../program.md) and
-[DataChecker configuration](../data_validation/datachecker_configuration.md)
-for configuration details.
+For both types, **Alien validation enabled** controls whether validation
+checks for unexpected fields.
+
+See [Programme settings](../program.md#validation-configuration) and
+[DataChecker configuration](../data_validation/datachecker_configuration.md).

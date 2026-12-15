@@ -47,7 +47,7 @@ Use reprocessing to:
 
 Records that have already been pushed to HOPE are excluded from reprocessing.
 
-Pictures added through **[Import pictures](picture_import.md)** are not preserved during reprocessing and must be imported again afterward.
+Reprocessing rebuilds the processed fields and can overwrite manual and bulk updates made after import. Pictures added through **[Import pictures](picture_import.md)** are not preserved and must be imported again afterward.
 
 ### Configure reprocessing
 
