@@ -22,8 +22,17 @@ from country_workspace.management.commands.sync import (
     run_program_sync,
 )
 import country_workspace.management.commands.gen_rdi as gen_rdi_cmd
+from country_workspace.models import Program
 from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.utils.gen_rdi import GenerationMode, GeneratorConfig
+from testutils.factories import (
+    AreaFactory,
+    AreaTypeFactory,
+    CountryFactory,
+    OfficeFactory,
+    ProgramFactory,
+)
+from testutils.factories.program import BeneficiaryGroupFactory
 
 
 if TYPE_CHECKING:
@@ -661,3 +670,86 @@ def test_migrate_flex_files_reverse_drops_rows_of_a_deleted_owner() -> None:
     call_command("migrate_flex_files", "--reverse", "--model", "individual", stdout=out)
     assert not FlexFieldFile.objects.filter(pk=orphan.pk).exists()
     assert "orphan row(s) dropped" in out.getvalue()
+
+
+@pytest.fixture
+def hope_records(mocker: MockerFixture) -> dict[str, list[dict[str, Any]]]:
+    records: dict[str, list[dict[str, Any]]] = {}
+    client = mocker.patch("country_workspace.management.commands.relink_hope_ids.HopeClient").return_value
+    client.get.side_effect = lambda path, params=None: iter(records.get(path, []))
+    return records
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry_run"])
+def test_relink_hope_ids(hope_records: dict[str, list[dict[str, Any]]], dry_run: bool) -> None:
+    office = OfficeFactory(hope_id="office-old", code="0060")
+    group = BeneficiaryGroupFactory(hope_id="group-old", name="Household")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    country = CountryFactory(hope_id="country-old", iso_code2="AF")
+    area_type = AreaTypeFactory(hope_id="area-type-old", country=country, area_level=1, name="Province")
+    area = AreaFactory(hope_id="area-old", p_code="AF01", area_type=area_type)
+    hope_records.update(
+        {
+            "business-areas": [{"id": "office-new", "code": "0060"}],
+            "beneficiary-groups": [{"id": "group-new", "name": "Household"}],
+            "programs": [{"id": "program-new", "business_area_code": "0060", "code": "P1"}],
+            "lookups/country": [{"id": "country-new", "iso_code2": "AF"}],
+            # HOPE refers to the area type's country by its new id, so countries must be relinked first.
+            "areatypes": [{"id": "area-type-new", "country": "country-new", "area_level": 1, "name": "Province"}],
+            "areas": [{"id": "area-new", "p_code": "AF01"}],
+        }
+    )
+    out = StringIO()
+
+    call_command("relink_hope_ids", dry_run=dry_run, stdout=out, stderr=StringIO())
+
+    for instance, name in [
+        (office, "office"),
+        (group, "group"),
+        (program, "program"),
+        (country, "country"),
+        (area_type, "area-type"),
+        (area, "area"),
+    ]:
+        instance.refresh_from_db()
+        assert instance.hope_id == f"{name}-{'old' if dry_run else 'new'}"
+    assert out.getvalue().count("would relink 1," if dry_run else "relinked 1,") == 6
+    assert ("Dry run: nothing was saved." in out.getvalue()) is dry_run
+
+
+def test_relink_hope_ids_skips(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    ProgramFactory(hope_id="program-a", code="DUP", country_office=office)
+    ProgramFactory(hope_id="program-b", code="DUP", country_office=office)
+    hope_records.update(
+        {
+            "business-areas": [
+                {"id": "office-1", "code": "0060"},  # already linked
+                {"id": "office-2", "code": "9999"},  # no local office with this code
+                {"id": "office-3", "code": ""},  # no natural key
+                {"id": None, "code": "0060"},  # no id
+            ],
+            "programs": [{"id": "program-new", "business_area_code": "0060", "code": "DUP"}],  # ambiguous
+        }
+    )
+    out, err = StringIO(), StringIO()
+
+    call_command("relink_hope_ids", stdout=out, stderr=err)
+
+    office.refresh_from_db()
+    assert office.hope_id == "office-1"
+    assert set(Program.objects.values_list("hope_id", flat=True)) == {"program-a", "program-b"}
+    assert "offices: relinked 0, 0 conflict(s)" in out.getvalue()
+    assert "programs: relinked 0, 1 conflict(s)" in out.getvalue()
+    assert "more than one local record matches" in err.getvalue()
+
+
+def test_relink_hope_ids_selected_models(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    out = StringIO()
+    call_command("relink_hope_ids", "areas", "offices", stdout=out)
+    assert out.getvalue().splitlines() == ["offices: relinked 0, 0 conflict(s)", "areas: relinked 0, 0 conflict(s)"]
+
+
+def test_relink_hope_ids_unknown_model() -> None:
+    with pytest.raises(CommandError, match="Unknown model"):
+        call_command("relink_hope_ids", "households")
