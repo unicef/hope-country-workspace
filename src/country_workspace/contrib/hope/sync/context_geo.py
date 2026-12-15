@@ -4,7 +4,6 @@ from typing import Final
 
 from django.db.models import Model
 from hope_sync import SELF, Endpoint, Field, ForeignKey, Stats, SyncMapping, copy_fields
-from mptt.exceptions import InvalidMove
 
 from country_workspace.contrib.hope.client import HopeClient
 from country_workspace.models import Area, AreaType, Country
@@ -22,10 +21,11 @@ def _endpoint(path: str) -> Endpoint:
 
 
 def _parent() -> ForeignKey:
-    """Tree parent, linked after the whole sync because it may arrive later in the same run."""
-    return ForeignKey(
-        SELF, source="parent", lookup="hope_id", deferred=True, on_missing="skip", deferred_errors=(InvalidMove,)
-    )
+    """Tree parent, linked after the whole sync because it may arrive later in the same run.
+
+    An empty parent makes a root; a parent that is not in HCW fails the sync after the other links are saved.
+    """
+    return ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True)
 
 
 _VALIDITY: Final = {

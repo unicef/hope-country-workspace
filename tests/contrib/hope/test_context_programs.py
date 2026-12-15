@@ -105,16 +105,19 @@ def test_should_process_office(active: bool | None, expected: bool) -> None:
 @pytest.mark.parametrize("business_area_code", ["matching", "some_business_area_code"])
 @pytest.mark.parametrize("office_code", ["matching", "some_code", None])
 def test_should_process_program(
+    db: Any,
     mocker: MockerFixture,
     status: str,
     business_area_code: str,
     office_code: str | None,
 ) -> None:
+    OfficeFactory(code="matching")
     record = {"status": status, "business_area_code": business_area_code}
     office = None if office_code is None else mocker.Mock(code=office_code)
 
     program_is_not_finished = status in (Program.ACTIVE, Program.DRAFT)
-    office_matches = office is None or office.code == business_area_code
+    # without a limit, only programs of offices synced to HCW
+    office_matches = (office.code if office else "matching") == business_area_code
 
     assert should_process_program(record, {LIMIT_TO_OFFICE: office}) == (program_is_not_finished and office_matches)
 
@@ -266,7 +269,7 @@ def test_post_process_program_does_not_set_ignored_fields_when_not_created(mocke
 def test_sync_offices(db: Any, hope: Mock) -> None:
     aa, bb = CountryFactory(iso_code2="AA"), CountryFactory(iso_code2="BB")
     hope.records["business-areas"] = [
-        _office("o1", "AFG", countries=[{"iso_code2": "aa"}, {"iso_code2": "BB"}, {"iso_code2": "zz"}, "junk"]),
+        _office("o1", "AFG", countries=[{"iso_code2": "aa"}, {"iso_code2": "BB"}, {"iso_code2": None}]),
         _office("o2", "INA", active=False),
     ]
 
@@ -281,6 +284,20 @@ def test_sync_offices(db: Any, hope: Mock) -> None:
     )
     assert set(office.countries.all()) == {aa, bb}
     assert not Office.objects.filter(hope_id="o2").exists()
+
+
+@pytest.mark.parametrize("unknown", [{"iso_code2": "zz"}, "junk"])
+def test_sync_offices_unknown_country_fails(db: Any, hope: Mock, unknown: dict | str) -> None:
+    country = CountryFactory(iso_code2="AA")
+    office = OfficeFactory(hope_id="o1", code="AFG")
+    office.countries.add(country)
+    hope.records["business-areas"] = [_office("o1", "AFG", name="renamed", countries=[{"iso_code2": "aa"}, unknown])]
+
+    with pytest.raises(HopeSyncError, match="'o1': countries: Country not found"):
+        sync_offices()
+
+    # the record was rolled back
+    assert (Office.objects.get(pk=office.pk).name, list(office.countries.all())) == (office.name, [country])
 
 
 @pytest.mark.parametrize(
@@ -322,10 +339,11 @@ def test_sync_programs(db: Any, hope: Mock) -> None:
         _program("p1"),
         _program("p2", status=Program.DRAFT),
         _program("p3", status="FINISHED"),
-        _program("p4", office="UNKNOWN"),  # office not synced (e.g. inactive): skipped on purpose
+        _program("p4", office="UNKNOWN"),  # office not synced (e.g. inactive): left out on purpose
     ]
 
-    assert sync_programs() == {"errors": [], "add": 2, "upd": 0, "skip": 1}
+    assert sync_programs() == {"errors": [], "add": 2, "upd": 0, "skip": 0}
+    assert not Program.objects.filter(hope_id="p4").exists()
     program = Program.objects.get(hope_id="p1")
     assert (program.country_office, program.beneficiary_group) == (office, group)
     assert (program.code, program.name, program.start_date, program.sector) == (

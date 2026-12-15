@@ -1,4 +1,3 @@
-import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -6,13 +5,12 @@ from unittest.mock import Mock
 
 import pytest
 from django.contrib.contenttypes.models import ContentType
-from mptt.exceptions import InvalidMove
 from pytest_mock import MockerFixture
 from testutils.factories import AreaFactory, AreaTypeFactory, CountryFactory, SyncLogFactory
 
 from country_workspace.contrib.hope.exceptions import HopeSyncError
 from country_workspace.contrib.hope.sync.context_geo import sync_area_types, sync_areas, sync_countries
-from country_workspace.models import Area, AreaType, Country
+from country_workspace.models import Area, AreaType, Country, SyncLog
 
 
 @pytest.fixture
@@ -109,40 +107,31 @@ def test_sync_areas_unknown_area_type_fails(db: Any, hope: Mock) -> None:
     assert not Area.objects.exists()
 
 
-def test_parent_kept_when_absent_or_unknown(db: Any, hope: Mock, caplog: pytest.LogCaptureFixture) -> None:
+def test_empty_parent_makes_a_root(db: Any, hope: Mock) -> None:
     area_type = AreaTypeFactory(hope_id="t1")
     parent = AreaFactory(hope_id="parent", area_type=area_type)
-    AreaFactory(hope_id="no-parent-key", area_type=area_type, parent=parent)
-    AreaFactory(hope_id="unknown-parent", area_type=area_type, parent=parent)
-    no_key = _area("no-parent-key", "t1")
-    del no_key["parent"]
-    hope.records["areas"] = [no_key, _area("unknown-parent", "t1", parent="missing")]
+    AreaFactory(hope_id="child", area_type=area_type, parent=parent)
+    hope.records["areas"] = [_area("child", "t1", parent=None)]
 
-    with caplog.at_level(logging.INFO):
-        assert sync_areas() == {"errors": [], "add": 0, "upd": 2, "skip": 0}
+    assert sync_areas() == {"errors": [], "add": 0, "upd": 1, "skip": 0}
 
-    assert Area.objects.get(hope_id="no-parent-key").parent == parent
-    assert Area.objects.get(hope_id="unknown-parent").parent == parent
-    assert "area 'missing' not found to set 'parent'" in caplog.text
-
-
-def test_invalid_move_is_logged(db: Any, hope: Mock, mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
-    AreaTypeFactory(hope_id="t1")
-    hope.records["areas"] = [_area("root", "t1"), _area("child", "t1", parent="root")]
-    original = Area.objects.bulk_update
-
-    def bulk_update(objs: list[Area], fields: list[str], **kwargs: Any) -> int:
-        if fields == ["parent"]:  # only the parent links; `rebuild()` uses bulk_update too
-            raise InvalidMove("boom")
-        return original(objs, fields, **kwargs)
-
-    mocker.patch.object(Area.objects, "bulk_update", side_effect=bulk_update)
-
-    with caplog.at_level(logging.ERROR):
-        assert sync_areas() == {"errors": [], "add": 2, "upd": 0, "skip": 0}
-
-    assert "Bulk update of 'area.parent' failed: boom" in caplog.text
     assert Area.objects.get(hope_id="child").parent is None
+
+
+def test_unknown_parent_fails_the_sync(db: Any, hope: Mock) -> None:
+    AreaTypeFactory(hope_id="t1")
+    hope.records["areas"] = [
+        _area("root", "t1"),
+        _area("child", "t1", parent="root"),
+        _area("orphan", "t1", parent="missing"),
+    ]
+
+    with pytest.raises(HopeSyncError, match="'orphan': parent: Area not found"):
+        sync_areas()
+
+    assert Area.objects.get(hope_id="child").parent == Area.objects.get(hope_id="root")
+    # not registered, so the next delta sync fetches the records again
+    assert not SyncLog.objects.filter(content_type=ContentType.objects.get_for_model(Area), name=None).exists()
 
 
 def test_missing_name_fails_the_sync(db: Any, hope: Mock) -> None:

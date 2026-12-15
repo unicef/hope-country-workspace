@@ -89,12 +89,12 @@ delta sync, locking, upserts and error collection.
   used, not the end time, so records changed while a sync was running are fetched again next time;
 - a failed sync raises `HopeSyncError` and is not recorded, so the next incremental sync fetches the same records again.
 
-A record whose beneficiary group, country, area type or project is not found locally fails, and the whole sync is
-reported as failed after the other records are processed; sync the entity it depends on first, then sync again.
-The same applies to a record missing a required field.
+A record whose beneficiary group, country, area type, project or office country is not found locally fails, and the
+whole sync is reported as failed after the other records are processed; sync the entity it depends on first, then
+sync again. The same applies to a record missing a required field. An area or area type whose parent is not found
+fails the sync too, after the other parents are set. An empty parent makes the area a root.
 
-Some records are skipped on purpose instead, logged and counted as "skipped" in the sync result:
+Some records are left out on purpose instead:
 
-- programmes whose office is not in HCW, because inactive offices are not synced;
-- Aurora registrations whose project URL cannot be read;
-- area and area type parents that are not found keep their current parent.
+- programmes whose office is not in HCW, because inactive offices are not synced (not counted);
+- Aurora registrations whose project URL cannot be read (logged and counted as "skipped").

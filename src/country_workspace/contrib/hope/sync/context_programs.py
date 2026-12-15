@@ -54,10 +54,17 @@ def should_process_office(record: Record, options: Options | None = None) -> boo
 
 
 def should_process_program(record: Record, options: Options | None = None) -> bool:
-    office: Office | None = (options or {}).get(LIMIT_TO_OFFICE)
-    return record.get("status") in [Program.ACTIVE, Program.DRAFT] and (
-        not office or record["business_area_code"] == office.code
-    )
+    """Sync active and draft programs of offices that are in HCW.
+
+    Inactive offices are not synced on purpose (see `should_process_office`), so their programs are left out here.
+    """
+    if record.get("status") not in [Program.ACTIVE, Program.DRAFT]:
+        return False
+    office_code = record.get("business_area_code")
+    if office := (options or {}).get(LIMIT_TO_OFFICE):
+        return bool(office_code == office.code)
+    # a program without an office code is not left out: the mapping fails it
+    return not office_code or Office.objects.filter(code=office_code).exists()
 
 
 def get_default_ignored_fields(entity_type: Literal["ind", "hh"]) -> str | None:
@@ -187,10 +194,7 @@ PROGRAMS_MAPPING: Final = SyncMapping(
     reference_id=HOPE_ID,
     depends_on=("offices", "beneficiary_groups"),
     fields={
-        # inactive offices are not synced on purpose (see should_process_office), so their programs are skipped
-        "country_office": ForeignKey(
-            Office, source="business_area_code", lookup="code", required=True, on_missing="skip"
-        ),
+        "country_office": ForeignKey(Office, source="business_area_code", lookup="code", required=True),
         "beneficiary_group": ForeignKey(BeneficiaryGroup, source="beneficiary_group", lookup=HOPE_ID, required=True),
         **{name: Field(required=True) for name in PROGRAM_REQUIRED_FIELDS},
     },

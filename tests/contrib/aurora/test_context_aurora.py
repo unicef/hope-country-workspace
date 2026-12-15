@@ -91,14 +91,17 @@ def test_sync_registrations_links_project(db: Any, aurora: Mock) -> None:
 
 
 @pytest.mark.parametrize(
-    "project_url",
-    ["https://aurora.org/api/project/99/", None],
+    ("project_url", "error"),
+    [
+        ("https://aurora.org/api/project/99/", r"project: Project not found \(reference_pk=99\)"),
+        (None, "project: empty reference, but the field is not nullable"),
+    ],
     ids=["unknown-project", "null"],
 )
-def test_sync_registrations_without_project_fails(db: Any, aurora: Mock, project_url: str | None) -> None:
+def test_sync_registrations_without_project_fails(db: Any, aurora: Mock, project_url: str | None, error: str) -> None:
     aurora.records["registration"] = [{"id": 3, "name": "Reg", "project": project_url}]
 
-    with pytest.raises(HopeSyncError, match="Project not found"):
+    with pytest.raises(HopeSyncError, match=error):
         sync_registrations()
 
     assert not Registration.objects.exists()
