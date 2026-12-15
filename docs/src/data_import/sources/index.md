@@ -17,9 +17,12 @@ Country Workspace currently supports:
 | **[RDI (Excel file)](xlsx.md)** | Uploaded workbook | Household-based and people-only | Processes the uploaded workbook |
 | **[Aurora](aurora.md)** | Aurora Registration | Household-based and people-only | Imports records incrementally |
 | **[Kobo](kobo.md)** | Kobo project | Household-based only | Imports submissions incrementally and may continue across several jobs |
+| **[ONA / INFORM](ona.md)** | ONA / INFORM form | Household-based and people-only | Imports submissions incrementally and may continue across several jobs |
+
+The **ONA / INFORM** tab is available only when the ONA import feature is enabled.
 
 ## Important differences
 
 * RDI performs Batch-level duplicate identity detection during import when an identity field is configured in the relevant DataChecker.
-* Aurora and Kobo do not automatically synchronize changes to previously imported records.
-* Aurora and Kobo can create an empty Batch when no newer records or submissions are available.
+* Aurora, Kobo, and ONA / INFORM do not automatically synchronize changes to previously imported records.
+* Aurora, Kobo, and ONA / INFORM can create an empty Batch when no newer records or submissions are available.

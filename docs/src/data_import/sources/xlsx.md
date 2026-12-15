@@ -2,9 +2,22 @@
 
 RDI imports beneficiary data from an Excel workbook into the selected **[Program](../../program.md)**.
 
-The required workbook structure depends on the Program's **[Beneficiary Group](../../program.md#beneficiary-structure)**, while the expected columns, value types, and validation rules depend on its **[DataCheckers](../../data_validation/datachecker_configuration.md)**.
+The required workbook structure depends on the Program's **[beneficiary structure](../../program.md#beneficiary-structure)**, while the expected columns, value types, and validation rules depend on its **[DataCheckers](../../data_validation/datachecker_configuration.md)**.
 
 ## Prepare the workbook
+
+### Export an import template
+
+On the Programme page, select **Export Import Template** to download an empty Excel workbook generated from the Programme's DataCheckers. This action requires the appropriate permission and all DataCheckers required by the Programme type.
+
+The generated workbook includes:
+
+- the required worksheets, identifier columns, and beneficiary fields;
+- highlighted headers for required fields and comments with field descriptions and input guidance;
+- a **Choices** sheet with allowed values and their labels when choice fields are present;
+- column formatting and Excel input validation for supported field types.
+
+Fill in the workbook starting from row 2. If you keep the generated worksheet names, column names, and structure, you can import it using the default [workbook settings](#workbook-settings). Excel input validation does not replace Country Workspace validation.
 
 ### Workbook structure
 

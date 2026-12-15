@@ -10,7 +10,7 @@ A Program defines how beneficiary data is imported, validated, and displayed.
 
 ### Beneficiary structure
 
-A Program inherits its beneficiary structure from the selected **Beneficiary Group**.
+A Program's beneficiary structure is determined by its type in HOPE, based on whether it is a social worker program (`is_social_worker_program`). The **Beneficiary Group** defines the beneficiary labels used in the workspace, not the Program type.
 
 Two structures are supported:
 
@@ -62,7 +62,7 @@ If DedupEngine is unavailable, the settings may be displayed as `N/A`.
 
 ## Start an import
 
-Imports are normally started from the Program page by selecting **Import Data**.
+Select **Import Data** on the Program page or in a beneficiary list to start an import.
 
 The import always uses the currently selected Program and creates a **[Batch](data_import/batches.md)** containing the imported records for that Program.
 
