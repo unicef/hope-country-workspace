@@ -119,9 +119,9 @@ def test_biographic_deduplication_from_run_to_approval(
     assert operation.status == RdpOperation.Status.SUCCESS
     assert RdpOperationFinding.objects.filter(operation=operation).count() == 3
 
-    # Matches are reported from both sides, so the threshold counts individuals, not findings.
+    # The threshold counts the individuals on either side of a finding, not the findings: 0, 1 and 2.
     thresholds, review_required = evaluate_review_thresholds(rdp=rdp)
-    assert thresholds[RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION.value]["findings_count"] == 2
+    assert thresholds[RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION.value]["findings_count"] == 3
     assert review_required is True
 
     # Reviewing, cleaning and cancelling leave the dataset to the shared deduplication layer.

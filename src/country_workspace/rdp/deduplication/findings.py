@@ -1,4 +1,5 @@
 from collections.abc import Collection
+from uuid import UUID
 
 from country_workspace.exceptions import RemoteError
 from country_workspace.models import RdpOperation
@@ -18,6 +19,24 @@ def parse_individual_id(reference_pk: object, label: str) -> int:
         return int(reference_pk)
     except ValueError as exc:
         raise RemoteError(f"DedupEngine: invalid Individual {label}={reference_pk!r}") from exc
+
+
+def parse_matched_reference(reference_pk: object, label: str) -> int | UUID:
+    """Return the person a DedupEngine finding matched: an Individual id, or the UUID of a person HOPE registered.
+
+    The approved population also holds people registered directly in HOPE, which DedupEngine knows by UUID. Such a
+    person is not an Individual of this workspace, but it is still a valid match.
+    """
+    if not isinstance(reference_pk, str):
+        raise RemoteError(f"DedupEngine: invalid {label}={reference_pk!r}")
+    try:
+        return int(reference_pk)
+    except ValueError:
+        pass
+    try:
+        return UUID(reference_pk)
+    except ValueError as exc:
+        raise RemoteError(f"DedupEngine: invalid {label}={reference_pk!r}") from exc
 
 
 def require_rdp_individual(individual_id: int, rdp_pks: Collection[int]) -> int:

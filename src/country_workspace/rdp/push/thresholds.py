@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.db.models import Q, QuerySet
 
-from country_workspace.models import Rdp, RdpOperation, RdpOperationFinding
+from country_workspace.models import Individual, Rdp, RdpOperation, RdpOperationFinding
 from country_workspace.rdp.deduplication.biographic.constants import BIOGRAPHIC_AFFECTING_FINDING_TYPES
 from country_workspace.rdp.deduplication.biometric.constants import BIOMETRIC_AFFECTING_FINDING_TYPES
 from country_workspace.rdp.exceptions import RdpWorkflowError
@@ -60,10 +60,21 @@ def _threshold_total_count(operation: RdpOperation) -> int | None:
             return None
 
 
-def _count_threshold_findings(operation: RdpOperation, findings: QuerySet[RdpOperationFinding]) -> int:
-    """Count threshold findings; biographic matches are reported from both sides, so count individuals."""
+def _count_threshold_findings(
+    operation: RdpOperation,
+    findings: QuerySet[RdpOperationFinding],
+    individuals: QuerySet[Individual],
+) -> int:
+    """Count what the review threshold is compared with.
+
+    Biographic matches are pairs, and DedupEngine searches every person on its own, so a pair can be reported from one
+    side only. The threshold counts the individuals in `individuals` on either side of a finding, the same people
+    that are shown as affected and that Clean RDP excludes. Other operations count findings.
+    """
     if operation.operation_type == RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION:
-        return findings.values("individual_id").distinct().count()
+        return individuals.filter(
+            Q(pk__in=findings.values("individual_id")) | Q(pk__in=findings.values("related_individual_id"))
+        ).count()
     return findings.count()
 
 
@@ -101,7 +112,7 @@ def _operation_threshold_result(operation: RdpOperation) -> OperationLogResult |
         return None
     return _build_threshold_result(
         operation=operation,
-        findings_count=_count_threshold_findings(operation, findings),
+        findings_count=_count_threshold_findings(operation, findings, qs_individuals_for_rdp(rdp=operation.rdp)),
         total_count=total_count,
     )
 
@@ -146,6 +157,7 @@ def threshold_findings_count_for_selection(
             | ~Q(related_individual_id__in=current_ids)
             | Q(related_individual_id__in=remaining_ids)
         ),
+        current.filter(pk__in=remaining_ids),
     )
 
 

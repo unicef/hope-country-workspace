@@ -77,6 +77,42 @@ def test_build_biographic_findings(
     }
 
 
+def test_build_biographic_findings_keeps_people_registered_in_hope(
+    people_operation: RdpOperation,
+    people_rdp: tuple[Rdp, list[Individual]],
+) -> None:
+    """The approved population holds people DedupEngine knows by the UUID HOPE gave them: they have no Individual."""
+    _, individuals = people_rdp
+    hope_person = "7f3c2d5e-9b1a-4c64-8f0e-2a6d1b9c4e10"
+
+    built = workflow._build_biographic_findings(
+        people_operation,
+        [
+            _finding(individuals[0].pk, hope_person, "population"),
+            _finding(individuals[1].pk, individuals[2].pk, "batch"),
+        ],
+    )
+
+    assert [f.individual_id for f in built] == [individuals[0].pk, individuals[1].pk]
+    assert [f.related_individual_id for f in built] == [None, individuals[2].pk]
+    assert built[0].details["related_reference_pk"] == hope_person
+    assert built[0].details["scope"] == "population"
+    assert {f.finding_type for f in built} == {"DUPLICATE"}
+
+
+@pytest.mark.parametrize("matched", ["not-a-reference", "", None, 12])
+def test_build_biographic_findings_rejects_malformed_matched_reference(
+    people_operation: RdpOperation,
+    people_rdp: tuple[Rdp, list[Individual]],
+    matched: object,
+) -> None:
+    _, individuals = people_rdp
+    finding = _finding(individuals[0].pk, "x") | {"matched_reference_pk": matched}
+
+    with pytest.raises(RemoteError, match="matched_reference_pk"):
+        workflow._build_biographic_findings(people_operation, [finding])
+
+
 def test_build_biographic_findings_rejects_foreign_individual(
     people_operation: RdpOperation,
     people_rdp: tuple[Rdp, list[Individual]],
@@ -170,7 +206,12 @@ def test_sync_invalid_findings_fail_operation(people_operation: RdpOperation, cl
 
 
 @pytest.fixture
-def run(mocker: MockerFixture):
+def recover(mocker: MockerFixture):
+    return mocker.patch.object(workflow, "recover_pending_deduplication_approvals", return_value=False)
+
+
+@pytest.fixture
+def run(mocker: MockerFixture, recover):
     mocker.patch.object(processing, "build_dedup_operation_callback_url", return_value="https://cw/callback/")
     return workflow.run_biographic_deduplication
 
@@ -219,6 +260,34 @@ def test_run_retries_failed_dataset_without_uploading_again(people_operation: Rd
 
     client.create_records.assert_not_called()
     client.process.assert_called_once_with()
+
+
+def test_run_approves_unapproved_sets_before_processing(people_operation: RdpOperation, client, run, recover) -> None:
+    client.retrieve_dataset_or_none.return_value = {"dataset_id": DATASET_ID, "status": "pending"}
+    recover.side_effect = lambda **_: client.process.assert_not_called()
+
+    run(people_operation)
+
+    recover.assert_called_once_with(
+        program=people_operation.rdp.program, operation_type=RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION
+    )
+    client.process.assert_called_once_with()
+
+
+@pytest.mark.parametrize("status", ["indexing", "indexed", "deduplicating", "deduplicated", "approved"])
+def test_run_does_not_recover_approvals_unless_it_processes(
+    people_operation: RdpOperation, client, run, recover, mocker: MockerFixture, status: str
+) -> None:
+    client.retrieve_dataset_or_none.return_value = {"dataset_id": DATASET_ID, "status": status}
+    mocker.patch.object(workflow, "sync_biographic_result")
+
+    if status == "approved":
+        with pytest.raises(RdpWorkflowError):
+            run(people_operation)
+    else:
+        run(people_operation)
+
+    recover.assert_not_called()
 
 
 @pytest.mark.parametrize("status", ["indexing", "indexed", "deduplicating"])

@@ -77,6 +77,13 @@ def test_findings_page_shows_biographic_details(client, rdp: CountryRdp, biograp
         related_individual=None,
         details={"scope": "batch", "related_reference_pk": 999_999, "score": 0.9},
     )
+    hope_person = "7f3c2d5e-9b1a-4c64-8f0e-2a6d1b9c4e10"
+    BiographicRdpOperationFindingFactory(
+        operation=biographic_operation,
+        individual=first,
+        related_individual=None,
+        details={"scope": "population", "related_reference_pk": hope_person, "score": 0.91},
+    )
     user = UserFactory(is_staff=True, is_superuser=True)
     client.force_login(user)
     client.post(reverse("workspace:select_tenant"), data={"tenant": rdp.country_office.pk})
@@ -97,3 +104,4 @@ def test_findings_page_shows_biographic_details(client, rdp: CountryRdp, biograp
     assert "Jane Dough" in html
     assert "(1990-05-06)" in html
     assert "#999999" in html
+    assert hope_person in html

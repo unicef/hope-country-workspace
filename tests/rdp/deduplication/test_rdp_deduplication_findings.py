@@ -1,3 +1,5 @@
+from uuid import UUID
+
 import pytest
 
 from country_workspace.exceptions import RemoteError
@@ -28,6 +30,22 @@ def test_parse_individual_id() -> None:
 def test_parse_individual_id_rejects_malformed_reference(value: object, message: str) -> None:
     with pytest.raises(RemoteError, match=message):
         findings.parse_individual_id(value, "reference_pk")
+
+
+def test_parse_matched_reference_returns_an_individual_id() -> None:
+    assert findings.parse_matched_reference("42", "matched_reference_pk") == 42
+
+
+def test_parse_matched_reference_returns_the_uuid_of_a_person_registered_in_hope() -> None:
+    reference = "7f3c2d5e-9b1a-4c64-8f0e-2a6d1b9c4e10"
+
+    assert findings.parse_matched_reference(reference, "matched_reference_pk") == UUID(reference)
+
+
+@pytest.mark.parametrize("value", [None, 42, "abc", "", "7f3c2d5e-9b1a-4c64-8f0e"])
+def test_parse_matched_reference_rejects_malformed_reference(value: object) -> None:
+    with pytest.raises(RemoteError, match="invalid matched_reference_pk"):
+        findings.parse_matched_reference(value, "matched_reference_pk")
 
 
 def test_require_rdp_individual() -> None:

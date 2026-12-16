@@ -1,4 +1,5 @@
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from country_workspace.contrib.dedup_engine import (
     PROCESSABLE_DATASET_STATES,
@@ -13,7 +14,14 @@ from country_workspace.exceptions import RemoteError
 from country_workspace.models import RdpOperation, RdpOperationFinding
 from country_workspace.rdp.exceptions import RdpWorkflowError
 
-from ..findings import local_individual_pks, parse_individual_id, rdp_individual_pks, require_rdp_individual
+from ..findings import (
+    local_individual_pks,
+    parse_individual_id,
+    parse_matched_reference,
+    rdp_individual_pks,
+    require_rdp_individual,
+)
+from ..workflow import recover_pending_deduplication_approvals
 from ..processing import FetchOutcome, RemoteFailure, get_or_create_remote_set, sync_remote_result
 from .processor import BiographicDedupProcessor
 from .remote import make_operation_client
@@ -41,23 +49,26 @@ def _build_biographic_findings(
 ) -> list[RdpOperationFinding]:
     """Build local biographic findings from a successful DedupEngine result."""
     current_pks = rdp_individual_pks(operation)
-    parsed: list[tuple[BiographicFinding, FindingScope, int, int]] = []
+    parsed: list[tuple[BiographicFinding, FindingScope, int, int | UUID]] = []
 
     for finding in findings:
         scope = _finding_scope(finding)
         individual_id = require_rdp_individual(
             parse_individual_id(finding.get("reference_pk"), "reference_pk"), current_pks
         )
-        related_id = parse_individual_id(finding.get("matched_reference_pk"), "matched_reference_pk")
+        related_id = parse_matched_reference(finding.get("matched_reference_pk"), "matched_reference_pk")
         parsed.append((finding, scope, individual_id, related_id))
 
-    local_related_pks = local_individual_pks(operation, {related_id for _, _, _, related_id in parsed})
+    local_related_pks = local_individual_pks(
+        operation, {related_id for _, _, _, related_id in parsed if isinstance(related_id, int)}
+    )
 
     result: list[RdpOperationFinding] = []
     for finding, scope, individual_id, related_id in parsed:
         details: dict[str, JSONValue] = {
             "scope": scope.value,
-            "related_reference_pk": related_id,
+            # A person registered in HOPE has no Individual here: keep its UUID as the reference.
+            "related_reference_pk": str(related_id) if isinstance(related_id, UUID) else related_id,
             "score": finding.get("score"),
             "proximity_to_score": finding.get("proximity_to_score"),
             "matched_full_name": finding.get("matched_full_name"),
@@ -149,4 +160,9 @@ def run_biographic_deduplication(operation: RdpOperation) -> None:
                 {"errors": [f"DedupEngine: can not process biographic dataset in state={state.value!r}."]}
             )
 
+        # DedupEngine runs one set per program at a time. A set left unapproved after a successful push (its approval
+        # retries ran out) would refuse this run, so approve it first.
+        recover_pending_deduplication_approvals(
+            program=operation.rdp.program, operation_type=RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION
+        )
         client.process()

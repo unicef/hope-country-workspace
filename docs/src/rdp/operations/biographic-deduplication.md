@@ -13,7 +13,7 @@ It runs as an **[RDP operation](index.md)** for every Program, alongside **[biom
 
 When creating an RDP, Country Workspace shows the biographic deduplication settings for every Program.
 
-The biographic findings threshold can be configured as **Number of findings** or **Findings rate**. Unlike the other operations, it counts **Individuals with duplicates**: when two people match each other, DedupEngine reports the pair from both sides, but each person is counted once. The rate is calculated per 100 Individuals represented by the RDP. The default is `0`.
+The biographic findings threshold can be configured as **Number of findings** or **Findings rate**. Unlike the other operations, it counts **Individuals with duplicates**: every Individual of the RDP that is on either side of a finding is counted once. DedupEngine searches each person on its own, so a pair is not always reported from both sides, and the person who was only matched is counted too. These are the Individuals shown as affected and excluded by **Create clean RDP**. The rate is calculated per 100 Individuals represented by the RDP. The default is `0`.
 
 The matching sensitivity (duplicate score and maximum hits) is configured in DedupEngine, not in Country Workspace.
 
@@ -69,7 +69,7 @@ Every biographic finding is a `DUPLICATE`. Each finding records:
 | Matched in | `batch`: the match is another Individual of the same RDP. `population`: the match is an already approved Individual of the Program. |
 | Matched person | The name and birth date DedupEngine matched. |
 
-Country Workspace links the matching Individual when it exists locally in the same Program. A match that is not known locally is kept as a finding without a link and shows the DedupEngine reference of the matched person.
+Country Workspace links the matching Individual when it exists locally in the same Program. A match that is not known locally is kept as a finding without a link and shows the DedupEngine reference of the matched person. This includes people registered directly in HOPE, which DedupEngine identifies by a UUID instead of an Individual ID.
 
 Biographic findings use the shared **[RDP Findings UI](index.md#findings-and-review)** and are summarized on the relevant Individual and Household pages.
 
@@ -87,7 +87,7 @@ DedupEngine allows only one dataset to be processed per Program at a time, and a
 
 - When an RDP is cancelled, Country Workspace rejects its dataset when required, so it is never matched against again. If the dataset is still being processed, cancellation is blocked.
 - If **Create clean RDP** is used, the source dataset is rejected before processing of the replacement RDP continues.
-- After a successful HOPE Core push, Country Workspace attempts to approve the dataset. An approval failure is recorded in the operation log but does not change the RDP from `SUCCESS`.
+- After a successful HOPE Core push, Country Workspace attempts to approve the dataset. An approval failure is recorded in the operation log but does not change the RDP from `SUCCESS`. DedupEngine processes one dataset per Program at a time, so before starting a new run Country Workspace approves any dataset of an earlier pushed RDP whose approval did not go through.
 
 See **[Push to HOPE Core](../push.md#after-a-successful-push)** for the final push step.
 
