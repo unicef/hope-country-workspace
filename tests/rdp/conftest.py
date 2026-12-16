@@ -60,6 +60,27 @@ def failed_biometric_operation(rdp: Rdp) -> RdpOperation:
 
 
 @pytest.fixture
+def biographic_operation(rdp: Rdp) -> RdpOperation:
+    from testutils.factories import BiographicRdpOperationFactory
+
+    return BiographicRdpOperationFactory(rdp=rdp)
+
+
+@pytest.fixture
+def running_biographic_operation(rdp: Rdp) -> RdpOperation:
+    from testutils.factories import BiographicRdpOperationFactory
+
+    return BiographicRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.RUNNING)
+
+
+@pytest.fixture
+def successful_biographic_operation(rdp: Rdp) -> RdpOperation:
+    from testutils.factories import BiographicRdpOperationFactory
+
+    return BiographicRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.SUCCESS)
+
+
+@pytest.fixture
 def ocr_operation(rdp: Rdp) -> RdpOperation:
     from testutils.factories import OcrRdpOperationFactory
 
@@ -184,7 +205,7 @@ def push_config(rdp: Rdp) -> PushWorkflowConfig:
     return {
         "batch_name": rdp.name,
         "co_slug": rdp.program.country_office.slug,
-        "country_workspace_id": f"rdp-{rdp.pk}",
+        "country_workspace_id": str(rdp.deduplication_id),
         "imported_by_email": "user@example.com",
         "master_detail": False,
         "pks": [],

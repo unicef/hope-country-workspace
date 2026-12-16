@@ -155,7 +155,7 @@ def test_operations_display_successful_biometric(
     assert admin_instance.operations_display(successful_biometric_operation.rdp) == "rendered"
 
     row = render.call_args.args[1]["rows"][0]
-    assert row["operation_id"] == str(successful_biometric_operation.id)
+    assert row["operation_id"] == str(successful_biometric_operation.rdp.deduplication_id)
     assert row["status"] == successful_biometric_operation.get_status_display()
     assert row["attempts"] == 2
     assert row["findings"] == 1

@@ -6,13 +6,13 @@ from pytest_mock import MockerFixture
 
 from country_workspace import tasks
 from country_workspace.exceptions import RemoteUnavailableError
-from country_workspace.rdp.deduplication import actions
+from country_workspace.rdp.deduplication import workflow
 from country_workspace.rdp.deduplication.actions import ApprovalOutcome
 
 
 @pytest.fixture
 def approve(mocker: MockerFixture):
-    return mocker.patch.object(actions, "approve_deduplication_set")
+    return mocker.patch.object(workflow, "approve_deduplication_set")
 
 
 @pytest.mark.parametrize("outcome", [ApprovalOutcome.APPROVED, ApprovalOutcome.ABANDONED])
@@ -21,9 +21,9 @@ def test_approval_task_finishes_without_retry(approve, mocker: MockerFixture, ou
     approve.return_value = outcome
     retry = mocker.patch.object(tasks.approve_deduplication_set_task, "retry")
 
-    assert tasks.approve_deduplication_set_task.run(str(operation_id), "PROGRAM") == outcome.value
+    assert tasks.approve_deduplication_set_task.run(str(operation_id)) == outcome.value
 
-    approve.assert_called_once_with(operation_id=operation_id, group_reference_id="PROGRAM")
+    approve.assert_called_once_with(operation_id=operation_id)
     retry.assert_not_called()
 
 
@@ -44,7 +44,7 @@ def test_approval_task_retries_with_backoff_capped_by_visibility_timeout(
     retry = mocker.patch.object(tasks.approve_deduplication_set_task, "retry", return_value=Retry())
 
     with pytest.raises(Retry):
-        tasks.approve_deduplication_set_task.run(str(uuid4()), "PROGRAM")
+        tasks.approve_deduplication_set_task.run(str(uuid4()))
 
     retry.assert_called_once_with(countdown=countdown, max_retries=tasks.DEDUP_APPROVAL_MAX_RETRIES)
 
@@ -74,6 +74,6 @@ def test_approval_task_fails_after_max_retries(approve, mocker: MockerFixture) -
     retry = mocker.patch.object(tasks.approve_deduplication_set_task, "retry")
 
     with pytest.raises(RemoteUnavailableError, match="was not approved"):
-        tasks.approve_deduplication_set_task.run(str(uuid4()), "PROGRAM")
+        tasks.approve_deduplication_set_task.run(str(uuid4()))
 
     retry.assert_not_called()

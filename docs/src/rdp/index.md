@@ -39,9 +39,9 @@ See **[Create an RDP](create.md)** for details.
 
 ## RDP operations
 
-Country Workspace currently supports **[OCR](operations/ocr.md)** and **[biometric deduplication](operations/deduplication.md)**.
+Country Workspace currently supports **[OCR](operations/ocr.md)**, **[biometric deduplication](operations/deduplication.md)** and **[biographic deduplication](operations/biographic-deduplication.md)**.
 
-OCR is controlled by a global feature flag and is disabled by default. Biometric deduplication runs when enabled in the Program configuration. Each operation has its own processing state, findings, recovery, and review threshold.
+Biographic deduplication is enabled for every Program. OCR is controlled by a global feature flag and is disabled by default. Biometric deduplication runs when enabled in the Program configuration. Each operation has its own processing state, findings, recovery, and review threshold.
 
 See **[RDP operations](operations/index.md)** for the common operation lifecycle.
 

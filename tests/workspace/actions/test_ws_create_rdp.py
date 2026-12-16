@@ -147,19 +147,28 @@ def test_create_rdp_action(
         "country_office_id": program.country_office.id,
         "program_id": program.id,
         "pushed_by_id": app._user.id,
-        "operations": (
-            [
-                {
-                    "operation_type": RdpOperation.Type.OCR,
-                    "config": {
-                        "threshold_type": ThresholdType.COUNT,
-                        "threshold_value": "0",
-                    },
-                }
-            ]
-            if ocr_enabled
-            else []
-        ),
+        "operations": [
+            {
+                "operation_type": RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION,
+                "config": {
+                    "threshold_type": ThresholdType.COUNT,
+                    "threshold_value": "0",
+                },
+            },
+            *(
+                [
+                    {
+                        "operation_type": RdpOperation.Type.OCR,
+                        "config": {
+                            "threshold_type": ThresholdType.COUNT,
+                            "threshold_value": "0",
+                        },
+                    }
+                ]
+                if ocr_enabled
+                else []
+            ),
+        ],
     }
 
 
@@ -193,6 +202,13 @@ def test_create_rdp_action_with_biometric_deduplication(
             "config": {
                 "threshold_type": ThresholdType.COUNT,
                 "threshold_value": "1",
+            },
+        },
+        {
+            "operation_type": RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION,
+            "config": {
+                "threshold_type": ThresholdType.COUNT,
+                "threshold_value": "0",
             },
         },
     ]

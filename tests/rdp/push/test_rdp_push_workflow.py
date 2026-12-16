@@ -33,30 +33,11 @@ def test_push_callback_helpers(mocker: MockerFixture) -> None:
     )
 
 
-@pytest.mark.parametrize("with_operation", [True, False])
-def test_country_workspace_id_for_rdp(
-    rdp: Rdp,
-    biometric_operation,
-    mocker: MockerFixture,
-    with_operation: bool,
-) -> None:
-    mocker.patch.object(
-        workflow,
-        "biometric_operation_for_rdp",
-        return_value=biometric_operation if with_operation else None,
-    )
-
-    expected = str(biometric_operation.id) if with_operation else f"rdp-{rdp.pk}"
-
-    assert workflow._country_workspace_id_for_rdp(rdp) == expected
-
-
 def test_workflow_config_for_rdp(
     rdp: Rdp,
     mocker: MockerFixture,
 ) -> None:
     mocker.patch.object(workflow, "rdp_selection", return_value=(False, [1, 2]))
-    mocker.patch.object(workflow, "_country_workspace_id_for_rdp", return_value="CW")
 
     assert workflow._workflow_config_for_rdp(
         rdp=rdp,
@@ -64,7 +45,7 @@ def test_workflow_config_for_rdp(
     ) == {
         "batch_name": rdp.name,
         "co_slug": rdp.program.country_office.slug,
-        "country_workspace_id": "CW",
+        "country_workspace_id": str(rdp.deduplication_id),
         "imported_by_email": "user@example.com",
         "master_detail": False,
         "pks": [1, 2],
@@ -265,13 +246,12 @@ def test_evaluate_rdp_for_push_waits_for_operations(
     assert result["outcome"] == Rdp.PushStatus.PENDING
 
 
-def test_evaluate_rdp_for_push_without_biometric_operation(
+def test_evaluate_rdp_for_push_starts_push_attempt(
     rdp: Rdp,
     mocker: MockerFixture,
 ) -> None:
     mocker.patch.object(workflow, "lock_rdp_for_update", return_value=rdp)
     mocker.patch.object(workflow, "has_incomplete_rdp_operations", return_value=False)
-    mocker.patch.object(workflow, "biometric_operation_for_rdp", return_value=None)
     append_log = mocker.patch.object(workflow, "append_rdp_log")
     schedule = mocker.patch.object(workflow, "_schedule_push_preparation")
 
@@ -665,26 +645,16 @@ def test_raise_push_errors(
         workflow._raise_push_errors(processor)
 
 
-@pytest.mark.parametrize("with_operation", [True, False])
-def test_finish_successful_push(
-    push_pending_rdp: Rdp,
-    biometric_operation,
-    mocker: MockerFixture,
-    with_operation: bool,
-) -> None:
-    operation = biometric_operation if with_operation else None
-    mocker.patch.object(workflow, "biometric_operation_for_rdp", return_value=operation)
+def test_finish_successful_push(push_pending_rdp: Rdp, mocker: MockerFixture) -> None:
     removed = mocker.patch.object(workflow, "set_rdp_beneficiaries_removed")
     finish = mocker.patch.object(push_pending_rdp, "finish_push_attempt")
-    on_commit = mocker.patch.object(workflow.transaction, "on_commit")
+    approve = mocker.patch.object(workflow, "schedule_deduplication_approval")
 
     workflow._finish_successful_push(rdp=push_pending_rdp, hope_rdi_id="RID")
 
     removed.assert_called_once_with(rdp=push_pending_rdp, removed=True)
     finish.assert_called_once_with(status=Rdp.PushStatus.SUCCESS, hope_rdi_id="RID")
-
-    callback = on_commit.call_args.args[0]
-    assert callback.keywords["operation_id"] == (operation.id if operation else None)
+    approve.assert_called_once_with(push_pending_rdp)
 
 
 @pytest.mark.parametrize("active", [True, False])
