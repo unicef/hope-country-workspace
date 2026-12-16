@@ -51,6 +51,7 @@ ignore = [
   "ANN401",
   "B904", # raise-without-from-inside-except: syntax not compatible with py2
   "COM812",
+  "CPY001", # Missing copyright notice at top of file
   "D100", # Missing docstring in public module
   "D101", # Missing docstring in public class
   "D102", #  Missing docstring in public method
@@ -111,7 +112,7 @@ section-order = ["future", "standard-library", "third-party", "first-party", "lo
 [lint.per-file-ignores]
 ".semgrep/**/*.py" = ["ALL"]
 "docs/**.py" = ["TC002", "U"]
-"tests/**.py" = ["S101", "PGH004", "TRY002", "TRY", "PYI024", "PD901", "INP001", "PLR2004", "S", "SIM117", "D", "UP", "PLR0913", "ANN", "N999"]
+"tests/**.py" = ["S101", "PGH004", "TRY002", "TRY", "PYI024", "PD901", "INP001", "PLR2004", "PLR0913", "PLR0917", "S", "SIM117", "D", "UP", "ANN", "N999"]
 "src/country_workspace/version.py" = ["ALL", ]
 "src/**/migrations/**.py" = ["E501", ]
 "src/**/versioning/**.py" = ["N999", ]

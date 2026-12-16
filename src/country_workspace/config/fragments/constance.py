@@ -75,9 +75,11 @@ CONSTANCE_CONFIG = {
     "CACHE_BY_VERSION": (False, "Invalidate Cache on CW version change", bool),
     "CONCURRENCY_GUARD": (
         True,
-        "Prevent updates if data has changed after export. When enabled, the system will reject updates to records"
-        " that were modified after they were exported. This helps maintain data consistency and prevents accidental"
-        " overwrites of newer information.",
+        (
+            "Prevent updates if data has changed after export. When enabled, the system will reject updates to records"
+            " that were modified after they were exported. This helps maintain data consistency and prevents accidental"
+            " overwrites of newer information."
+        ),
         bool,
     ),
     "MAILJET_API_KEY": (MAILJET_API_KEY, "Mailjet API key", str),
@@ -107,14 +109,18 @@ CONSTANCE_CONFIG = {
         int,
     ),
     "KOBO_FIELDS_TO_IGNORE": (
-        "audit, collect_individual_data, deviceid, start, end, hh_geopoint, instanceid, number_alternate, "
-        "number_primary, number_repeat, org_name_enumerator, rootuuid, uuid",
+        (
+            "audit, collect_individual_data, deviceid, start, end, hh_geopoint, instanceid, number_alternate, "
+            "number_primary, number_repeat, org_name_enumerator, rootuuid, uuid"
+        ),
         "Comma separated Kobo system specific fields to ignore during data import",
         str,
     ),
     "KOBO_HH_FIELDS_TO_IGNORE": (
-        "audit, collect_individual_data, deviceid, end, hh_geopoint, instanceid, number_alternate, "
-        "number_primary, number_repeat, org_name_enumerator, rootuuid, uuid",
+        (
+            "audit, collect_individual_data, deviceid, end, hh_geopoint, instanceid, number_alternate, "
+            "number_primary, number_repeat, org_name_enumerator, rootuuid, uuid"
+        ),
         "Comma separated default Kobo household fields to ignore during data import",
         str,
     ),
@@ -153,6 +159,9 @@ CONSTANCE_CONFIG = {
         "Comma separated default XLS individual fields to ignore during data import",
         str,
     ),
+    "DEFAULT_HOUSEHOLD_DATACHECKER_PK": (0, "Default household DataChecker PK used as template", int),
+    "DEFAULT_INDIVIDUAL_DATACHECKER_PK": (0, "Default individual DataChecker PK used as template", int),
+    "DEFAULT_PEOPLE_DATACHECKER_PK": (0, "Default people DataChecker PK used as template", int),
 }
 
 CONSTANCE_CONFIG_FIELDSETS = {
@@ -192,6 +201,11 @@ CONSTANCE_CONFIG_FIELDSETS = {
     "Data Import Settings - XLS": (
         "XLS_HH_FIELDS_TO_IGNORE",
         "XLS_IND_FIELDS_TO_IGNORE",
+    ),
+    "DataChecker Defaults": (
+        "DEFAULT_HOUSEHOLD_DATACHECKER_PK",
+        "DEFAULT_INDIVIDUAL_DATACHECKER_PK",
+        "DEFAULT_PEOPLE_DATACHECKER_PK",
     ),
     "Remote System Settings - Dedup Engine": (
         "DEDUP_API_URL",

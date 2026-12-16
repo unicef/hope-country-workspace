@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -86,7 +86,7 @@ def test_ws_validate(
             job: "AsyncJob" = household.program.jobs.first()
             assert job is not None
             household.refresh_from_db()
-            assert household.last_checked.date() == datetime.date(2020, 1, 1)
+            assert household.last_checked.date() == dt.date(2020, 1, 1)
             assert household.errors
 
 
