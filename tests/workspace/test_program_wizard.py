@@ -3,6 +3,7 @@ from django import forms
 
 from country_workspace.validators.registry import NoopValidator, beneficiary_validator_registry
 from country_workspace.workspaces.admin.program_wizard import (
+    AddFieldForm,
     ProgramWizardStep1Form,
     add_custom_field,
     apply_field_edits,
@@ -127,6 +128,19 @@ def test_get_default_checker_errors(settings):
     with override_config(DEFAULT_HOUSEHOLD_DATACHECKER_PK=999999):
         with pytest.raises(ValueError, match="was not found"):
             get_default_checker(scope)
+
+
+def test_get_scope_for_program_unknown():
+    from country_workspace.workspaces.admin.program_wizard import get_scope_for_program
+
+    program = CountryProgramFactory()
+    with pytest.raises(ValueError, match="Unknown scope"):
+        get_scope_for_program(program, "nonexistent")
+
+
+def test_add_field_form_sets_choices():
+    form = AddFieldForm()
+    assert form.fields["field_type"].choices
 
 
 def test_unique_name_handles_empty_and_collisions():
