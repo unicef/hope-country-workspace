@@ -55,6 +55,11 @@ def program(mocker: MockerFixture) -> Callable[..., Any]:
             household_checker=household,
             individual_checker=individual,
             country_office=None,
+            household_columns="",
+            individual_columns="",
+            hh_alien_columns_to_ignore="",
+            ind_alien_columns_to_ignore="",
+            alien_validation_enabled=False,
         )
 
     return _make
