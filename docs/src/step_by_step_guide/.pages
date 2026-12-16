@@ -3,3 +3,4 @@ nav:
   - Getting started: getting_started.md
   - Data import: data_import.md
   - Data preparation: data_preparation.md
+  - Registration Data Push: rdp.md

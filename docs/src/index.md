@@ -7,7 +7,7 @@ title: Documentation
 Hope Workspace is part of the [UNICEF HOPE](https://github.com/unicef/hope) ecosystem and manages the data import and cleansing phase of the beneficiary
 management process.
 
-For a step-by-step introduction, see the [End-to-End User Guide](user_guide/index.md).
+Follow the [Step-by-Step Guide](step_by_step_guide/index.md) to prepare beneficiary data and send it to HOPE Core.
 
 ### Implemented Features
 

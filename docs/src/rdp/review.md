@@ -1,82 +1,108 @@
 # Review and Clean RDP
 
-After all configured **[RDP operations](operations/index.md)** complete successfully, manual review is required if one or more operations exceed their configured findings threshold.
+**Awaiting review** means all checks succeeded and at least one exceeded
+its limit. The push is paused until you choose an action.
 
-Country Workspace evaluates each operation independently. If no threshold is exceeded, the RDP continues automatically to the **[HOPE Core push](push.md)**. Otherwise, it moves to `REVIEW_PENDING`.
+## Check why the RDP paused
 
-```mermaid
-flowchart TD
-    A[All RDP operations SUCCESS] --> B{Any threshold exceeded?}
-    B -->|No| C[Push to HOPE Core]
-    B -->|Yes| D[REVIEW_PENDING]
-    D --> E[Push all to HOPE]
-    D --> F[Create clean RDP]
-    D --> G[Cancel RDP]
-    E --> C
-    F --> H[Replacement RDP]
-    H --> I[Run RDP operations again]
-    G --> J[CANCELLED]
-```
+1. Under **RDP log**, click **Show log** and find **Review required**.
+2. Look for checks with `"threshold_exceeded": true`. Compare `threshold_value`
+   with `findings_count` or `findings_rate`, depending on the
+   [threshold type](operations/index.md#configuration).
+3. Under **Operations**, click **View findings** for each of these checks.
+   [Inspect the records](../step_by_step_guide/rdp.md#inspect-the-findings)
+   and return to the RDP.
 
-See **[OCR](operations/ocr.md#review)** and **[Biometric deduplication](operations/deduplication.md#review)** for operation-specific findings and threshold calculation.
+One duplicate can involve two people. **Number of findings** counts that
+finding once, even if **Affected individuals** shows two. A limit of 1 allows
+one finding. The second triggers review.
+
+For **Findings rate**, Country Workspace compares the exact rate with the
+limit before rounding the rate for display.
 
 ## Review decisions
 
-From `REVIEW_PENDING`, the user can choose one of three outcomes:
-
-| Decision | Result |
+| What you want to do | Action |
 | --- | --- |
-| **Push all to HOPE** | Accept the exceeded findings and continue with all beneficiaries. |
-| **Create clean RDP** | Create a replacement RDP after deciding which exceeded operation findings should remove affected beneficiaries. |
-| **Cancel RDP** | Cancel the current RDP without creating a replacement. |
+| Send everyone despite the findings | Click **Push all to HOPE** and confirm. [Follow the push](push.md) on this RDP. |
+| Exclude records flagged by selected checks | [Create a clean RDP](#create-clean-rdp). |
+| Stop or choose specific records yourself | [Cancel the RDP](#cancel-from-review). This can take effect immediately. |
 
-**Push all to HOPE** is the full-review override. The RDP continues to `PUSH_PENDING` with its existing beneficiary selection.
+The first two actions require **Can push RDP to HOPE** and are blocked
+during Programme cleanup. Direct cancellation requires **Can cancel RDP**.
 
-See **[Push to HOPE Core](push.md)** for the subsequent push flow and **[Lifecycle and statuses](lifecycle.md)** for status transitions.
+If **Cancel RDP** or **Create clean RDP** shows a warning about a linked
+Registration Data Import (RDI), proceed only after verifying that the RDI
+was manually deleted in HOPE.
 
 ## Create clean RDP
 
-**Create clean RDP** shows only operations whose thresholds were exceeded. All are selected by default, and at least one must remain selected.
+Click **Create clean RDP**. The [form](../step_by_step_guide/rdp.md#create-a-clean-rdp)
+lists only checks that exceeded their limits. All are selected by default.
 
-For each exceeded operation, the user decides whether its findings should clean the beneficiary selection:
+**Each box applies to the entire check.** Filters on the Findings page
+have no effect on exclusions.
 
-| Selection | Replacement behavior |
+- Keep a box selected to exclude everyone in the RDP involved in that check's findings.
+- Clear a box to accept that check's findings for people who remain after all exclusions.
+
+In a household-based Programme, **one affected member excludes the whole
+household**. A duplicate involving two selected households excludes both.
+To keep just one, click **Go back** and [cancel the RDP](#cancel-from-review)
+before making a new selection.
+
+In a people-only Programme, both people in a duplicate pair are excluded
+if both are in the RDP. Related records outside the RDP stay unchanged.
+
+Keep at least one box selected. At least one household or person must remain.
+**The new RDP can start sending data automatically.** Click **Create clean RDP**
+again to proceed.
+
+### If creation is blocked
+
+| Problem | What to do |
 | --- | --- |
-| Checked | Beneficiaries affected by that operation's findings are excluded. Its replacement threshold becomes **Number of findings = 0**. |
-| Unchecked | The operation does not exclude beneficiaries by itself. Its replacement threshold becomes the number of findings that still apply after the selected cleanups. |
-
-Operations whose thresholds were not exceeded keep their original configuration.
-
-For household-based Programs, excluding an affected Individual excludes the whole Household. For people-only Programs, the affected Individual is excluded directly.
-
-Findings associated only with beneficiaries already removed by another selected operation no longer affect the remaining selection.
+| No beneficiaries remain | Check who each operation would exclude or click **Go back** to choose another action. |
+| Results or selection changed | Reopen the RDP and review the latest findings. |
+| A record is invalid | [Resolve the validation error](create.md#if-the-rdp-does-not-appear) before trying again. |
+| DedupEngine reports a different state | Check the original [Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle). It must be in the `DEDUPLICATED` state. |
 
 ## Replacement RDP
 
-After the decisions are validated, the source RDP changes to `CANCELLED` and Country Workspace creates a new `PENDING` RDP from the remaining beneficiaries.
+Once the remaining records pass the creation checks, Country Workspace
+marks the original RDP **Cancelled** and opens a new one with `clean` at
+the end of its name. Click **Records** on the new RDP to see who remains.
 
-The replacement RDP keeps all configured **[RDP operations](operations/index.md)** and runs them again using the adjusted review thresholds.
+If the original RDP included biometric deduplication, the new RDP waits for
+**Reject cancelled RDP deduplication set**. Look in **Processing history**
+on the **original RDP**, even if only OCR triggered review. If the job failed,
+open it to read the error. **Retry operations** cannot restart this job.
 
-For a selected operation, any new finding can require review again because its threshold is reset to `0`. For an unchecked exceeded operation, the adjusted threshold accepts the reviewed findings that still apply to the replacement selection, while additional findings can trigger review again.
+### Why review can happen again
 
-```mermaid
-flowchart LR
-    A[Source RDP<br/>REVIEW_PENDING]
-        --> B[Choose exceeded operations to clean]
-    B --> C[Remove affected beneficiaries]
-    C --> D[Cancel source RDP]
-    D --> E[Create replacement RDP<br/>PENDING]
-    E --> F[Run all configured operations again]
-```
+The new RDP reruns the original checks. If [OCR](operations/ocr.md#review)
+has since been disabled, you can still use its findings for exclusions,
+but the new RDP skips OCR.
 
-If biometric deduplication is configured, Country Workspace also rejects the source **[Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle)** before processing of the replacement RDP continues.
+| Choice on the form | Limit for the new check |
+| --- | --- |
+| Checked | **Number of findings** is **0**. |
+| Unchecked | **Number of findings** equals the number of findings that still apply after exclusions. |
+| Check was not listed | The original threshold type and value stay in place. |
 
-Creation is blocked if no beneficiaries would remain, or if the operation results or beneficiary selection changed while the review decision was being made.
+For example, both checks exceeded their limits. You kept biometric
+deduplication selected and cleared the OCR box. Of three OCR findings,
+one involved an excluded household. The new OCR limit is **2 findings**,
+even if you originally chose **Findings rate**. A third triggers review again.
+
+[Monitor the new RDP](../step_by_step_guide/rdp.md#3-monitor-processing).
+If all checks succeed within their limits or none remain, the push starts
+automatically. To see the original findings, open the cancelled RDP and
+click **View findings**.
 
 ## Cancel from review
 
-**Cancel RDP** changes the reviewed RDP to `CANCELLED` without creating a replacement.
-
-For biometric RDPs, Country Workspace also handles DedupEngine cleanup when required.
-
-See **[Cancel an RDP](lifecycle.md#cancel-an-rdp)** for the general cancellation rules.
+**Cancel RDP** stops the current RDP without creating another one.
+[Check any biometric cleanup](lifecycle.md#cancel-an-rdp), then
+[correct and validate the records](../step_by_step_guide/data_preparation.md#4-correct-and-update-records)
+if needed before [starting again](create.md).

@@ -1,32 +1,45 @@
 # Create an RDP
 
-A **Registration Data Push (RDP)** contains beneficiary records selected for processing and transfer to HOPE Core.
-
-RDPs are created within the selected **[Program](../program.md)** in the **[Analyst / Collector Workspace](../interfaces.md#analyst-collector-workspace)**.
+A Registration Data Push (RDP) groups the records you want to send to HOPE Core.
+For a walkthrough with screenshots, see the [Step-by-Step Guide](../step_by_step_guide/rdp.md).
 
 ## Before creating an RDP
 
-Make sure that the required **Office** and **Program** are selected and that the beneficiary records are ready for RDP processing.
+Check the **Office** and **Programme** in the top bar. In **Registration Data Pushes**,
+check for an unfinished RDP. A Programme can have only one at a time.
+An RDP with status **Failure** still counts.
 
-Country Workspace validates the records required for the RDP. Creation is blocked if no beneficiaries are selected, required records are invalid or conflict with an open or successful RDP, or another unfinished RDP already exists for the Program.
+**[Validate records again after bulk edits](../data_cleaning_updates.md#verify-the-changes).**
+The creation job uses saved validation results. It does not run the DataChecker
+again, so an old green tick can be misleading.
 
-For household-based Programs, validation also covers the Individuals required for the push, including referenced collectors.
+- For a household-based Programme, validate the households.
+  This also checks their members and linked [external collectors](push.md#collectors).
+- For a people-only Programme, validate the people you want to send.
 
 ## Configure RDP processing
 
-Select the beneficiary records and choose **Create RDP**.
+1. [Select the households or people](../step_by_step_guide/rdp.md#1-select-beneficiaries).
+   Choose **Create RDP** from **Action** and click **Go**.
+2. Enter a **Batch name** for the RDP or leave it blank to use the current
+   date and time, for example `RDP 2026-12-15 09:56:45`.
+3. If **Operations** appears, choose a **Threshold type** and enter a
+   **Threshold** for each check.
 
-The optional **Batch name** becomes the RDP name. If it is left blank, Country Workspace generates a name in the form `RDP YYYY-MM-DD HH:MM:SS`.
+[Biometric deduplication](operations/deduplication.md#configuration) appears
+when enabled for the Programme. [OCR](operations/ocr.md#configuration)
+appears when enabled for Country Workspace.
 
-The creation page also shows configuration for the **[RDP operations](operations/index.md)** available for the Program. **[OCR](operations/ocr.md)** is included when its global feature flag is enabled (disabled by default); **[biometric deduplication](operations/deduplication.md)** is included when it is enabled for the Program.
-
-Each operation has its own review threshold, configured as **Number of findings** or **Findings rate**. The rate denominator depends on the operation.
-
-See the operation-specific pages for threshold details and **[Review and Clean RDP](review.md)** for how thresholds affect the workflow.
+- **Number of findings** sets a limit for the whole check. For example,
+  if the limit is 2, the third finding triggers review.
+- **Findings rate** sets a limit per 100 people covered by the check.
+  Hover over **ⓘ** beside **Findings rate** to see who counts for that check.
 
 ## Create the RDP
 
-After the configuration is submitted, Country Workspace schedules RDP creation. The background job validates the selection before saving the RDP.
+**The push can start automatically.** Check your selection and thresholds
+before clicking **Create RDP**. Country Workspace opens **Registration Data Pushes**
+while the creation job checks your selection.
 
 ```mermaid
 flowchart LR
@@ -39,14 +52,29 @@ flowchart LR
     F --> G[Start RDP processing]
 ```
 
-If the checks succeed, Country Workspace creates the RDP in `PENDING`, links the selected beneficiaries, creates its configured operations, and starts processing automatically.
+### If the RDP does not appear
 
-If a check fails, the RDP is not created and the failure is recorded in the background job. This also applies if OCR is configured in the job but disabled when it runs.
+Open **Async Jobs** and find **Create RDP**. Wait for the job to finish.
+If it fails, open it to read the error. Correct the problem before trying again.
+
+| What the error mentions | What to do |
+| --- | --- |
+| An invalid household (`HH`) or individual (`Ind`) | Find the record by ID, correct any errors and validate it. This error also covers records marked **Not Verified**. |
+| A field contains text instead of a file | [Check the image field](../images.md#replace-or-clear-an-image), correct it and validate the record. |
+| A record is already in another open or successful RDP | Check **Records** on the other RDP before changing your selection. |
+| Another RDP is unfinished | [Check its status](../step_by_step_guide/rdp.md#3-monitor-processing) and resolve it first. |
+| Programme cleanup is in progress | Wait for cleanup to finish and check which records remain. |
+| OCR was disabled after you submitted the form | Reopen **Create RDP** and check which operations are available before submitting again. |
 
 ## After creation
 
-Configured operations run independently while the RDP remains `PENDING`.
+Open the RDP and [monitor processing](../step_by_step_guide/rdp.md#3-monitor-processing).
+The RDP stays **Pending** while its operations run. If an operation fails,
+[check the failed operation](../step_by_step_guide/rdp.md#if-an-operation-fails).
 
-After all operations complete successfully, Country Workspace evaluates their review thresholds. The RDP then either continues automatically toward the **[HOPE Core push](push.md)** or moves to `REVIEW_PENDING`. If no operations are configured, it proceeds directly to push evaluation.
+When all operations succeed, Country Workspace compares each result with
+its threshold. If any result exceeds its limit, the RDP shows **Awaiting review**.
+[Review the findings](review.md) to decide what to send.
 
-See **[RDP operations](operations/index.md)** for operation processing, **[Review and Clean RDP](review.md)** for manual review, and **[Lifecycle and statuses](lifecycle.md)** for the complete state flow.
+If all checks succeed within their limits or no operations are configured,
+the [push to HOPE Core](push.md) starts automatically.

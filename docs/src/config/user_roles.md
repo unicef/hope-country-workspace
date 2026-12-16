@@ -1,122 +1,109 @@
 # User Roles and Permissions
 
-Proper user role and permission configuration ensures that users have appropriate access levels based on their responsibilities.
-
-## Understanding the Permission System
-
-Permissions in Country Workspace are organized through **Groups** and the **User Role** table, not through the Django user model directly.
-
-The main idea is that **permissions are per office or per program within a specific office**.
-
-### How Permissions Work
-
-1. **Create a Group** with specific permissions
-2. **Assign the Group to a User** via the User Role table for a specific office and optionally a specific program
-3. The permissions control:
-    - Which country offices a user can access
-    - Which programs within those offices they can work with
-    - What actions they can perform (e.g., push data to HOPE, validate records, etc.)
+A **group** defines what a user can do. A **user role** assigns that group
+to a user in a country office. You can also specify a program and an expiry date.
 
 ## Creating Groups with Permissions
 
-### Step 1: Create a Group
+1. In [Staff Administration](../interfaces.md#staff-administration), open
+   **Authentication and Authorization** > **Groups**.
+2. Click **Add group** and enter a **Name**, such as *Data validators*.
+3. Under **Permissions**, choose the pages and [actions](#available-permissions)
+   the group needs.
+4. Click **Save**.
 
-Navigate to:
-```
-Admin › Authentication and Authorization › Groups
-```
-
-Click **[Add Group]** and give it a descriptive name (e.g., "Data Collectors", "Validators", "Managers").
-
-### Step 2: Assign Permissions to the Group
-
-Select the appropriate permissions from the available list. See the [Available Permissions](#available-permissions) section below for details on each permission.
+You can reuse an existing group. Changing its permissions affects everyone
+who uses it.
 
 ## Assigning User Roles
 
-Navigate to:
-```
-Admin › COUNTRY WORKSPACE › User roles
-```
+1. In **Staff Administration**, open **Country Workspace** > **User roles**.
+2. Click **Add user role** and select **User**, **Country office** and **Group**.
+3. Under **Program**, select a program from that office or leave the field
+   blank. See [which programs appear](#check-which-programs-appear).
+4. If the role is temporary, set **Expires**. Starting on that date, the
+   program selector ignores this role.
+5. Click **Save**.
 
-### Required Fields
+You can assign the same group to a user only once per office, even for
+different programs. To change the program or expiry date, edit the existing role.
 
-- **User** - Select the user to grant permissions to
-- **Country Office** - Select the office this role applies to
-- **Group** - Select the group with the permissions you want to grant
+### Check which programs appear
 
-### Optional Fields
+The **Programme** list depends on the user’s unexpired roles in the selected
+office. Superusers see all enabled programs.
 
-- **Programme** - If left empty, the user will have permissions for **all programs** within the selected office. If a program is selected, permissions apply only to that specific program.
-- **Expires** - If not set, permissions **never expire**. Set a date to create temporary access.
+| Roles in the office | Enabled programs shown |
+| --- | --- |
+| One role with **Program** blank | All programs in the office |
+| One role with **Program** set | That program only |
+| Several roles | Only programs named in those roles. If all **Program** fields are blank, the list is empty. |
+| No unexpired roles | None |
 
-### Example Scenarios
-
-**Grant office-wide access:**
-- User: john.doe
-- Country Office: Afghanistan
-- Group: Data Validators
-- Programme: (empty)
-
-Result: John can validate data for all programs in Afghanistan office.
-
-**Grant program-specific access:**
-- User: jane.smith
-- Country Office: Ukraine
-- Group: Data Collectors
-- Programme: Cash Transfer Program
-- Expires: 2025-12-31
-
-Result: Jane can collect data only for the Cash Transfer Program in Ukraine office until December 31, 2025.
+Check the available actions separately. Some actions, including **Create RDP**,
+check permissions for the whole office. Setting **Program** or **Expires**
+alone does not restrict every action.
 
 ## Available Permissions
 
+Users need access to the page as well as permission to perform the action.
+For example, to upload an edited workbook, choose **Can Import beneficiaries**
+for **Update Records**.
+
 ### Programme Permissions
 
-- **`workspaces.import_program_data`** - Can Import beneficiaries
-
-    Allows users to import beneficiary data (Households and Individuals) into the program from various sources (Kobo, Aurora, XLS).
-
-- **`country_workspace.export_import_template`** - Can Export import template
-
-    Allows users to download, from the programme page, an empty `.xlsx` template built from the programme's data checkers. The file has a `Households` and an `Individuals` sheet (or a single `People` sheet for people-only programmes) and can be shared with the country office, then imported back through **Import Data** without changing the import form defaults.
-
-- **`country_workspace.view_admin_link`** - Can see admin links
-
-    Allows staff users to see the admin link icon (the arrow next to a field label or in the page breadcrumbs) that opens the related object in the Django admin. Users without this permission don't see the link, even if they are staff.
+| Action | Permission checked |
+| --- | --- |
+| **Import Data**, **Update Records** or **Import pictures** | `country_workspace.import_program_data` |
+| **Export Import Template** to download an empty workbook | `country_workspace.export_import_template` |
+| **Reprocess Batch** or **Run Formula on Existing Records** | `country_workspace.reprocess_batch` |
+| **Configure Columns**, **Configure Alien Fields to Ignore**, **Set Defaults** or **Update Dedup Settings** | `workspaces.change_countryprogram` |
 
 ### Beneficiary (Household/Individual) Permissions
 
-- **`workspaces.validate_beneficiary`** - Can validate Beneficiary Records
+| Action on selected records | Permission checked |
+| --- | --- |
+| **Validate selected records** | `country_workspace.validate_beneficiary` |
+| **Mass update record fields** or **Concatenate field action** | `country_workspace.mass_update_beneficiary` |
+| **Update fields using RegEx** | `country_workspace.regex_update_beneficiary` |
+| **Export records as .xlsx for bulk updates** | `country_workspace.export_beneficiary` |
+| **Calculate record checksum** | `country_workspace.calculate_checksum` |
+| **Parse name into components** | `country_workspace.name_parser_beneficiary` |
 
-    Allows users to run validation checks on household and individual records to ensure data quality.
+For [Excel updates](../step_by_step_guide/data_preparation.md#update-records-in-excel),
+users need both **Export records as .xlsx for bulk updates** and **Update Records**.
 
-- **`workspaces.mass_update_beneficiary`** - Can Mass update Beneficiary Records
+### Registration Data Pushes
 
-    Allows users to perform bulk field updates on multiple records at once using the mass update action.
+**[Creating an RDP](../step_by_step_guide/rdp.md#2-create-the-rdp) can send data to HOPE automatically.**
+After the initial checks, the push starts if there are no operations or all
+succeed within their limits. This can happen even if the user lacks
+**Can push RDP to HOPE**.
 
-- **`workspaces.regex_update_beneficiary`** - Can RegEx update Beneficiary Records
+| Action | Permission in Groups | Permission code |
+| --- | --- | --- |
+| **Create RDP** or **Retry operations** | Can create RDP from selected beneficiaries | `country_workspace.create_rdp` |
+| **Push all to HOPE**, **Create clean RDP** or **Retry push to HOPE** | Can push RDP to HOPE | `country_workspace.push_rdp_to_hope` |
+| [Cancel RDP](../rdp/lifecycle.md#cancel-an-rdp) | Can cancel RDP | `country_workspace.cancel_rdp` |
+| [Reset](../rdp/lifecycle.md#staff-reset) or [Fail stuck push](../rdp/lifecycle.md#recover-a-stuck-push) in **Staff Administration** | Can reset RDP | `country_workspace.reset_rdp` |
 
-    Allows users to update fields using regular expressions for pattern-based replacements.
+The [RDP status](../rdp/lifecycle.md#statuses) also determines which actions are available.
 
-- **`workspaces.export_beneficiary`** - Can Export Beneficiary Records
+For read-only access in the workspace, use these permissions.
 
-    Allows users to export records to .xlsx files for offline bulk editing and reimport.
-
-- **`workspaces.push_beneficiary_to_hope`** - Can Push Beneficiary Records To HOPE core
-
-    Allows users to push validated beneficiary data to the HOPE core system. This is a critical permission as it affects production data.
-
-- **`workspaces.calculate_checksum`** - Can calculate checksum for Beneficiary Records
-
-    Allows users to calculate checksums for data integrity verification.
-
-- **`workspaces.name_parser_beneficiary`** - Can Parse Name into Components
-
-    Allows users to parse name into components.
+- **Registration Data Pushes** — `workspaces.view_countryrdp`.
+- **Findings** — also add `workspaces.view_countryindividual`.
+- Household links and the **Household ID** filter — also add `workspaces.view_countryhousehold` for household-based programs.
 
 ### Job Permissions
 
-- **`country_workspace.debug_job`** - Can debug background jobs
+For read-only access to **Async Jobs**, use `workspaces.view_countryasyncjob`.
+Users can open a job to read its **Error**.
+**Check** and **Queue** require `country_workspace.debug_job`.
+Only superusers can see **Result**.
 
-    Allows users to access debugging information for asynchronous background jobs and tasks.
+### Admin Links
+
+For staff users, `country_workspace.view_admin_link` shows arrows that open
+related records in **Staff Administration**. Users still need permission
+to view those records.

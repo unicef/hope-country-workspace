@@ -1,6 +1,6 @@
 nav:
   - Home: index.md
-  - User Guide: user_guide
+  - Step-by-Step Guide: step_by_step_guide
   - contributing.md
   - run
   - config
