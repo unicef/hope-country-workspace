@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 from admin_extra_buttons.api import button, choice, view
 from admin_extra_buttons.buttons import ChoiceButton
@@ -8,8 +8,9 @@ from django.contrib import messages
 from django.contrib.admin import display, register
 from django.db.models import Field, QuerySet
 from django.http import FileResponse, Http404, HttpRequest, HttpResponse, HttpResponseRedirect
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import render
-from django.urls import reverse
+from django.urls import path, reverse
 from django.utils.translation import gettext as _
 from django.utils.html import format_html_join
 from django.utils.text import slugify
@@ -19,12 +20,24 @@ from country_workspace.contrib.dedup_engine import make_dedup_client
 from country_workspace.rdp import get_program_dedup_settings_policy
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 from country_workspace.models import Household, Individual
+from hope_flex_fields.models import DataChecker
 from country_workspace.models.base import Validable
 from country_workspace.state import state
 from country_workspace.utils.import_template import NoDataCheckerError, build_import_template, get_sheet_plans
 from ._import_data import ImportDataMixin
 from .cleaners.bulk_update import import_household_updates, import_individual_updates
 from .forms import BulkUpdateImportForm, MassDefaultsForm, DedupSettingsForm
+from .program_wizard import (
+    AddFieldForm,
+    ProgramWizardStep1Form,
+    add_custom_field,
+    apply_field_edits,
+    clone_checker_for_program,
+    get_checker_field_rows,
+    get_default_checker,
+    get_scope_for_program,
+    get_wizard_scopes,
+)
 from ..permissions import can_change_country_program, can_export_import_template, can_import_program_data
 from ..models import CountryProgram
 from ..options import WorkspaceModelAdmin
@@ -32,9 +45,6 @@ from ..sites import workspace
 from ..templatetags.workspace_status import status_box
 from ...models import AsyncJob
 
-
-if TYPE_CHECKING:
-    from hope_flex_fields.models import DataChecker
 
 DEDUP_SETTINGS_FETCH_TIMEOUT: Final[tuple[int, int]] = (2, 3)
 XLSX_CONTENT_TYPE: Final[str] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -56,6 +66,10 @@ class SelectColumnsForm(forms.Form):
         self.fields["columns"].choices = self.model_core_fields + columns
 
 
+class SelectIndividualColumnsForm(SelectColumnsForm):
+    model_core_fields = [("name", "name"), ("id", "id"), ("household", "household")]
+
+
 class AlienColumnsForm(forms.Form):
     new_columns = forms.MultipleChoiceField(
         required=False,
@@ -74,10 +88,6 @@ class AlienColumnsForm(forms.Form):
             self.initial["new_columns"] = existing_columns
 
 
-class SelectIndividualColumnsForm(SelectColumnsForm):
-    model_core_fields = [("name", "name"), ("id", "id"), ("household", "household")]
-
-
 class ProgramForm(forms.ModelForm):
     class Meta:
         model = CountryProgram
@@ -87,13 +97,15 @@ class ProgramForm(forms.ModelForm):
             "status",
             "sector",
             "beneficiary_validator",
-            "alien_validation_enabled",
             "household_checker",
             "individual_checker",
             "household_search",
             "individual_search",
             "household_columns",
             "individual_columns",
+            "alien_validation_enabled",
+            "hh_alien_columns_to_ignore",
+            "ind_alien_columns_to_ignore",
             "extra_fields",
             "serializer",
         )
@@ -113,13 +125,13 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
     readonly_fields = (
         "individual_columns",
         "household_columns",
-        "hh_alien_columns_to_ignore",
-        "ind_alien_columns_to_ignore",
         "code",
         "status_display",
         "sector",
         "name",
         "dedup_settings",
+        "hh_alien_columns_to_ignore",
+        "ind_alien_columns_to_ignore",
     )
     form = ProgramForm
     ordering = ("name",)
@@ -137,6 +149,17 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[CountryProgram]:
         return CountryProgram.objects.filter(country_office=state.tenant, enabled=True)
+
+    def get_urls(self) -> list:
+        urls = super().get_urls()
+        custom = [
+            path(
+                "<path:object_id>/configure-checker/<str:scope_key>/",
+                self.admin_site.admin_view(self.configure_checker),
+                name="workspaces_countryprogram_configure_checker",
+            ),
+        ]
+        return custom + urls
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         return False
@@ -340,13 +363,27 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
 
         return render(request, "workspace/program/configure_columns.html", context)
 
+    @staticmethod
+    def _can_configure(
+        button: ChoiceButton,
+        model: type[Validable],
+        require_master_detail: bool = False,
+    ) -> bool:
+        if not (program := button.context.get("original")):
+            return False
+        if not getattr(program, "beneficiary_group", None) or (
+            require_master_detail and program.is_social_worker_program
+        ):
+            return False
+        return program.get_checker_for(model) is not None
+
     def _configure_alien_fields(
         self,
         request: HttpRequest,
         form_class: type[AlienColumnsForm],
         context: dict[str, Any],
-    ) -> "HttpResponse":
-        program: "CountryProgram" = context["original"]
+    ) -> HttpResponse:
+        program: CountryProgram = context["original"]
         storage_field: str = context["storage_field"]
 
         if request.method == "POST":
@@ -428,6 +465,19 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         return self._configure_columns(request, SelectColumnsForm, context)
 
     @view(
+        label=_("Set Defaults"),
+        permission=can_change_country_program,
+        visible=lambda btn: CountryProgramAdmin._can_configure(btn, Household, require_master_detail=True),
+    )
+    def household_defaults(self, request: HttpRequest, pk: str) -> HttpResponse:
+        """Workspace wrapper: configure default values for group records via choice."""
+        context = self.get_common_context(request, pk)
+        program: CountryProgram = context["original"]
+        context["checker"] = program.household_checker
+        context["defaults_scope_model"] = Household
+        return self._set_defaults(request, MassDefaultsForm, context)
+
+    @view(
         label=_("Configure Alien Fields to Ignore"),
         permission=can_change_country_program,
         visible=lambda btn: CountryProgramAdmin._can_configure(btn, Household, require_master_detail=True),
@@ -442,35 +492,6 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         context["checker"] = program.household_checker
         context["storage_field"] = "hh_alien_columns_to_ignore"
         return self._configure_alien_fields(request, AlienColumnsForm, context)
-
-    @view(
-        label=_("Configure Alien Fields to Ignore"),
-        permission=can_change_country_program,
-        visible=lambda btn: CountryProgramAdmin._can_configure(btn, Individual, require_master_detail=True),
-    )
-    def individual_alien_fields_to_ignore(self, request: HttpRequest, pk: str) -> HttpResponse:
-        context = self.get_common_context(
-            request,
-            pk,
-            title=_("Configure Alien Fields to Ignore"),
-        )
-        program: CountryProgram = context["original"]
-        context["checker"] = program.individual_checker
-        context["storage_field"] = "ind_alien_columns_to_ignore"
-        return self._configure_alien_fields(request, AlienColumnsForm, context)
-
-    @view(
-        label=_("Set Defaults"),
-        permission=can_change_country_program,
-        visible=lambda btn: CountryProgramAdmin._can_configure(btn, Household, require_master_detail=True),
-    )
-    def household_defaults(self, request: HttpRequest, pk: str) -> HttpResponse:
-        """Workspace wrapper: configure default values for group records via choice."""
-        context = self.get_common_context(request, pk)
-        program: CountryProgram = context["original"]
-        context["checker"] = program.household_checker
-        context["defaults_scope_model"] = Household
-        return self._set_defaults(request, MassDefaultsForm, context)
 
     @choice(
         label=_("Household Columns"),
@@ -515,6 +536,22 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         context["checker"] = program.individual_checker
         context["defaults_scope_model"] = Individual
         return self._set_defaults(request, MassDefaultsForm, context)
+
+    @view(
+        label=_("Configure Alien Fields to Ignore"),
+        permission=can_change_country_program,
+        visible=lambda btn: CountryProgramAdmin._can_configure(btn, Individual),
+    )
+    def individual_alien_fields_to_ignore(self, request: HttpRequest, pk: str) -> HttpResponse:
+        context = self.get_common_context(
+            request,
+            pk,
+            title=_("Configure Alien Fields to Ignore"),
+        )
+        program: CountryProgram = context["original"]
+        context["checker"] = program.individual_checker
+        context["storage_field"] = "ind_alien_columns_to_ignore"
+        return self._configure_alien_fields(request, AlienColumnsForm, context)
 
     @choice(
         label=_("Individual Columns"),
@@ -620,6 +657,308 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
 
         context["form"] = form
         return render(request, "workspace/program/dedup_settings.html", context)
+
+    @staticmethod
+    def _program_has_data(program: CountryProgram) -> bool:
+        return program.households.exists() or program.individuals.exists()
+
+    @button(
+        label=_("Configure programme"),
+        permission=can_change_country_program,
+        enabled=lambda btn: (
+            not CountryProgramAdmin._program_has_data(btn.original) if getattr(btn, "original", None) else False
+        ),
+        html_attrs={
+            "title": _("Configure programme settings and datacheckers. Available only when the programme has no data.")
+        },
+    )
+    def configure_program(self, request: HttpRequest, pk: str) -> HttpResponse:
+        context = self.get_common_context(request, pk, title=_("Configure programme"))
+        program: CountryProgram = context["original"]
+        if self._program_has_data(program):
+            self.message_user(
+                request,
+                _("Cannot configure a programme that already has data."),
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
+        scopes = get_wizard_scopes(program)
+        if request.method == "POST":
+            form = ProgramWizardStep1Form(request.POST, program=program)
+            if form.is_valid():
+                form.save()
+                if scopes:
+                    url = reverse(
+                        "workspace:workspaces_countryprogram_configure_checker", args=[program.pk, scopes[0].key]
+                    )
+                    return HttpResponseRedirect(url)
+                self.message_user(request, _("Programme configured."), messages.SUCCESS)
+                return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
+        else:
+            form = ProgramWizardStep1Form(program=program)
+        context["form"] = form
+        context["scopes"] = scopes
+        return render(request, "workspace/program/configure_wizard.html", context)
+
+    def _get_or_clone_checker(self, *, program: CountryProgram, scope: Any, template: DataChecker) -> DataChecker:
+        current = getattr(program, scope.checker_attr)
+        if current and current.pk == template.pk:
+            # never modify template; clone it
+            cloned = clone_checker_for_program(program=program, scope=scope, source=template)
+            setattr(program, scope.checker_attr, cloned)
+            program.save(update_fields=[scope.checker_attr])
+            return cloned
+        if current is None:
+            cloned = clone_checker_for_program(program=program, scope=scope, source=template)
+            setattr(program, scope.checker_attr, cloned)
+            program.save(update_fields=[scope.checker_attr])
+            return cloned
+        # existing program-specific checker: reuse
+        return current
+
+    def _clone_and_assign_checker(
+        self, *, program: CountryProgram, scope: Any, template: DataChecker, selected_fields: list[str] | None = None
+    ) -> DataChecker:
+        cloned = clone_checker_for_program(
+            program=program, scope=scope, source=template, selected_fields=selected_fields
+        )
+        setattr(program, scope.checker_attr, cloned)
+        program.save(update_fields=[scope.checker_attr])
+        return cloned
+
+    def configure_checker(self, request: HttpRequest, object_id: str, scope_key: str) -> HttpResponse:  # noqa: C901, PLR0912, PLR0915
+        if not can_change_country_program(request, getattr(self, "model", CountryProgram)):
+            raise PermissionDenied
+        context = self.get_common_context(request, object_id, title=_("Configure checker"))
+        program: CountryProgram = context["original"]
+        try:
+            scope = get_scope_for_program(program, scope_key)
+        except ValueError as exc:
+            raise Http404(str(exc)) from exc
+        scopes = get_wizard_scopes(program)
+        scope_index = [s.key for s in scopes].index(scope.key)
+        checker = getattr(program, scope.checker_attr)
+
+        try:
+            template = get_default_checker(scope)
+        except ValueError:
+            template = None
+
+        # If program has no own checker, show the configured default as source and
+        # clone only selected fields on save. If program points at the shared template,
+        # do not mutate it: show it as baseline but clone on first save.
+        must_clone_on_save = False
+        if not checker:
+            is_new = True
+            source_checker = template
+        elif template and checker.pk == template.pk:
+            is_new = False
+            must_clone_on_save = True
+            source_checker = checker
+        else:
+            is_new = False
+            source_checker = checker
+
+        if not source_checker:
+            self.message_user(
+                request,
+                _("Default DataChecker is not configured for %(scope)s.") % {"scope": scope.label},
+                messages.ERROR,
+            )
+            return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
+
+        add_field_form = AddFieldForm(prefix="add")
+        if request.method == "POST":
+            action = request.POST.get("_action", "save")
+            selected_columns = [c for c in request.POST.getlist("columns") if c]
+
+            if action == "add_field":
+                add_field_form = AddFieldForm(request.POST, prefix="add")
+                if add_field_form.is_valid():
+                    try:
+                        if not checker or must_clone_on_save:
+                            checker = self._clone_and_assign_checker(
+                                program=program, scope=scope, template=source_checker, selected_fields=selected_columns
+                            )
+                            must_clone_on_save = False
+                            source_checker = checker
+
+                        # Persist current table edits before adding the new field.
+                        rename_map = apply_field_edits(checker=checker, post_data=request.POST)
+                        selected_columns = [rename_map.get(c, c) for c in selected_columns]
+                        selected_defaults = [rename_map.get(c, c) for c in request.POST.getlist("default_fields")]
+                        post = request.POST.copy()
+                        for old_name, new_name in rename_map.items():
+                            old_key = f"def-{old_name}"
+                            if old_key in post and f"def-{new_name}" not in post:
+                                post[f"def-{new_name}"] = post.get(old_key)
+                        defaults_form = MassDefaultsForm(post, checker=checker, prefix="def")
+                        if defaults_form.is_valid():
+                            selected = set(selected_columns)
+                            defaults = {
+                                name: defaults_form.cleaned_data[name]
+                                for name in selected_defaults
+                                if name in defaults_form.cleaned_data and name in selected
+                            }
+                            model_cls = Household if scope.key == "household" else Individual
+                            program.save_default_fields_for(model_cls, defaults)
+                        setattr(program, scope.columns_attr, "\n".join(selected_columns))
+                        program.save(update_fields=[scope.columns_attr])
+
+                        new_field = add_custom_field(
+                            checker=checker,
+                            name=add_field_form.cleaned_data["name"],
+                            label=add_field_form.cleaned_data.get("label") or "",
+                            field_type=add_field_form.cleaned_data["field_type"],
+                            required=bool(add_field_form.cleaned_data.get("required")),
+                        )
+                        # make newly added field visible by default
+                        cols = [c for c in (getattr(program, scope.columns_attr) or "").split("\n") if c.strip()]
+                        if new_field.name not in cols:
+                            cols.append(new_field.name)
+                            setattr(program, scope.columns_attr, "\n".join(cols))
+                            program.save(update_fields=[scope.columns_attr])
+                        self.message_user(request, _("Field added to datachecker."), messages.SUCCESS)
+                    except Exception as exc:  # noqa: BLE001
+                        self.message_user(request, _("Could not add field: %s") % exc, messages.ERROR)
+                return HttpResponseRedirect(
+                    reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, scope.key])
+                )
+
+            # save
+            if not checker or must_clone_on_save:
+                checker = self._clone_and_assign_checker(
+                    program=program, scope=scope, template=source_checker, selected_fields=selected_columns
+                )
+                source_checker = checker
+                must_clone_on_save = False
+
+            rename_map = apply_field_edits(checker=checker, post_data=request.POST)
+            selected_columns = [rename_map.get(c, c) for c in selected_columns]
+            selected_defaults = [rename_map.get(c, c) for c in request.POST.getlist("default_fields")]
+
+            post = request.POST.copy()
+            # remap prefixed default form keys after renames (e.g. def-old_name -> def-new_name)
+            for old_name, new_name in rename_map.items():
+                old_key = f"def-{old_name}"
+                if old_key in post and f"def-{new_name}" not in post:
+                    post[f"def-{new_name}"] = post.get(old_key)
+
+            defaults_form = MassDefaultsForm(post, checker=checker, prefix="def")
+            if defaults_form.is_valid():
+                selected = set(selected_columns)
+                defaults = {
+                    name: defaults_form.cleaned_data[name]
+                    for name in selected_defaults
+                    if name in defaults_form.cleaned_data and name in selected
+                }
+            else:
+                context.update(
+                    self._checker_context(
+                        program=program,
+                        scope=scope,
+                        scopes=scopes,
+                        scope_index=scope_index,
+                        checker=checker,
+                        defaults_form=defaults_form,
+                        add_field_form=add_field_form,
+                        selected_columns=selected_columns,
+                        selected_defaults=selected_defaults,
+                        is_new=is_new,
+                    )
+                )
+                return render(request, "workspace/program/configure_checker.html", context)
+
+            setattr(program, scope.columns_attr, "\n".join(selected_columns))
+            model_cls = Household if scope.key == "household" else Individual
+            program.save_default_fields_for(model_cls, defaults)
+            program.save(update_fields=[scope.columns_attr])
+
+            if "_next" in request.POST and scope_index + 1 < len(scopes):
+                next_scope = scopes[scope_index + 1]
+                return HttpResponseRedirect(
+                    reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, next_scope.key])
+                )
+            self.message_user(request, _("Programme configuration saved."), messages.SUCCESS)
+            return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
+
+        # GET
+        model_cls = Household if scope.key == "household" else Individual
+        defaults_initial = (
+            program.get_default_fields_for(model_cls) if (checker and not is_new) or must_clone_on_save else {}
+        )
+        # when editing an existing assigned checker (including template-assigned), show saved defaults/columns
+        if checker and not is_new:
+            defaults_initial = program.get_default_fields_for(model_cls)
+        defaults_form = MassDefaultsForm(checker=source_checker, initial=defaults_initial, prefix="def")
+        context.update(
+            self._checker_context(
+                program=program,
+                scope=scope,
+                scopes=scopes,
+                scope_index=scope_index,
+                checker=source_checker,
+                defaults_form=defaults_form,
+                add_field_form=add_field_form,
+                selected_columns=None,
+                selected_defaults=list(defaults_initial.keys()),
+                is_new=is_new,
+            )
+        )
+        return render(request, "workspace/program/configure_checker.html", context)
+
+    def _checker_context(  # noqa: PLR0913
+        self,
+        *,
+        program: CountryProgram,
+        scope: Any,
+        scopes: list,
+        scope_index: int,
+        checker: DataChecker,
+        defaults_form: MassDefaultsForm | None,
+        add_field_form: AddFieldForm,
+        selected_columns: list[str] | None,
+        selected_defaults: list[str],
+        is_new: bool = False,
+    ) -> dict[str, Any]:
+        field_rows = get_checker_field_rows(checker) if checker else []
+        if selected_columns is None:
+            if is_new:
+                # New checker: nothing preselected; user picks which fields to clone/show.
+                selected_columns = []
+            else:
+                selected_columns = [c for c in (getattr(program, scope.columns_attr) or "").split("\n") if c.strip()]
+                if not selected_columns and field_rows:
+                    selected_columns = [r["name"] for r in field_rows]
+
+        # Preserve saved display order: selected columns first (in saved order), then remaining fields.
+        row_by_name = {r["name"]: r for r in field_rows}
+        ordered_rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for name in selected_columns:
+            row = row_by_name.get(name)
+            if row:
+                ordered_rows.append(row)
+                seen.add(name)
+        ordered_rows.extend(row for row in field_rows if row["name"] not in seen)
+        field_rows = ordered_rows
+
+        for row in field_rows:
+            row["default_field"] = (
+                defaults_form[row["name"]] if defaults_form and row["name"] in defaults_form.fields else None
+            )
+        return {
+            "scope": scope,
+            "scopes": scopes,
+            "scope_index": scope_index,
+            "checker": checker,
+            "field_rows": field_rows,
+            "selected_columns": selected_columns,
+            "selected_defaults": selected_defaults,
+            "form": defaults_form,
+            "add_field_form": add_field_form,
+            "is_new": is_new,
+        }
 
     @button(
         label=_("Import Data"),
