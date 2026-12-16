@@ -1,0 +1,59 @@
+{% extends "workspace/action_page.html" %}
+{% load i18n workspace_urls %}
+{% block page-title %}
+    &rsaquo; {{ original }}{% admin_url original %}
+    &rsaquo; {% translate "Configure programme" %}
+{% endblock page-title %}
+{% block content %}
+    <div id="content">
+        <div id="content-main">
+            <div class="block px-5">
+                <div class="mb-6" style="padding:12px; border:1px solid #ddd; border-radius:6px;">
+                    <h2 style="font-size:1.1rem; font-weight:600; margin-bottom:8px;">
+                        {% translate "Programme information" %}
+                    </h2>
+                    <p>
+                        <strong>{% translate "Name" %}:</strong> {{ original.name }}
+                    </p>
+                    <p>
+                        <strong>{% translate "Code" %}:</strong> {{ original.code }}
+                    </p>
+                    <p>
+                        <strong>{% translate "Beneficiary group" %}:</strong> {{ original.beneficiary_group.name|default:"-" }}
+                    </p>
+                    <p>
+                        <strong>{% translate "Programme type" %}:</strong>
+                        {% if original.is_social_worker_program %}
+                            {% translate "People-only" %}
+                        {% else %}
+                            {% translate "Master-detail (Household / Individual)" %}
+                        {% endif %}
+                    </p>
+                </div>
+                <form method="post" id="configure-program-form" novalidate>
+                    {% csrf_token %}
+                    {% if form.fields %}
+                        <table>
+                            {{ form.as_table }}
+                        </table>
+                    {% endif %}
+                    <p style="margin-top:10px; color:#555;">
+                        {% translate "This wizard will configure datacheckers for" %}:
+                        {% for scope in scopes %}
+                            {{ scope.label }}
+                            {% if not forloop.last %}
+                                ,
+                            {% endif %}
+                        {% endfor %}
+                        .
+                    </p>
+                    <div class="submit-row">
+                        <input type="submit" value="{% translate 'Continue to datachecker setup' %}" class="default" name="_save" />
+                        {% url opts|workspace_urlname:'change' original.pk as change_url %}
+                        <a href="{% add_preserved_filters change_url %}" class="closelink">{% translate 'Close' %}</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+{% endblock content %}

@@ -1,0 +1,267 @@
+{% extends "workspace/action_page.html" %}
+{% load i18n workspace_urls %}
+{% block page-title %}
+    &rsaquo; {{ original }}{% admin_url original %}
+    &rsaquo; {% translate "Configure datachecker" %} ({{ scope.label }})
+{% endblock page-title %}
+{% block content %}
+    <div id="content">
+        <div id="content-main">
+            <div class="block px-5">
+                <p style="margin-bottom:16px; color:#555;">
+                    {% translate "Programme" %}: <strong>{{ original.name }}</strong>
+                    &nbsp;|&nbsp; {% translate "Step" %} {{ scope_index|add:1 }} / {{ scopes|length }}
+                    {% if checker %}
+                        &nbsp;|&nbsp; {% translate "Datachecker" %}: <strong>{{ checker.name }}</strong>
+                    {% endif %}
+                </p>
+                {% if checker %}
+                    <form method="post" id="configure-checker-form" novalidate>
+                        {% csrf_token %}
+                        <h2 style="font-size:1.1rem; font-weight:600; margin:16px 0 8px;">
+                            {% translate "Fields, display order and defaults" %}
+                        </h2>
+                        <p style="color:#666; margin-bottom:8px;">
+                            {% if is_new %}
+                                {% translate "Select which fields to include. Drag to reorder. Edit label/name. Default value is enabled only when Default is checked." %}
+                            {% else %}
+                                {% translate "Select which fields to show. Drag to reorder. Edit label/name. Default value is enabled only when Default is checked." %}
+                            {% endif %}
+                        </p>
+                        <div style="overflow-x:auto; max-width:100%; border:1px solid #e5e7eb; border-radius:6px;">
+                            <table id="fields-table" style="width:100%; min-width:1120px; border-collapse:collapse;">
+                                <thead>
+                                    <tr>
+                                        <th style="width:72px; padding:8px 6px; border-bottom:2px solid #ccc; text-align:center;">
+                                            {% translate "Select" %}
+                                        </th>
+                                        <th style="width:64px; padding:8px 6px; border-bottom:2px solid #ccc; text-align:center;">
+                                            {% translate "Order" %}
+                                        </th>
+                                        <th style="padding:8px 6px; border-bottom:2px solid #ccc; text-align:left; min-width:160px;">
+                                            {% translate "Field name" %}
+                                        </th>
+                                        <th style="padding:8px 6px; border-bottom:2px solid #ccc; text-align:left; min-width:180px;">
+                                            {% translate "Label" %}
+                                        </th>
+                                        <th style="padding:8px 6px; border-bottom:2px solid #ccc; text-align:left;">
+                                            {% translate "Type" %}
+                                        </th>
+                                        <th style="width:80px; padding:8px 6px; border-bottom:2px solid #ccc; text-align:center;">
+                                            {% translate "Required" %}
+                                        </th>
+                                        <th style="width:80px; padding:8px 6px; border-bottom:2px solid #ccc; text-align:center;">
+                                            {% translate "Default" %}
+                                        </th>
+                                        <th style="padding:8px 6px; border-bottom:2px solid #ccc; text-align:left; min-width:220px;">
+                                            {% translate "Default value" %}
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody id="fields-tbody">
+                                    {% for row in field_rows %}
+                                        <tr class="draggable-row"
+                                            draggable="true"
+                                            data-name="{{ row.name }}"
+                                            style="cursor:move;
+                                                   {% if row.name not in selected_columns %} opacity:0.72;
+                                                   {% endif %}">
+                                            <td style="padding:6px; border-bottom:1px solid #eee; text-align:center;">
+                                                <input type="checkbox"
+                                                       class="select-toggle"
+                                                       name="columns"
+                                                       value="{{ row.name }}"
+                                                       {% if row.name in selected_columns %}checked{% endif %} />
+                                            </td>
+                                            <td class="drag-handle"
+                                                style="padding:6px;
+                                                       border-bottom:1px solid #eee;
+                                                       text-align:center;
+                                                       color:#888;
+                                                       white-space:nowrap">
+                                                &#9776;
+                                            </td>
+                                            <td style="padding:6px; border-bottom:1px solid #eee; white-space:nowrap;">
+                                                <input type="text" name="field_name__{{ row.name }}" value="{{ row.name }}" style="width:100%; min-width:140px;" />
+                                            </td>
+                                            <td style="padding:6px; border-bottom:1px solid #eee;">
+                                                <input type="text" name="field_label__{{ row.name }}" value="{{ row.label }}" style="width:100%; min-width:160px;" />
+                                            </td>
+                                            <td style="padding:6px; border-bottom:1px solid #eee; white-space:nowrap;">
+                                                {{ row.type }}
+                                            </td>
+                                            <td style="padding:6px; border-bottom:1px solid #eee; text-align:center;">
+                                                <input type="checkbox"
+                                                       class="required-toggle"
+                                                       name="field_required__{{ row.name }}"
+                                                       {% if row.required %}checked{% endif %}
+                                                       {% if row.name not in selected_columns %}disabled{% endif %} />
+                                            </td>
+                                            <td style="padding:6px; border-bottom:1px solid #eee; text-align:center;">
+                                                <input type="checkbox"
+                                                       class="default-toggle"
+                                                       name="default_fields"
+                                                       value="{{ row.name }}"
+                                                       id="id_default_fields_{{ row.name }}"
+                                                       {% if row.name in selected_defaults %}checked="checked"{% endif %}
+                                                       {% if row.name not in selected_columns %}disabled{% endif %} />
+                                            </td>
+                                            <td style="padding:6px; border-bottom:1px solid #eee;">
+                                                <div class="default-value-cell">
+                                                    {% if row.default_field %}
+                                                        {{ row.default_field }}
+                                                        {% if row.default_field.errors %}
+                                                            <div class="errors">
+                                                                {{ row.default_field.errors }}
+                                                            </div>
+                                                        {% endif %}
+                                                    {% endif %}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                        <h2 style="font-size:1.1rem; font-weight:600; margin:24px 0 8px;">
+                            {% translate "Add field" %}
+                        </h2>
+                        <p style="margin-bottom:8px; color:#666; font-size:0.9em;">
+                            {% translate "Adds a field to this programme datachecker only." %}
+                        </p>
+                        <div style="overflow-x:auto; max-width:100%;">
+                            <table style="width:100%; min-width:760px; border-collapse:collapse; margin-bottom:10px;">
+                                <thead>
+                                    <tr>
+                                        <th style="padding:6px; border-bottom:2px solid #ccc; text-align:left;">
+                                            {% translate "Field name" %}
+                                        </th>
+                                        <th style="padding:6px; border-bottom:2px solid #ccc; text-align:left;">
+                                            {% translate "Label" %}
+                                        </th>
+                                        <th style="padding:6px; border-bottom:2px solid #ccc; text-align:left;">
+                                            {% translate "Type" %}
+                                        </th>
+                                        <th style="padding:6px; border-bottom:2px solid #ccc; text-align:left;">
+                                            {% translate "Required" %}
+                                        </th>
+                                        <th style="padding:6px; border-bottom:2px solid #ccc;">
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr>
+                                        <td style="padding:6px; border-bottom:1px solid #eee;">
+                                            {{ add_field_form.name }}
+                                            {% if add_field_form.name.errors %}
+                                                <div class="errors">
+                                                    {{ add_field_form.name.errors }}
+                                                </div>
+                                            {% endif %}
+                                        </td>
+                                        <td style="padding:6px; border-bottom:1px solid #eee;">
+                                            {{ add_field_form.label }}
+                                            {% if add_field_form.label.errors %}
+                                                <div class="errors">
+                                                    {{ add_field_form.label.errors }}
+                                                </div>
+                                            {% endif %}
+                                        </td>
+                                        <td style="padding:6px; border-bottom:1px solid #eee;">
+                                            {{ add_field_form.field_type }}
+                                            {% if add_field_form.field_type.errors %}
+                                                <div class="errors">
+                                                    {{ add_field_form.field_type.errors }}
+                                                </div>
+                                            {% endif %}
+                                        </td>
+                                        <td style="padding:6px; border-bottom:1px solid #eee; text-align:center;">
+                                            {{ add_field_form.required }}
+                                        </td>
+                                        <td style="padding:6px; border-bottom:1px solid #eee;">
+                                            <button type="submit" name="_action" value="add_field" class="button">
+                                                {% translate "Add field" %}
+                                            </button>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="submit-row" style="margin-top:20px;">
+                            {% if scope_index|add:1 < scopes|length %}
+                                <input type="submit" value="{% translate 'Save and continue' %}" class="default" name="_next" />
+                            {% else %}
+                                <input type="submit" value="{% translate 'Save' %}" class="default" name="_save" />
+                            {% endif %}
+                            {% url opts|workspace_urlname:'change' original.pk as change_url %}
+                            <a href="{% add_preserved_filters change_url %}" class="closelink">{% translate 'Close' %}</a>
+                        </div>
+                    </form>
+                {% else %}
+                    <p style="margin-top:16px; color:#666;">
+                        {% translate "No datachecker could be resolved for this scope." %}
+                    </p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    <script>
+(function() {
+  const tbody = document.getElementById('fields-tbody');
+  if (!tbody) return;
+
+  function setRowEnabled(row) {
+    const selected = !!row.querySelector('.select-toggle:checked');
+    row.style.opacity = selected ? '1' : '0.72';
+
+    const requiredToggle = row.querySelector('.required-toggle');
+    if (requiredToggle) {
+      requiredToggle.disabled = !selected;
+      if (!selected) requiredToggle.checked = false;
+    }
+
+    const defToggle = row.querySelector('.default-toggle');
+    if (defToggle) {
+      defToggle.disabled = !selected;
+      if (!selected) defToggle.checked = false;
+    }
+
+    const defOn = selected && defToggle && defToggle.checked;
+    row.querySelectorAll('.default-value-cell input, .default-value-cell select, .default-value-cell textarea').forEach(function(el) {
+      // only disable default value inputs; keep them editable only when default is checked
+      el.disabled = !defOn;
+    });
+  }
+
+  tbody.querySelectorAll('tr.draggable-row').forEach(setRowEnabled);
+
+  let dragRow = null;
+  tbody.addEventListener('dragstart', function(e) {
+    const row = e.target.closest('tr.draggable-row');
+    if (!row) return;
+    dragRow = row;
+    e.dataTransfer.effectAllowed = 'move';
+    row.style.opacity = '0.4';
+  });
+  tbody.addEventListener('dragend', function(e) {
+    const row = e.target.closest('tr.draggable-row');
+    if (row) setRowEnabled(row);
+    dragRow = null;
+  });
+  tbody.addEventListener('dragover', function(e) {
+    e.preventDefault();
+    const target = e.target.closest('tr.draggable-row');
+    if (!target || !dragRow || target === dragRow) return;
+    const rect = target.getBoundingClientRect();
+    const after = (e.clientY - rect.top) > (rect.height / 2);
+    tbody.insertBefore(dragRow, after ? target.nextSibling : target);
+  });
+
+  tbody.addEventListener('change', function(e) {
+    if (e.target.classList.contains('select-toggle') || e.target.classList.contains('default-toggle')) {
+      setRowEnabled(e.target.closest('tr'));
+    }
+  });
+})();
+    </script>
+{% endblock content %}
