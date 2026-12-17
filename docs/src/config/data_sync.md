@@ -46,7 +46,12 @@ Each record is matched by a natural key and gets HOPE's current id:
 | Area types | country + area level + name |
 | Areas | P code |
 
-Records without that key, or where more than one local record matches, are reported and left unchanged.
+Records without that key are skipped. These cases are reported as conflicts and left unchanged:
+
+- more than one local record matches (for programmes, also when one of them already has the new HOPE id);
+- the local record's current HOPE id still exists in HOPE, so the key now belongs to another record;
+- a programme's type (social worker or not) differs from HOPE and the programme already has data, jobs or a
+  cleanup in progress.
 
 ### Step 2: Sync Countries, Admin Area Types, and Admin Areas
 

@@ -28,6 +28,7 @@ from country_workspace.utils.gen_rdi import GenerationMode, GeneratorConfig
 from testutils.factories import (
     AreaFactory,
     AreaTypeFactory,
+    BatchFactory,
     CountryFactory,
     OfficeFactory,
     ProgramFactory,
@@ -680,6 +681,15 @@ def hope_records(mocker: MockerFixture) -> dict[str, list[dict[str, Any]]]:
     return records
 
 
+def _program(hope_id: str, code: str, is_social_worker_program: Any = False) -> dict[str, Any]:
+    return {
+        "id": hope_id,
+        "business_area_code": "0060",
+        "code": code,
+        "is_social_worker_program": is_social_worker_program,
+    }
+
+
 @pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry_run"])
 def test_relink_hope_ids(hope_records: dict[str, list[dict[str, Any]]], dry_run: bool) -> None:
     office = OfficeFactory(hope_id="office-old", code="0060")
@@ -692,7 +702,7 @@ def test_relink_hope_ids(hope_records: dict[str, list[dict[str, Any]]], dry_run:
         {
             "business-areas": [{"id": "office-new", "code": "0060"}],
             "beneficiary-groups": [{"id": "group-new", "name": "Household"}],
-            "programs": [{"id": "program-new", "business_area_code": "0060", "code": "P1"}],
+            "programs": [_program("program-new", "P1")],
             "lookups/country": [{"id": "country-new", "iso_code2": "AF"}],
             # HOPE refers to the area type's country by its new id, so countries must be relinked first.
             "areatypes": [{"id": "area-type-new", "country": "country-new", "area_level": 1, "name": "Province"}],
@@ -729,7 +739,7 @@ def test_relink_hope_ids_skips(hope_records: dict[str, list[dict[str, Any]]]) ->
                 {"id": "office-3", "code": ""},  # no natural key
                 {"id": None, "code": "0060"},  # no id
             ],
-            "programs": [{"id": "program-new", "business_area_code": "0060", "code": "DUP"}],  # ambiguous
+            "programs": [_program("program-new", "DUP")],  # ambiguous
         }
     )
     out, err = StringIO(), StringIO()
@@ -753,3 +763,82 @@ def test_relink_hope_ids_selected_models(hope_records: dict[str, list[dict[str, 
 def test_relink_hope_ids_unknown_model() -> None:
     with pytest.raises(CommandError, match="Unknown model"):
         call_command("relink_hope_ids", "households")
+
+
+def test_relink_hope_ids_requests_stable_ordering(mocker: MockerFixture) -> None:
+    client = mocker.patch("country_workspace.management.commands.relink_hope_ids.HopeClient").return_value
+    client.get.return_value = iter([])
+    call_command("relink_hope_ids", "areas", stdout=StringIO())
+    client.get.assert_called_once_with("areas", params={"format": "json", "ordering": "id"})
+
+
+def test_relink_hope_ids_current_id_still_in_hope(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    # The office's code was reused in HOPE by another business area; the office's own id still exists there.
+    office = OfficeFactory(hope_id="office-old", code="0060")
+    hope_records["business-areas"] = [{"id": "office-new", "code": "0060"}, {"id": "office-old", "code": "0061"}]
+    out, err = StringIO(), StringIO()
+
+    call_command("relink_hope_ids", "offices", stdout=out, stderr=err)
+
+    office.refresh_from_db()
+    assert office.hope_id == "office-old"
+    assert "current hope_id 'office-old' still exists in HOPE" in err.getvalue()
+    assert "offices: relinked 0, 1 conflict(s)" in out.getvalue()
+
+
+def test_relink_hope_ids_duplicate_already_linked(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    # A previous sync already created a duplicate programme with the new HOPE id.
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    ProgramFactory(hope_id="program-new", code="P1", country_office=office)
+    hope_records["programs"] = [_program("program-new", "P1")]
+    out, err = StringIO(), StringIO()
+
+    call_command("relink_hope_ids", "programs", stdout=out, stderr=err)
+
+    assert "more than one local record matches (hope_ids: program-new, program-old)" in err.getvalue()
+    assert "programs: relinked 0, 1 conflict(s)" in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("hope_is_social", "has_data", "relinked"),
+    [
+        (False, True, True),  # same type
+        (True, False, True),  # type differs, no data: the next sync can change the type
+        (True, True, False),  # type differs and the programme has data
+        (None, False, False),  # invalid type in HOPE
+    ],
+    ids=["same_type", "type_differs_no_data", "type_differs_with_data", "invalid_type"],
+)
+def test_relink_hope_ids_program_type(
+    hope_records: dict[str, list[dict[str, Any]]],
+    hope_is_social: bool | None,
+    has_data: bool,
+    relinked: bool,
+) -> None:
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office, is_social_worker_program=False)
+    if has_data:
+        BatchFactory(program=program, country_office=office)
+    hope_records["programs"] = [_program("program-new", "P1", hope_is_social)]
+    err = StringIO()
+
+    call_command("relink_hope_ids", "programs", stdout=StringIO(), stderr=err)
+
+    program.refresh_from_db()
+    assert program.hope_id == ("program-new" if relinked else "program-old")
+    assert bool(err.getvalue()) is not relinked
+
+
+def test_relink_hope_ids_new_id_used_by_other_record(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    ProgramFactory(hope_id="program-new", code="P2", country_office=office)
+    hope_records["programs"] = [_program("program-new", "P1")]
+    err = StringIO()
+
+    call_command("relink_hope_ids", "programs", stdout=StringIO(), stderr=err)
+
+    program.refresh_from_db()
+    assert program.hope_id == "program-old"
+    assert "hope_id 'program-new' already belongs to another local record" in err.getvalue()

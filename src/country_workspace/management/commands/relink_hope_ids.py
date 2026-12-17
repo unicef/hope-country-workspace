@@ -14,10 +14,16 @@ from django.db import transaction
 from django.db.models import Model
 
 from country_workspace.contrib.hope.client import HopeClient
-from country_workspace.contrib.hope.sync.context_programs import BENEFICIARY_GROUPS, BUSINESS_AREAS, PROGRAMS
+from country_workspace.contrib.hope.sync.context_programs import (
+    BENEFICIARY_GROUPS,
+    BUSINESS_AREAS,
+    PROGRAMS,
+    program_type_change_blocked,
+)
 from country_workspace.models import Area, AreaType, BeneficiaryGroup, Country, Office, Program
 
 type Lookup = Callable[[dict[str, Any]], dict[str, Any] | None]
+type Check = Callable[[Any, dict[str, Any]], str | None]
 
 
 @dataclass(frozen=True)
@@ -26,6 +32,26 @@ class Target:
     path: str
     lookup: Lookup
     """Maps a HOPE record to filter kwargs that find the local record, or None when it cannot be matched."""
+    unique_key: bool = True
+    """False if the lookup key is not unique locally, so duplicates are looked for even for already linked records."""
+    check: Check | None = None
+    """Returns a conflict reason if the matched local record must not take the HOPE record's id."""
+
+
+class RelinkConflictError(Exception):
+    pass
+
+
+def check_program_type(program: Program, record: dict[str, Any]) -> str | None:
+    is_social_worker_program = record.get("is_social_worker_program")
+    if not isinstance(is_social_worker_program, bool):
+        return "missing or invalid is_social_worker_program in HOPE"
+    if program.is_social_worker_program != is_social_worker_program and program_type_change_blocked(program):
+        return (
+            f"programme type differs (CW is_social_worker_program={program.is_social_worker_program}, "
+            f"HOPE {is_social_worker_program}) and the programme has data, jobs or cleanup in progress"
+        )
+    return None
 
 
 def _if_all(**lookup: Any) -> dict[str, Any] | None:
@@ -40,6 +66,8 @@ TARGETS: dict[str, Target] = {
         Program,
         PROGRAMS,
         lambda r: _if_all(country_office__code=r.get("business_area_code"), code=r.get("code")),
+        unique_key=False,
+        check=check_program_type,
     ),
     "countries": Target(Country, "lookups/country", lambda r: _if_all(iso_code2=r.get("iso_code2"))),
     "area_types": Target(
@@ -87,20 +115,25 @@ class Command(BaseCommand):
 
     def relink(self, client: HopeClient, name: str, target: Target, dry_run: bool) -> None:
         manager = target.model._default_manager
+        # Stable ordering: default orderings (e.g. by name) are not unique and can skip records across pages.
+        records = list(client.get(target.path, params={"format": "json", "ordering": "id"}))
+        hope_ids = {hope_id for record in records if (hope_id := record.get("id"))}
         known_ids = set(manager.values_list("hope_id", flat=True))
         relinked = conflicts = 0
-        for record in client.get(target.path, params={"format": "json"}):
+        for record in records:
             hope_id = record.get("id")
-            if not hope_id or hope_id in known_ids or not (lookup := target.lookup(record)):
+            if not hope_id or not (lookup := target.lookup(record)):
                 continue
-            matches = list(manager.filter(**lookup)[:2])
-            if not matches:
+            if hope_id in known_ids and target.unique_key:
                 continue
-            if len(matches) > 1:
+            try:
+                instance = self.find_instance(manager, lookup, hope_id, hope_ids, known_ids, target, record)
+            except RelinkConflictError as e:
                 conflicts += 1
-                self.stderr.write(f"{name}: skipped {lookup}, more than one local record matches")
+                self.stderr.write(f"{name}: skipped {lookup} -> '{hope_id}': {e}")
                 continue
-            instance = matches[0]
+            if instance is None:
+                continue
             self.stdout.write(f"{name}: {lookup} hope_id '{instance.hope_id}' -> '{hope_id}'")
             instance.hope_id = hope_id
             instance.save(update_fields=["hope_id"])
@@ -108,3 +141,31 @@ class Command(BaseCommand):
             relinked += 1
         action = "would relink" if dry_run else "relinked"
         self.stdout.write(f"{name}: {action} {relinked}, {conflicts} conflict(s)")
+
+    @staticmethod
+    def find_instance(  # noqa: PLR0913
+        manager: Any,
+        lookup: dict[str, Any],
+        hope_id: str,
+        hope_ids: set[str],
+        known_ids: set[str],
+        target: Target,
+        record: dict[str, Any],
+    ) -> Any:
+        """Return the local record to relink, None if there is nothing to do, or raise RelinkConflictError."""
+        matches = list(manager.filter(**lookup))
+        if len(matches) > 1:
+            ids = ", ".join(sorted(str(m.hope_id) for m in matches))
+            raise RelinkConflictError(f"more than one local record matches (hope_ids: {ids})")
+        if not matches:
+            return None
+        instance = matches[0]
+        if instance.hope_id == hope_id:
+            return None
+        if hope_id in known_ids:
+            raise RelinkConflictError(f"hope_id '{hope_id}' already belongs to another local record")
+        if instance.hope_id in hope_ids:
+            raise RelinkConflictError(f"current hope_id '{instance.hope_id}' still exists in HOPE")
+        if target.check and (reason := target.check(instance, record)):
+            raise RelinkConflictError(reason)
+        return instance
