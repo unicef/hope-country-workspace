@@ -92,7 +92,8 @@ delta sync, locking, upserts and error collection.
 A record whose beneficiary group, country, area type, project or office country is not found locally fails, and the
 whole sync is reported as failed after the other records are processed; sync the entity it depends on first, then
 sync again. The same applies to a record missing a required field. An area or area type whose parent is not found
-fails the sync too, after the other parents are set. An empty parent makes the area a root.
+fails the sync too: the areas are saved, but no parent is changed and the tree is not rebuilt, so it is never left
+half-updated. An empty parent makes the area a root.
 
 Some records are left out on purpose instead:
 

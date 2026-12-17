@@ -79,7 +79,7 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:
         delta_sync: bool = options.get("delta_sync", False)
-        with log_to(self.stdout):
+        with log_to(self.stdout, "root"):  # all logs, not only the hope_sync library's
             selectors = (
                 options.get(ONLY_CONTEXT_PROGRAMS),
                 options.get(ONLY_CONTEXT_GEO),

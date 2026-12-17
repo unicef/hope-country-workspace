@@ -132,11 +132,14 @@ def test_sync_registrations_missing_key_fails(db: Any, aurora: Mock, record: dic
     assert _last_sync(Registration) is None
 
 
-def test_record_without_id_is_ignored(db: Any, aurora: Mock) -> None:
-    aurora.records["project"] = [{"name": "No id"}]
+def test_record_without_id_fails_the_sync(db: Any, aurora: Mock) -> None:
+    aurora.records["project"] = [{"name": "No id"}, {"id": 7, "name": "Ok"}]
 
-    assert sync_projects() == {"errors": [], "add": 0, "upd": 0, "skip": 0}
-    assert not Project.objects.exists()
+    with pytest.raises(HopeSyncError, match="Record without 'id' cannot be synced"):
+        sync_projects()
+
+    assert list(Project.objects.values_list("reference_pk", flat=True)) == [7]
+    assert _last_sync(Project) is None  # not registered, so the next delta sync fetches it again
 
 
 def test_remote_error(db: Any, aurora: Mock) -> None:

@@ -286,14 +286,17 @@ def test_sync_offices(db: Any, hope: Mock) -> None:
     assert not Office.objects.filter(hope_id="o2").exists()
 
 
-@pytest.mark.parametrize("unknown", [{"iso_code2": "zz"}, "junk"])
-def test_sync_offices_unknown_country_fails(db: Any, hope: Mock, unknown: dict | str) -> None:
+@pytest.mark.parametrize(
+    ("unknown", "error"),
+    [({"iso_code2": "zz"}, "Country not found"), ("junk", "expected an object with 'iso_code2'")],
+)
+def test_sync_offices_unknown_country_fails(db: Any, hope: Mock, unknown: dict | str, error: str) -> None:
     country = CountryFactory(iso_code2="AA")
     office = OfficeFactory(hope_id="o1", code="AFG")
     office.countries.add(country)
     hope.records["business-areas"] = [_office("o1", "AFG", name="renamed", countries=[{"iso_code2": "aa"}, unknown])]
 
-    with pytest.raises(HopeSyncError, match="'o1': countries: Country not found"):
+    with pytest.raises(HopeSyncError, match=f"'o1': countries: {error}"):
         sync_offices()
 
     # the record was rolled back

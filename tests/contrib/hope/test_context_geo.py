@@ -129,7 +129,8 @@ def test_unknown_parent_fails_the_sync(db: Any, hope: Mock) -> None:
     with pytest.raises(HopeSyncError, match="'orphan': parent: Area not found"):
         sync_areas()
 
-    assert Area.objects.get(hope_id="child").parent == Area.objects.get(hope_id="root")
+    assert Area.objects.count() == 3  # the areas are saved
+    assert Area.objects.get(hope_id="child").parent is None  # all parent links are rolled back, so is the rebuild
     # not registered, so the next delta sync fetches the records again
     assert not SyncLog.objects.filter(content_type=ContentType.objects.get_for_model(Area), name=None).exists()
 
