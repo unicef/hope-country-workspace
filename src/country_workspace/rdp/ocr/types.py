@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal, NotRequired, ReadOnly, TypedDict
 
 from django.db.models import TextChoices
@@ -69,6 +70,31 @@ class OcrProgress(TypedDict):
     correlation_id: str
     batch_total: int
     batches: dict[str, OcrBatchProgress]
+
+
+class OcrBatchStatus(TextChoices):
+    NOT_PUBLISHED = "NOT_PUBLISHED", _("Not published yet")
+    AWAITING = "AWAITING", _("Awaiting results")
+    PARTIAL = "PARTIAL", _("Partially returned")
+    RETURNED = "RETURNED", _("Returned")
+    EXPIRED = "EXPIRED", _("Expired")
+    NOT_SENT = "NOT_SENT", _("Not sent")
+
+
+class OcrBatchRow(TypedDict):
+    """One OCR batch of the current attempt with the state of its units."""
+
+    batch_id: str
+    index: int
+    size: int
+    returned: int
+    pending: int
+    failed: int
+    status: OcrBatchStatus
+    publish_outcome: str | None
+    published_at: datetime | None
+    last_result_at: datetime | None
+    expired_at: datetime | None
 
 
 class OcrBatchStats(TypedDict):

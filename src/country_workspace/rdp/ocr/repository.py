@@ -6,6 +6,8 @@ from typing import cast
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import Count, Max, Q
+from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
 from country_workspace.models import Rdp, RdpOperation, RdpOperationFinding, RdpOperationUnit
@@ -20,7 +22,9 @@ from .constants import (
 )
 from .types import (
     OcrBatchProgress,
+    OcrBatchRow,
     OcrBatchStats,
+    OcrBatchStatus,
     OcrDocumentResult,
     OcrFindingType,
     OcrProgress,
@@ -347,30 +351,83 @@ def expire_stale_ocr_units(*, operation: RdpOperation, deadline: datetime) -> in
     return sum(map(len, failed.values()))
 
 
-def ocr_batch_stats(*, operation: RdpOperation) -> OcrBatchStats | None:
-    """Summarize batch delivery of the current OCR attempt."""
+def _parse_datetime(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def _ocr_batch_status(batch: OcrBatchProgress, *, returned: int, pending: int) -> OcrBatchStatus:
+    if batch["expired_at"] is not None:
+        return OcrBatchStatus.EXPIRED
+    if batch["publish_outcome"] == PublishOutcome.NOT_SENT:
+        return OcrBatchStatus.NOT_SENT
+    if not pending:
+        return OcrBatchStatus.RETURNED
+    if returned:
+        return OcrBatchStatus.PARTIAL
+    if batch["publish_outcome"] is None:
+        return OcrBatchStatus.NOT_PUBLISHED
+    return OcrBatchStatus.AWAITING
+
+
+def ocr_batches(*, operation: RdpOperation) -> list[OcrBatchRow] | None:
+    """Return the batches of the current OCR attempt with unit counts, ordered by batch index.
+
+    Whether a batch has returned is derived from its units: a unit is assigned to a batch in
+    ``config.batch_id`` and becomes ``SUCCESS`` when its result arrives.
+    """
     if (progress := ocr_progress(operation)) is None:
         return None
 
     batches = progress["batches"]
-    awaiting_ids = set(
-        operation.units.filter(status=RdpOperationUnit.Status.PENDING)
-        .values_list("config__batch_id", flat=True)
-        .distinct()
-    )
-    expired = not_sent = awaiting = 0
-    for batch_id, batch in batches.items():
-        if batch["expired_at"] is not None:
-            expired += 1
-        elif batch["publish_outcome"] == PublishOutcome.NOT_SENT:
-            not_sent += 1
-        elif batch_id in awaiting_ids:
-            awaiting += 1
+    counts = {
+        row["batch_key"]: row
+        for row in (
+            RdpOperationUnit.objects.filter(operation_id=operation.id)
+            .annotate(batch_key=KeyTextTransform("batch_id", "config"))
+            .filter(batch_key__in=list(batches))
+            .values("batch_key")
+            .annotate(
+                returned=Count("pk", filter=Q(status=RdpOperationUnit.Status.SUCCESS)),
+                pending=Count("pk", filter=Q(status=RdpOperationUnit.Status.PENDING)),
+                failed=Count("pk", filter=Q(status=RdpOperationUnit.Status.FAILURE)),
+                last_result_at=Max(KeyTextTransform("received_at", "result")),
+            )
+        )
+    }
 
+    rows: list[OcrBatchRow] = []
+    for batch_id, batch in batches.items():
+        unit_counts = counts.get(batch_id, {})
+        returned = unit_counts.get("returned", 0)
+        pending = unit_counts.get("pending", 0)
+        rows.append(
+            {
+                "batch_id": batch_id,
+                "index": batch["index"],
+                "size": batch["size"],
+                "returned": returned,
+                "pending": pending,
+                "failed": unit_counts.get("failed", 0),
+                "status": _ocr_batch_status(batch, returned=returned, pending=pending),
+                "publish_outcome": batch["publish_outcome"],
+                "published_at": _parse_datetime(batch["published_at"]),
+                "last_result_at": _parse_datetime(unit_counts.get("last_result_at")),
+                "expired_at": _parse_datetime(batch["expired_at"]),
+            }
+        )
+    return sorted(rows, key=lambda row: row["index"])
+
+
+def ocr_batch_stats(*, batches: list[OcrBatchRow]) -> OcrBatchStats:
+    """Summarize batch delivery of the current OCR attempt."""
+    statuses = [row["status"] for row in batches]
+    returned = statuses.count(OcrBatchStatus.RETURNED)
+    expired = statuses.count(OcrBatchStatus.EXPIRED)
+    not_sent = statuses.count(OcrBatchStatus.NOT_SENT)
     return {
         "total": len(batches),
-        "returned": len(batches) - expired - not_sent - awaiting,
-        "awaiting": awaiting,
+        "returned": returned,
+        "awaiting": len(batches) - returned - expired - not_sent,
         "expired": expired,
         "not_sent": not_sent,
     }

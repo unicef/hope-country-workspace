@@ -149,6 +149,17 @@ On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDI
 }
 ```
 
+The **Operations** section of the RDP lists these batches under **Show batches**, with a status derived from `progress` and from the batch's units:
+
+| Status | Rule |
+| --- | --- |
+| `Expired` | `expired_at` is set. |
+| `Not sent` | `publish_outcome` is `not_sent`. |
+| `Returned` | No unit of the batch is `PENDING`. |
+| `Partially returned` | Some units are `SUCCESS`, some are still `PENDING`. |
+| `Not published yet` | No unit returned and the publish outcome is not recorded yet. |
+| `Awaiting results` | Published, no unit returned yet. |
+
 `progress` is written when batches are planned and once more after publishing. Results do not write to it, so a large RDP does not rewrite one JSON value for every batch. Whether a batch has returned is derived from its units: a batch is awaiting while any of its units is still `PENDING`.
 
 `result` for a unit:

@@ -8,7 +8,7 @@ from .lifecycle.cancellation import cancel_rdp
 from .lifecycle.clean import create_clean_rdp
 from .lifecycle.creation import create_rdp_core, rdp_name_default
 from .lifecycle.reset import reset_rdp
-from .ocr.repository import ocr_affected_individuals_count, ocr_batch_stats
+from .ocr.repository import ocr_affected_individuals_count, ocr_batch_stats, ocr_batches
 from .ocr.workflow import handle_ocr_result
 from .operations.definitions import (
     RDP_OPERATION_DEFINITIONS,
@@ -57,6 +57,7 @@ __all__ = [
     "latest_operation_findings_by_individual",
     "ocr_affected_individuals_count",
     "ocr_batch_stats",
+    "ocr_batches",
     "qs_biometric_affected_individuals",
     "qs_individuals_with_latest_operation_findings",
     "qs_individuals_with_rdp_findings",

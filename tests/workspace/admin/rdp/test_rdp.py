@@ -213,25 +213,72 @@ def test_operations_display_running_ocr_progress(
     assert row["batches"] is None
 
 
+@pytest.mark.parametrize("status", [RdpOperation.Status.RUNNING, RdpOperation.Status.SUCCESS])
 def test_operations_display_ocr_batches(
+    admin_instance,
+    rdp: CountryRdp,
+    mocker: MockerFixture,
+    status: RdpOperation.Status,
+) -> None:
+    from testutils.factories import OcrRdpOperationFactory
+
+    from country_workspace.rdp.ocr.types import OcrBatchStatus
+
+    operation = OcrRdpOperationFactory(rdp=rdp, status=status, started_at=timezone.now())
+    published_at = timezone.now()
+
+    def batch(index: int, batch_status: OcrBatchStatus, returned: int) -> dict[str, object]:
+        return {
+            "batch_id": f"batch-{index}",
+            "index": index,
+            "size": 10,
+            "returned": returned,
+            "pending": 10 - returned,
+            "failed": 0,
+            "status": batch_status,
+            "publish_outcome": "success",
+            "published_at": published_at,
+            "last_result_at": None,
+            "expired_at": None,
+        }
+
+    rows = [
+        batch(1, OcrBatchStatus.RETURNED, 10),
+        batch(2, OcrBatchStatus.PARTIAL, 4),
+        batch(3, OcrBatchStatus.EXPIRED, 0),
+    ]
+    ocr_batches = mocker.patch.object(rdp_admin_mod, "ocr_batches", return_value=rows)
+
+    html = admin_instance.operations_display(rdp)
+
+    ocr_batches.assert_called_once_with(operation=operation)
+    assert "Batches returned" in html
+    assert "1 / 3" in html
+    assert "1 awaiting" in html
+    assert "1 expired" in html
+    assert "not sent" not in html
+    assert "Show batches" in html
+    assert "batch-2" in html
+    assert "4 / 10" in html
+    assert "Partially returned" in html
+    assert "status-box--success" in html
+    assert "status-box--error" in html
+
+
+def test_operations_display_ocr_without_batches(
     admin_instance,
     rdp: CountryRdp,
     mocker: MockerFixture,
 ) -> None:
     from testutils.factories import OcrRdpOperationFactory
 
-    operation = OcrRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.RUNNING, started_at=timezone.now())
-    stats = {"total": 3, "returned": 1, "awaiting": 1, "expired": 1, "not_sent": 0}
-    mocker.patch.object(rdp_admin_mod, "ocr_batch_stats", return_value=stats)
+    OcrRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.RUNNING, started_at=timezone.now())
+    mocker.patch.object(rdp_admin_mod, "ocr_batches", return_value=None)
 
     html = admin_instance.operations_display(rdp)
 
-    assert "Batches returned" in html
-    assert "1 / 3" in html
-    assert "1 awaiting" in html
-    assert "1 expired" in html
-    assert "not sent" not in html
-    rdp_admin_mod.ocr_batch_stats.assert_called_once_with(operation=operation)
+    assert "Batches returned" not in html
+    assert "Show batches" not in html
 
 
 def test_operations_display_running_ocr_without_result_in_current_attempt(
