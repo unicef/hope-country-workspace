@@ -1,8 +1,9 @@
 # Lifecycle and statuses
 
-An **[RDP](index.md)** moves through a small set of statuses from creation to completion or cancellation.
-
-The RDP status describes the overall Country Workspace workflow. Individual **[RDP operations](operations/index.md)** have their own statuses and recovery flow.
+Open **Registration Data Pushes** and click the [RDP](index.md) name.
+The status beside the name applies to the whole RDP. Each check under
+[Operations](operations/index.md) and each job in **Processing history**
+has its own status.
 
 ## RDP state flow
 
@@ -14,65 +15,68 @@ stateDiagram-v2
     PENDING --> PUSH_PENDING: Ready to push
 
     REVIEW_PENDING --> PUSH_PENDING: Push all to HOPE
-    REVIEW_PENDING --> CANCELLED: Cancel
+    REVIEW_PENDING --> CANCELLED: Cancel RDP
     REVIEW_PENDING --> CANCELLED: Create clean RDP
 
     PUSH_PENDING --> SUCCESS: Push succeeds
     PUSH_PENDING --> FAILURE: Push error or Fail stuck push
 
-    FAILURE --> PUSH_PENDING: Retry push
-    FAILURE --> CANCELLED: Cancel
+    FAILURE --> PUSH_PENDING: Retry push to HOPE
+    FAILURE --> CANCELLED: Cancel RDP
 
-    PENDING --> CANCELLED: Cancel
-    SUCCESS --> CANCELLED: Staff Reset
+    PENDING --> CANCELLED: Cancel RDP
+    SUCCESS --> CANCELLED: Reset
 ```
 
-**[Create clean RDP](review.md#create-clean-rdp)** cancels the original RDP
-and creates a new one in `PENDING`. For biometric RDPs, see
-[what happens after cancellation](#cancel-an-rdp).
+[Create clean RDP](review.md#create-clean-rdp) cancels the original RDP
+and creates a new one with status **Pending**.
 
 ## Statuses
 
-| Status | Meaning |
-| --- | --- |
-| `PENDING` | The RDP is being processed before push. Operations may still be pending, running, or waiting for recovery. |
-| `REVIEW_PENDING` | Processing completed successfully, but one or more operation thresholds require manual review. |
-| `PUSH_PENDING` | A push to HOPE Core is in progress. This can include RDI reset, waiting for HOPE, and data transfer. |
-| `SUCCESS` | The RDP push completed successfully. |
-| `FAILURE` | The push attempt failed. The RDP can be retried when the required conditions are satisfied. |
-| `CANCELLED` | This RDP will send no more data to HOPE. Biometric cleanup may still be running in the background. |
+| Status beside the RDP name | Code in the diagram | What it means |
+| --- | --- | --- |
+| **Pending** | `PENDING` | Checks or jobs may still be running or need attention. [Check progress](#processing-and-review). |
+| **Awaiting review** | `REVIEW_PENDING` | At least one check exceeded its threshold. [Review the findings](review.md). |
+| **Push in progress** | `PUSH_PENDING` | Country Workspace is preparing the push, waiting for HOPE or transferring data. [Check the latest attempt](#recover-a-stuck-push). |
+| **Success** | `SUCCESS` | The push completed. [Check the import in HOPE](../step_by_step_guide/rdp.md#confirm-success). |
+| **Failure** | `FAILURE` | The push attempt failed. [Check the cause](troubleshooting.md#push-failed) before retrying. |
+| **Cancelled** | `CANCELLED` | This RDP will send no more data. A [biometric cleanup job](#cancel-an-rdp) may still be running. |
 
-Only one non-terminal RDP can exist for a Program at a time. `PENDING`, `REVIEW_PENDING`, `PUSH_PENDING`, and `FAILURE` are non-terminal statuses.
+A Programme can have only one unfinished RDP. **Failure** still counts.
+Before creating another RDP, [retry the push](push.md#retry-a-failed-push)
+and wait for **Success**, or [cancel the RDP](#cancel-an-rdp).
 
 ## Processing and review
 
-A newly created RDP starts in `PENDING` while Country Workspace runs its configured **[RDP operations](operations/index.md)**.
+A new RDP starts as **Pending**. If an operation fails, the RDP stays
+**Pending**. Check the error under **Operations** and follow the
+[operation recovery steps](troubleshooting.md#operation-requires-recovery).
 
-If an operation fails, the RDP stays `PENDING`. Use **Retry operations** when the operation is eligible for recovery.
+When all checks succeed or none are configured, Country Workspace
+evaluates the RDP. If no threshold is exceeded, the push starts
+automatically. Otherwise, the RDP shows **Awaiting review**.
+During Programme cleanup, Country Workspace skips this evaluation.
 
-After all configured operations complete successfully, Country Workspace evaluates their review thresholds. If no threshold is exceeded, the RDP moves to `PUSH_PENDING` and the HOPE Core push starts automatically. Otherwise, it moves to `REVIEW_PENDING`.
-
-From `REVIEW_PENDING`, the user can **Push all to HOPE**, **Create clean RDP**, or **Cancel RDP**. See **[Review and Clean RDP](review.md)** for the complete review flow.
+[Review the findings](review.md) before choosing **Push all to HOPE**,
+**Create clean RDP** or **Cancel RDP**.
 
 ## Push status changes
 
-When the RDP is ready to be pushed, its status changes to `PUSH_PENDING`.
+The RDP shows **Push in progress** until the attempt succeeds or fails.
+If the RDP shows **Failure**, check the latest attempt in
+**Processing history** before you retry.
 
-The RDP remains `PUSH_PENDING` while Country Workspace prepares HOPE Core, waits for HOPE when necessary, and sends beneficiary data.
-
-A successful push changes the RDP to `SUCCESS`. If the RDP shows `FAILURE`,
-check the latest attempt in **Processing history** before you retry.
-
-See **[Push to HOPE Core](push.md)** for the complete push workflow.
+See [Push to HOPE Core](push.md) for the complete push workflow.
 
 ## Recover a stuck push
 
-An RDP can stay at **Push in progress** (`PUSH_PENDING`) while Country Workspace
+An RDP can stay at **Push in progress** while Country Workspace
 [waits for HOPE](push.md#prepare-hope-core) to reset a previous import.
 The preparation job can show **Success** during this wait.
 
-In the workspace, open the RDP and check **Processing history** for the
-current attempt. Use **Fail stuck push** only if all three conditions apply.
+In Staff Administration, **Fail stuck push** can appear while a push
+is still running. Before using it, open the RDP in the workspace, check
+**Processing history** and confirm all three conditions for the current attempt.
 
 - **Prepare HOPE for RDP push** is listed and has finished running.
 - No further response from HOPE is expected.
@@ -88,52 +92,64 @@ import in HOPE. **Fail stuck push** cannot stop a scheduled transfer.
 
     [![Staff Administration showing Push in progress and the Fail stuck push button](../img/rdp/fail_stuck_push.png)](../img/rdp/fail_stuck_push.png)
 
-3. On the **Fail this stuck push?** screen, click **Go Back** if HOPE may
-   still respond. Otherwise, click **Confirm** to mark the attempt as **Failure**.
+3. On the **Fail this stuck push?** screen, click **Go Back** if preparation
+   is still running or HOPE may still respond. Click **Confirm** only
+   if all three conditions still apply.
 
     [![Fail this stuck push warning with Confirm and Go Back](../img/rdp/fail_stuck_push_confirmation.png)](../img/rdp/fail_stuck_push_confirmation.png)
 
 4. Return to the workspace and check for **Failure** next to the RDP name.
-   **Fail stuck push** changes the status of the push attempt. The preparation
-   job can still show **Success** in **Processing history**.
+   The preparation job can still show **Success** in **Processing history**.
 5. The push does not restart automatically. Once the cause is resolved,
    click [Retry push to HOPE](push.md#retry-a-failed-push) on the same RDP.
    This requires **Can push RDP to HOPE**.
 
-**Fail stuck push** is a temporary recovery action. See [Troubleshooting](troubleshooting.md)
-if the status does not change.
+**Fail stuck push** is a temporary recovery action. If the status does
+not change, check the [recovery message](troubleshooting.md#rdp-remains-in-push_pending).
 
 ## Cancel an RDP
 
-With the **Can cancel RDP** permission, you can use **Cancel RDP** when the
-RDP is `PENDING`, `REVIEW_PENDING` or `FAILURE`.
+In the workspace, **Cancel RDP** requires **Can cancel RDP**. You can
+cancel an RDP that shows **Pending**, **Awaiting review** or **Failure**.
 
-- If any operation is `RUNNING`, wait for it to finish. Operations that
-  have not started do not block cancellation.
-- For biometric RDPs, Country Workspace must verify that the
-  [Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle)
-  is in a state that allows cancellation.
-- If the RDP is linked to an RDI in HOPE, confirm only after verifying that
-  the RDI was deleted manually in HOPE. Otherwise, **Cancel RDP** can take
-  effect immediately.
+1. Check **Operations**. If any operation is **Running**, wait for it to
+   finish. An operation that is still **Pending** does not block cancellation.
+2. Click **Cancel RDP**. Cancellation can take effect immediately.
+   If a warning shows a linked HOPE RDI, confirm only after verifying
+   that the import was deleted manually in HOPE.
+3. Check for **Cancelled** beside the RDP name.
 
-If the Deduplication Set needs to be rejected, Country Workspace schedules
-**Reject cancelled RDP deduplication set**. This job can still be running
-when the original RDP shows **Cancelled**.
+For biometric RDPs, Country Workspace checks the
+[Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle)
+before cancellation. Its current state can prevent cancellation.
+During Programme cleanup, Country Workspace skips this check and
+does not schedule a separate rejection job.
 
-If the original RDP included biometric deduplication, a
-[clean RDP](review.md#replacement-rdp) stays **Pending** until this job
-succeeds. Check **Processing history** on the original RDP. If the job
-shows **Failure**, click its name to read the error.
+If rejection is required, **Reject cancelled RDP deduplication set** can
+still be running when the RDP shows **Cancelled**. Check **Processing history**
+on the original RDP. If the job fails, click its name to read the error.
+
+If you used **Create clean RDP** with biometric deduplication, the
+[new RDP](review.md#replacement-rdp) stays **Pending** until that job succeeds.
 
 ## Staff Reset
 
-In **[Staff Administration](../interfaces.md#staff-administration)**, the latest `SUCCESS` RDP for a Program can be reset.
+Use **Reset** to restore records in Country Workspace after a successful
+push. You need **Can reset RDP**. Only the latest successful RDP for the
+Programme can be reset. **Reset** is unavailable during Programme cleanup.
 
-Reset marks the related beneficiary records as not removed and changes the RDP from `SUCCESS` to `CANCELLED`.
+**You cannot undo a reset.** The import in HOPE remains unchanged.
 
-Staff Reset changes Country Workspace state only. It does not reverse processing already completed in HOPE Core.
+1. In [Staff Administration](../interfaces.md#staff-administration), open
+   **Registration Data Pushes**.
+2. Check the Programme and **Push date**. Open the most recent RDP with
+   status **Success**.
+3. Click **Reset** and confirm. Check that the RDP now shows **Cancelled**.
+
+The selected households and their members return to the active lists.
+For a people-only Programme, the selected people return to the active list.
 
 ## Processing flow
 
-For the end-to-end interaction between RDP operations, external processing services, review, and HOPE Core, see **[RDP processing flow](processing.md)**.
+See [RDP processing flow](processing.md) for the full sequence of checks,
+review and transfer to HOPE Core.

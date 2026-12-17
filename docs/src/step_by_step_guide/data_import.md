@@ -32,7 +32,8 @@ row 1 contains the column headers.
 
 ![RDI import form with Validate after import selected and First line set to 2](../img/step_by_step_guide/data_import/import_data.png)
 
-Check the settings on your tab and click **Import**.
+Check the settings on your tab and click **Import**. You return to the
+page you started from. The import runs in the background.
 
 ## 3. Review the import results
 
@@ -45,7 +46,9 @@ to read any error messages.
 ![Completed batch with links to its import, picture and validation jobs](../img/step_by_step_guide/data_import/batch.png)
 
 **Complete** means the import has finished. Validation may still be running.
-Use the buttons at the top to [open the records](data_preparation.md).
-Here, the buttons are **Household** and **Individuals**.
+Use the buttons at the top to [open the lists](data_preparation.md)
+and check that the expected records are present. Here, the buttons are
+**Household** and **Individuals**.
 
-If the batch stays **Loading**, see [Troubleshooting imports](../data_import/troubleshooting.md).
+If the batch stays **Loading** or records are missing, see
+[Troubleshooting imports](../data_import/troubleshooting.md).

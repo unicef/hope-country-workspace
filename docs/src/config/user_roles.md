@@ -1,63 +1,111 @@
 # User Roles and Permissions
 
-A **group** defines what a user can do. A **user role** assigns that group
-to a user in a country office. You can also specify a program and an expiry date.
+Proper user role and permission configuration ensures that users have appropriate access levels based on their responsibilities.
+
+## Understanding the Permission System
+
+Permissions in Country Workspace are organized through **Groups** and the **User Role** table, not through the Django user model directly.
+
+A user’s roles determine which programs they can select in an office. Each group grants permissions for specific actions.
+
+### How Permissions Work
+
+1. **Create a Group** with specific permissions
+2. **Assign the Group to a User** via the User Role table for a specific office and optionally a specific program
+3. Check the user’s access
+    - Which country offices a user can access
+    - Which programs within those offices they can work with
+    - What actions they can perform (e.g., push data to HOPE, validate records, etc.)
 
 ## Creating Groups with Permissions
 
-1. In [Staff Administration](../interfaces.md#staff-administration), open
-   **Authentication and Authorization** > **Groups**.
-2. Click **Add group** and enter a **Name**, such as *Data validators*.
-3. Under **Permissions**, choose the pages and [actions](#available-permissions)
-   the group needs.
-4. Click **Save**.
+### Step 1: Create a Group
 
-You can reuse an existing group. Changing its permissions affects everyone
-who uses it.
+Navigate to:
+```
+Admin › Authentication and Authorization › Groups
+```
+
+Click **[Add Group]** and give it a descriptive name (e.g., "Data Collectors", "Validators", "Managers").
+
+### Step 2: Assign Permissions to the Group
+
+Select the [permissions](#available-permissions) the group needs and click **Save**.
 
 ## Assigning User Roles
 
-1. In **Staff Administration**, open **Country Workspace** > **User roles**.
-2. Click **Add user role** and select **User**, **Country office** and **Group**.
-3. Under **Program**, select a program from that office or leave the field
-   blank. See [which programs appear](#check-which-programs-appear).
-4. If the role is temporary, set **Expires**. Starting on that date, the
-   program selector ignores this role.
-5. Click **Save**.
+Navigate to:
+```
+Admin › COUNTRY WORKSPACE › User roles
+```
 
-You can assign the same group to a user only once per office, even for
-different programs. To change the program or expiry date, edit the existing role.
+Click **Add user role**, fill in the fields below and click **Save**.
 
-### Check which programs appear
+### Required Fields
 
-The **Programme** list depends on the user’s unexpired roles in the selected
-office. Superusers see all enabled programs.
+- **User** - Select the user to grant permissions to
+- **Country Office** - Select the office this role applies to
+- **Group** - Select the group with the permissions you want to grant
 
-| Roles in the office | Enabled programs shown |
-| --- | --- |
-| One role with **Program** blank | All programs in the office |
-| One role with **Program** set | That program only |
-| Several roles | Only programs named in those roles. If all **Program** fields are blank, the list is empty. |
-| No unexpired roles | None |
+You can assign the same group to a user only once per office.
 
-Check the available actions separately. Some actions, including **Create RDP**,
-check permissions for the whole office. Setting **Program** or **Expires**
-alone does not restrict every action.
+### Optional Fields
+
+- **Program** - Choose a program in the selected office. If this is the user’s only unexpired role in that office, leave the field blank to show all enabled programs.
+- **Expires** - The role stops affecting the program list on this date. Leave blank for no expiry.
+
+With several unexpired roles in one office, users see only the enabled programs named in those roles. If all **Program** fields are blank, the list is empty. Superusers see all enabled programs.
+
+Some actions check permissions across the whole office. For example, the permission check for **Create RDP** ignores **Program** and **Expires**.
+
+### Example Scenarios
+
+Each user in these examples has one role in the office.
+
+**Show all enabled programs in an office**
+
+- User: john.doe
+- Country Office: Afghanistan
+- Group: Data Validators
+- Program: (empty)
+
+John can select any enabled program in the Afghanistan office.
+
+**Show one program for a limited time**
+
+- User: jane.smith
+- Country Office: Ukraine
+- Group: Data Collectors
+- Program: Cash Transfer Program
+- Expires: 2027-12-31
+
+Jane sees only the Cash Transfer Program in the Ukraine office. It disappears from her list on 31 December 2027.
 
 ## Available Permissions
 
 Users need access to the page as well as permission to perform the action.
-For example, to upload an edited workbook, choose **Can Import beneficiaries**
-for **Update Records**.
 
 ### Programme Permissions
 
-| Action | Permission checked |
-| --- | --- |
-| **Import Data**, **Update Records** or **Import pictures** | `country_workspace.import_program_data` |
-| **Export Import Template** to download an empty workbook | `country_workspace.export_import_template` |
-| **Reprocess Batch** or **Run Formula on Existing Records** | `country_workspace.reprocess_batch` |
-| **Configure Columns**, **Configure Alien Fields to Ignore**, **Set Defaults** or **Update Dedup Settings** | `workspaces.change_countryprogram` |
+- **`country_workspace.import_program_data`** - Can Import beneficiaries
+
+    Required for **Import Data**, **Update Records** and **Import pictures**.
+
+- **`country_workspace.export_import_template`** - Can Export import template
+
+    Allows users to download, from the programme page, an empty `.xlsx` template built from the programme's data checkers. The file has a `Households` and an `Individuals` sheet (or a single `People` data sheet for people-only programmes) and can be shared with the country office, then imported back through **Import Data** without changing the import form defaults.
+
+- **`country_workspace.view_admin_link`** - Can see admin links
+
+    Allows staff users to see the admin link icon (the arrow next to a field label or in the page breadcrumbs) that opens the related object in the Django admin. Users without this permission don't see the link, even if they are staff.
+
+- **`country_workspace.reprocess_batch`** - Can reprocess batch
+
+    Allows users to run **Reprocess Batch** or **Run Formula on Existing Records**.
+
+- **`workspaces.change_countryprogram`** - Can change country program
+
+    Required for **Configure Columns**, **Configure Alien Fields to Ignore**, **Set Defaults** and **Update Dedup Settings**.
 
 ### Beneficiary (Household/Individual) Permissions
 
@@ -76,9 +124,7 @@ users need both **Export records as .xlsx for bulk updates** and **Update Record
 ### Registration Data Pushes
 
 **[Creating an RDP](../step_by_step_guide/rdp.md#2-create-the-rdp) can send data to HOPE automatically.**
-After the initial checks, the push starts if there are no operations or all
-succeed within their limits. This can happen even if the user lacks
-**Can push RDP to HOPE**.
+If no operations are required or all succeed within their limits, the push starts even if the user lacks **Can push RDP to HOPE**.
 
 | Action | Permission in Groups | Permission code |
 | --- | --- | --- |
@@ -97,13 +143,10 @@ For read-only access in the workspace, use these permissions.
 
 ### Job Permissions
 
-For read-only access to **Async Jobs**, use `workspaces.view_countryasyncjob`.
-Users can open a job to read its **Error**.
-**Check** and **Queue** require `country_workspace.debug_job`.
-Only superusers can see **Result**.
+- **`workspaces.view_countryasyncjob`** - Can view Background Job
 
-### Admin Links
+    Allows users to open **Async Jobs** and read a job’s **Error**. Only superusers can see **Result**.
 
-For staff users, `country_workspace.view_admin_link` shows arrows that open
-related records in **Staff Administration**. Users still need permission
-to view those records.
+- **`country_workspace.debug_job`** - Can debug background jobs
+
+    Required for **Check** and **Queue** on the job page.

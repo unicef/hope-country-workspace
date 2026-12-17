@@ -10,12 +10,12 @@ The required workbook structure depends on the Program's **[beneficiary structur
 
 On the Programme page, select **Export Import Template** to download an empty Excel workbook generated from the Programme's DataCheckers. This action requires the appropriate permission and all DataCheckers required by the Programme type.
 
-The generated workbook includes:
+The generated workbook includes the following items.
 
-- the required worksheets, identifier columns, and beneficiary fields;
-- highlighted headers for required fields and comments with field descriptions and input guidance;
-- a **Choices** sheet with allowed values and their labels when choice fields are present;
-- column formatting and Excel input validation for supported field types.
+- Required worksheets, identifier columns and beneficiary fields
+- Highlighted headers for required fields and comments with input guidance
+- A **Choices** sheet with allowed values and their labels when choice fields are present
+- Column formatting and Excel input validation for supported field types
 
 Fill in the workbook starting from row 2. If you keep the generated worksheet names, column names, and structure, you can import it using the default [workbook settings](#workbook-settings). Excel input validation does not replace Country Workspace validation.
 
@@ -47,19 +47,19 @@ The identifier settings specify which workbook columns identify imported records
 | Household-based | **Individual ID column** | Identifies records in the `Individuals` sheet. |
 | People-only | **People ID column** | Identifies records in the `People` sheet. |
 
-For a household-based import, each Individual row must contain a value in the configured **Household ID column**:
+On the `Individuals` sheet, enter the matching Household ID from the `Households` sheet for each member. Use `0` for an external collector who belongs to no Household. Country Workspace can reuse an existing external collector in the same Program.
 
-- if it matches an imported Household, the Individual becomes a member of that Household;
-- if it does not match an imported Household, the Individual is imported without Household membership;
-- if it is empty, the Individual row is not imported.
+Country Workspace skips rows with a blank Household ID on either sheet. On the `Individuals` sheet, it also skips rows with a non-zero Household ID that does not match an imported Household.
 
 Household IDs must be unique in the `Households` sheet. Individual and People IDs must be unique in their respective sheets.
 
 ### Household role references
 
-For household-based Programs, the **Head of Household** and **Primary Collector** fields must contain the `individual_id` of a record from the `Individuals` sheet. If provided, the **Alternate Collector** field must also contain the `individual_id` of a record from that sheet. During import, Country Workspace uses these values to link the created Individuals to the corresponding Household roles.
+On the `Households` sheet, enter the `individual_id` for each role (**Head of Household**, **Primary Collector** or **Alternate Collector**). Use IDs from the `Individuals` sheet in this workbook. If Country Workspace cannot match an ID to a person, it clears that role.
 
-The Head of Household must belong to that Household. Primary and Alternate Collectors may belong to another Household in the same Batch or have no Household membership. The Primary Collector and Alternate Collector fields must not reference the same Individual.
+**FullHouseholdValidator** requires a head and a primary collector. The head must belong to the Household. If there is an alternate collector, the two collectors must be different people.
+
+Collectors can belong to another Household in the same Batch or have no Household membership.
 
 ### Supported workbook content
 
@@ -69,7 +69,9 @@ Images can be embedded directly in the workbook and imported as field values.
 
 Place each image in the row of the corresponding beneficiary and anchor its top-left corner inside the target column. The column must match an image field in the Program's DataChecker, either directly or through a **[Mapping Importer](../mapping_transformers.md#mapping-importers)**. During import, Country Workspace extracts the image and uses it as the value of the corresponding field.
 
-Insert pictures with Excel's **Place over Cells** option. A picture inserted with **Place in Cell** is not read as an image: its cell holds `#VALUE!`. An image column must hold either an embedded picture or nothing. Any other value, such as `#VALUE!` or a file name, fails the import and names the row and field. A picture that cannot be read, because it is damaged or in a format such as WMF, also fails the import and names its cell: save it as PNG or JPEG.
+Insert pictures with Excel's **Place over Cells** option. **Place in Cell** can leave `#VALUE!` in the cell. Each cell in an image column must contain an embedded picture or be empty. Other values, such as `#VALUE!` or a file name, cause the import to fail.
+
+Damaged or unsupported pictures, such as WMF files, also cause the import to fail. The error identifies the sheet and, when available, the cell. Replace the picture with a PNG or JPEG file.
 
 Alternatively, pictures can be added after the workbook has been imported by using the **Import pictures** action on the resulting Batch. See **[Import pictures](../picture_import.md)**.
 
@@ -137,13 +139,13 @@ RDI follows the general **[import lifecycle](../index.md#what-happens-during-imp
 
 During source preparation, Country Workspace reads the required workbook sheets, normalizes column names, applies the selected Mapping Importers, processes supported document columns, applies Program defaults, and removes ignored fields.
 
-It creates Households and Individuals, or People, from the workbook rows and stores each original source row for later Batch reprocessing.
+Country Workspace stores the source data for each record it creates so you can reprocess the Batch later.
 
 After supported relationships and Transformers have been processed, RDI performs its source-specific **[duplicate identity check](#duplicate-identities)** before validation is scheduled.
 
 ### Beneficiary relationships
 
-For household-based Programs, Households are created first. Individuals are then linked to them using the configured **[Household ID column](#record-identifiers-and-household-membership)**.
+For household-based Programs, Country Workspace creates Households first, then links members using the **[Household ID column](#record-identifiers-and-household-membership)**. External collectors remain outside the Household.
 
 Country Workspace also links the [**Head of Household**, **Primary Collector**, and optional **Alternate Collector**](#household-role-references) to the corresponding imported Individuals.
 
@@ -167,9 +169,11 @@ When **[Validate after import](#batch-and-validation)** is enabled, validation i
 
 ## Review the import results
 
-Use the related background job to check whether the import completed successfully and to see the number of imported Households, Individuals, or People.
+When the **[Batch](../batches.md)** shows **Complete**, open its record lists and check that the expected records are present. A Batch can be **Complete** even if Country Workspace skipped rows.
 
-When the Batch status becomes **Complete**, open the created **[Batch](../batches.md)** to review its imported records. Duplicate identity errors are available after import processing, while validation results appear as the background validation jobs finish.
+If a Household or member is missing, check the [Household IDs](#record-identifiers-and-household-membership) in the workbook. **Reprocess Batch** cannot recover skipped rows.
+
+Duplicate identity errors are available after import processing. Validation results appear as the background validation jobs finish.
 
 ## Reprocess the Batch
 
@@ -185,11 +189,11 @@ If processing fails later during post-processing or validation scheduling, the c
 
 ## Troubleshooting
 
-If an RDI import fails, review the related background job for the error details. Common causes include:
+If an RDI import fails, open the related background job and read the error. Check the workbook for these common problems.
 
-- a required workbook sheet is missing or has the wrong name;
-- an identifier or Household label setting refers to a column that does not exist;
-- the same Household, Individual, or People identifier occurs more than once in its sheet;
-- a workbook row cannot be processed using the selected Program configuration.
+- A required sheet is missing or has the wrong name.
+- An identifier or Household label setting refers to a column that does not exist.
+- The same Household, Individual or People identifier occurs more than once in its sheet.
+- A row cannot be processed using the selected Program configuration.
 
 Correct the workbook or import settings and start a new import. For background job, validation, and Batch-related issues, see **[Troubleshooting](../troubleshooting.md)**.

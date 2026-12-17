@@ -28,7 +28,11 @@ To run validation yourself, choose what to check.
 | --- | --- |
 | One record | Open it and click **Validate**. |
 | Selected rows | Tick the rows, choose **Validate selected records** from **Action** and click **Go**. |
-| The whole Programme | Clear the row selection and click **Validate Programme**. This checks all active records, even if you filtered the list. |
+| The whole Programme | Clear the row selection and click **Validate Programme**. List filters do not limit this check. |
+
+**Validate Programme** checks all active households, their members and
+linked [external collectors](../rdp/push.md#collectors). For a people-only
+Programme, it checks all active people.
 
 For selected rows or the whole Programme, wait for the validation jobs
 to finish in **Async Jobs**.
@@ -49,27 +53,48 @@ If your records are ready, go to [step 5](#5-verify-the-results).
 
 ## 3. Correct import processing if needed
 
-Use this step if many records share an import problem. To edit records
-directly, go to [step 4](#4-correct-and-update-records).
+Use this step to fix a problem across a batch. To edit records directly,
+go to [step 4](#4-correct-and-update-records).
 
-**To start from the saved source data**, open the batch and choose
-**Batch actions** > [Reprocess Batch](../data_import/batches.md#reprocessing).
-Select any required mappings and transformers again.
+**How can I keep my manual edits?**
+
+Suppose you corrected **Given Name** from `Sara` to `Sarah` on the record
+page and saved the change. Both options use the same transformer, which
+converts the surname to uppercase.
+
+```mermaid
+flowchart TD
+    A["Imported as Sara Smith"] -->|Edit and save on the record page| B["Sarah Smith"]
+    B -->|Reprocess Batch| C["Source data — Sara Smith"]
+    B -->|Run Formula on Existing Records| D["Current data — Sarah Smith"]
+    C -->|Transformer runs during reprocessing| E["Sara SMITH — edit lost"]
+    D -->|Transformer runs without reprocessing| F["Sarah SMITH — edit kept"]
+```
+
+**[Reprocess Batch](../data_import/batches.md#reprocessing)** rebuilds records
+from the saved source data. In this example, the name reverts to `Sara`
+before the transformer runs.
+
 **Reprocessing can overwrite edits and remove pictures added after import.**
-Click **Confirm** to rebuild and validate the records.
 
-**To change the current values**, open **Transformers**, choose a transformer
-and click [Run Formula on Existing Records](../data_import/mapping_transformers.md#run-a-transformer-on-existing-records).
-Select the **Batch** and choose the record types under **Apply formula to**.
-For a people-only Programme, leave **Individuals only** selected.
-Click **Run Formula**.
+1. Open the batch and choose **Batch actions** > **Reprocess Batch**.
+2. Select any required mappings and transformers again.
+3. Click **Confirm**. The workspace rebuilds the records and schedules validation.
+
+**[Run Formula on Existing Records](../data_import/mapping_transformers.md#run-a-transformer-on-existing-records)**
+applies the formula to the current values. Choose this option to keep `Sarah`.
+
+1. Open **Transformers**, choose a transformer and click **Run Formula on Existing Records**.
+2. Select the **Batch** and choose the record types under **Apply formula to**.
+   For a people-only Programme, leave **Individuals only** selected.
+3. Click **Run Formula**. When the job finishes, [validate the updated records](#2-validate-records).
 
 ## 4. Correct and update records
 
 ### Edit a single record
 
-Correct the highlighted fields and save. In the example above, choose
-a valid **Relationship** from the list.
+Correct the highlighted fields and save. For the [error in step 2](#2-validate-records),
+choose a valid **Relationship** from the list.
 
 On a record, **History** shows the old and new values of changed fields.
 **View Raw Data** shows the values saved at import.
@@ -93,7 +118,8 @@ See also [Bulk actions](../data_cleaning_updates.md#bulk-actions).
 
 1. Select the rows, choose **Export records as .xlsx for bulk updates**
    from **Action** and click **Go**. Choose the columns and click **Export**.
-2. Edit the workbook you receive by email. Keep `id` and `version` unchanged.
+2. Edit the workbook you receive by email. Keep the column headings, `id`
+   and `version` unchanged. **A blank cell can clear a saved value.**
 3. Open **Programme** > **Update Records**. Set **Target** to **Household**
    for households or **Individual** for members. For a people-only Programme,
    **Individual** is already selected.
@@ -115,8 +141,8 @@ and save. For several people, open the batch and choose
    If a change is missing, export the record again, review the latest values
    and reapply your edits before importing it again.
 3. [Validate records again](#2-validate-records) after bulk edits, Excel updates
-   or running a transformer. A mass update can leave an old green tick in place.
-   After editing members, validate their households again.
+   or running a transformer. If you edited a member or an external collector,
+   validate each affected household.
 4. Use the **Valid** filter to check for **Invalid** and **Not Verified**
    records separately. Correct any errors and run validation where needed.
 

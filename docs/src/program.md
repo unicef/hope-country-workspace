@@ -10,7 +10,8 @@ A Program defines how beneficiary data is imported, validated, and displayed.
 
 ### Beneficiary structure
 
-A Program's beneficiary structure is determined by its type in HOPE, based on whether it is a social worker program (`is_social_worker_program`). The **Beneficiary Group** defines the beneficiary labels used in the workspace, not the Program type.
+The Program type in HOPE (`is_social_worker_program`) determines the beneficiary structure.
+The **Beneficiary Group** sets the beneficiary labels used in the workspace.
 
 Two structures are supported:
 

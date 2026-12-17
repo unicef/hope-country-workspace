@@ -8,28 +8,17 @@ one unfinished RDP, even after a failed push.
 
 ## 1. Select beneficiaries
 
-In the left menu, look between **Programme** and **Batches**.
-[List names](../program.md#beneficiary-structure) vary by Programme.
+- **Household-based Programme** — select whole households. Their members
+  and linked [external collectors](../rdp/push.md#collectors) are included
+  automatically. All must pass validation.
+- **People-only Programme** — select people directly.
 
-If you see **two lists**, open the first one to select whole households.
-If you see **one list**, open it to select people.
-
-1. To see just one import, select it in **Batch** and click **Apply**.
-   Skip this if you opened the list from that batch.
-2. Look for a green tick under **Is valid** for each record you want to send.
-   [Fix any errors](data_preparation.md#2-validate-records) first.
-3. Tick the box at the far left of each row you want to send.
+1. If you filtered for **Invalid** or **Not Verified**, set **Valid** back to **All**.
+   To limit the list to one import, choose a **Batch**. Click **Apply**.
+2. Check for a green tick under **Is valid**. [Fix any errors](data_preparation.md#2-validate-records) first.
+3. Tick the box to the left of each [record you want to send](data_preparation.md#1-find-and-select-beneficiary-records).
    Check the total next to **Go**.
-4. Choose **Create RDP** from **Action** and click **Go** to open the form.
-
-In the [example list](data_preparation.md#1-find-and-select-beneficiary-records),
-**2 of 5 selected** means two households.
-Their members and linked [external collectors](../rdp/push.md#collectors)
-are included automatically. All must pass validation.
-
-If **Create RDP** is missing, check which list you opened. The Programme
-must have a Beneficiary Group, and you need the permission
-**Can create RDP from selected beneficiaries**.
+4. Choose **Create RDP** from **Action** and click **Go**.
 
 ## 2. Create the RDP
 
@@ -47,9 +36,9 @@ If **Operations** appears, choose a **Threshold type** and enter a
   document selected for OCR. Both checks exclude external collectors.
   Hover over **ⓘ** beside **Findings rate** to see who counts for that check.
 
-The push pauses for review when a result exceeds the limit. Here,
-**Number of findings** is selected and **Threshold** is **0**, so one
-finding triggers review.
+The push pauses for review when a check exceeds its limit. Here,
+**Number of findings** is selected and **Threshold** is **0**, so the
+first finding triggers review. With a limit of **5**, it takes **6 findings**.
 
 ![Create RDP with Number of findings selected and Threshold set to 0](../img/step_by_step_guide/rdp/create_rdp.png)
 
@@ -60,44 +49,43 @@ if no operations are listed or all succeed within their limits.
 Click **Create RDP**. Country Workspace opens **Registration Data Pushes**
 while it creates the RDP.
 
+If the RDP has not appeared yet, check **Create RDP** in **Async Jobs**.
+Wait for the job to finish. If it fails, [resolve the error](../rdp/create.md#if-the-rdp-does-not-appear).
+
 ## 3. Monitor processing
 
-Click the RDP name. Use **Records** to see who is included.
-
-If the RDP is missing, open the **Create RDP** job in **Async Jobs**.
-Resolve any error before trying again. You may need to [validate records](data_preparation.md#2-validate-records)
-or finish another RDP.
-
-Check the **status next to the RDP name**.
+Click the RDP name and check the **status next to it**. Use **Records**
+to review your selection.
 
 | RDP status | Next step |
 | --- | --- |
 | **Pending** | [Check the operations and jobs](#while-the-rdp-is-pending). |
-| **Awaiting review** | [Review findings and choose an action](#4-review-findings-if-required). |
+| **Awaiting review** | [Review the findings and choose which records to send](#4-review-findings-if-required). |
 | **Push in progress** | [Check the transfer](#5-verify-the-push-to-hope-core). |
 | **Success** | [Check the records sent to HOPE](#confirm-success). |
 | **Failure** | [Find out why the push failed](#if-the-push-fails). |
-| **Cancelled** | This RDP will send no more data. If you created a clean RDP, open the new one. |
+| **Cancelled** | This RDP will send no more data. |
+
+See [Lifecycle and statuses](../rdp/lifecycle.md#rdp-state-flow) for status
+changes, [cancellation](../rdp/lifecycle.md#cancel-an-rdp) and
+[Reset](../rdp/lifecycle.md#staff-reset).
 
 ### While the RDP is pending
 
-Look under **Operations** to see which checks are still running. Click a job
-in **Processing history** to see what happened during that step.
+Under **Operations**, check the status of each operation. **Processing history**
+lists the background jobs. Click a job to see what happened during that step.
 
 In this example, the RDP is **Pending** and **Biometric deduplication**
 is **Running**, even though the top bar says **No pending jobs**.
 
 ![RDP status Pending and Biometric deduplication status Running](../img/step_by_step_guide/rdp/rdp_pending.png)
 
-Each operation has its own **Status**. The status next to the RDP name
-applies to the whole RDP.
-
-| Operation status | What to do |
+| Status under Operations | What it means |
 | --- | --- |
-| **Pending** | Wait for the operation to start or resume. |
-| **Running** | Wait for the result. Counts marked *saved so far* may change. For OCR, use **Processed** and **Last result** to [check progress](../rdp/operations/ocr.md#recovery). |
-| **Success** | Click **View findings** to see any issues the operation found. |
-| **Failure** | [Check the error and retry the operation](#if-an-operation-fails). The RDP stays **Pending**. |
+| **Pending** | The check has not started yet. For a [clean RDP](#create-a-clean-rdp), a job on the original RDP may still be running. |
+| **Running** | The check is in progress. Counts marked *saved so far* may change. For OCR, [check progress](../rdp/operations/ocr.md#recovery) under **Processed** if shown. |
+| **Success** | The check finished. It may still have found problems. Click [View findings](../rdp/operations/index.md#findings-and-review) if available. |
+| **Failure** | The check failed. The RDP stays **Pending**. [Check the error and retry the operation](#if-an-operation-fails). |
 
 If all operations succeeded or none are listed, find **Evaluate RDP for push**
 in **Processing history**. If it failed, open the job and follow the
@@ -112,10 +100,9 @@ was saved before the check failed.
 ![Pending RDP with a failed biometric operation and the Retry operations button](../img/step_by_step_guide/rdp/rdp_operation_failure.png)
 
 1. Under the failed operation, expand **Show last error** and **Show log** if available.
-2. Once the cause is resolved, click **Retry operations** and confirm.
-   You need the same permission as for **Create RDP**. If the button is
-   unavailable, see [operation recovery](../rdp/troubleshooting.md#operation-requires-recovery).
-3. When the retry starts, check **Attempts** and **Status** under **Operations**.
+2. Resolve the error, then click **Retry operations** and confirm.
+   If the button is unavailable, see [operation recovery](../rdp/troubleshooting.md#operation-requires-recovery).
+3. Check **Attempts** and **Status** under **Operations**.
 
 For **Failure** next to the RDP name, see [If the push fails](#if-the-push-fails).
 
@@ -142,6 +129,9 @@ Under **Operations**, click **View findings**. Read **Finding** and
   to check the records.
 - **Multiple faces detected** — check the photo for the person shown.
 
+The **Findings** page shows the [current photo](../rdp/operations/deduplication.md#findings).
+If someone replaced it after the check, the finding still refers to the old photo.
+
 Filter by **Finding type**, **Individual ID** or **Household ID** (if shown)
 and click **Apply**. IDs also match related people and their households.
 Click **Clear** to see all findings again.
@@ -155,66 +145,95 @@ When **RDP context** appears, the results cover only that RDP.
 
 ### Choose a review action
 
-**Push all to HOPE** and **Create clean RDP** require **Can push RDP to HOPE**.
-To cancel the RDP directly, you need **Can cancel RDP**.
-
-**Cancel RDP** can take effect immediately. If cancelling or creating
-a clean RDP shows a warning about a linked Registration Data Import (RDI),
-confirm only after checking that it was deleted in HOPE.
+**Push all to HOPE** does not rerun biometric deduplication or OCR.
+To check a replacement photo or document for the same group of people,
+[cancel this RDP](../rdp/lifecycle.md#cancel-an-rdp) and [create a new one](#1-select-beneficiaries).
 
 | What you want to do | Action |
 | --- | --- |
-| Send everyone, including people with findings | Click **Push all to HOPE**, confirm and [check the transfer](#5-verify-the-push-to-hope-core). |
-| Exclude records flagged by a check | [Create a clean RDP](#create-a-clean-rdp). |
-| Stop or choose the records yourself | Click **Cancel RDP**. [Correct records](data_preparation.md#4-correct-and-update-records) if needed before [starting again](#1-select-beneficiaries). |
+| Send everyone despite the findings | Click **Push all to HOPE**, confirm and [check the transfer](#5-verify-the-push-to-hope-core) on this RDP. |
+| Exclude everyone affected by selected checks | [Create a clean RDP](#create-a-clean-rdp) for the remaining records. This cancels the original RDP. |
+| Stop or change the selection yourself | Click **Cancel RDP**. This can take effect immediately. You can then [correct records](data_preparation.md#4-correct-and-update-records) and [start again](#1-select-beneficiaries). |
+
+If **Cancel RDP** or **Create clean RDP** shows a warning about a linked
+Registration Data Import (RDI), confirm only after checking that the RDI
+was deleted in HOPE.
 
 ### Create a clean RDP
 
-Click **Create clean RDP**. All **Exceeded operations** are selected.
-Here, one box covers all 5 findings, even if you filtered the **Findings** page.
+Click **Create clean RDP**. Under **Exceeded operations**, each box applies
+to a whole check. Here, **Biometric deduplication** covers all 5 findings,
+even if you filtered the **Findings** page.
 
 ![Create clean RDP with Biometric deduplication selected for all 5 findings](../img/step_by_step_guide/rdp/create_clean_rdp.png)
 
-1. Keep an operation selected to exclude everyone affected by its findings.
-   Clear its box to accept its findings for the people who remain.
-2. Keep at least one operation selected. At least one beneficiary must remain.
+All boxes are selected by default.
 
-**Excluding one member excludes the whole household.** In the duplicate
-example, both households #11 and #12 would be excluded if both are in the RDP.
-To keep just one, click **Go back**, cancel the RDP and select the records again.
+- Leave a box selected to exclude everyone affected by that check.
+- Clear it to accept that check's findings for the people who remain.
 
-Click **Create clean RDP** again to confirm. **This cancels the original RDP.**
-The [new RDP](../rdp/review.md#replacement-rdp) opens with `clean` at the
-end of its name. [Check its status](#3-monitor-processing). Checks can run
-again and the push can start automatically.
+Keep at least one box selected. At least one household or person must remain.
 
-If the new RDP stays **Pending** after biometric review, open **Processing history**
-on the original RDP. Find **Reject cancelled RDP deduplication set**.
-The new RDP waits for [this job](../rdp/operations/deduplication.md#deduplication-set-lifecycle)
-to succeed. If it failed, open it to read the error.
+**Household-based Programme.** One affected member excludes the whole household.
+Suppose households #11, #12 and #14 are in the RDP and you keep
+**Biometric deduplication** selected. Just [two of the five findings](#inspect-the-findings)
+exclude all three households. The other findings may exclude more.
+
+```mermaid
+flowchart LR
+    D["Duplicate"] -->|Individual 52| H11["Household 11"]
+    D -->|Individual 61| H12["Household 12"]
+    M["Multiple faces detected"] -->|Individual 67| H14["Household 14"]
+    H11 --> X["Excluded from the clean RDP"]
+    H12 --> X
+    H14 --> X
+```
+
+To keep household #11 and leave out #12, click **Go back**, choose
+**Cancel RDP** and [select the households again](#1-select-beneficiaries).
+
+**People-only Programme.** If both people in a duplicate pair are in the
+RDP, the selected check excludes both.
+
+**The new RDP can start sending data automatically.** Click **Create clean RDP**
+again to confirm. The original RDP becomes **Cancelled**. Country Workspace
+opens a [new RDP](../rdp/review.md#replacement-rdp) with the remaining records.
+Its name ends in `clean` and its initial status is **Pending**.
+
+Click **Records** on the new RDP to check who remains. [Monitor its status](#3-monitor-processing).
+The new RDP can [require another review](../rdp/review.md#why-review-can-happen-again).
+
+If the original RDP included **Biometric deduplication**, the new checks
+wait for **Reject cancelled RDP deduplication set** to succeed, even if
+only OCR triggered review. If the new RDP stays **Pending**, open
+**Processing history** on the original RDP and [check that job](../rdp/operations/deduplication.md#deduplication-set-lifecycle).
 
 ## 5. Verify the push to HOPE Core
 
-When the RDP shows **Push in progress**, check the latest attempt in
-**Processing history**.
-
-1. Open **Prepare HOPE for RDP push**. Even after this job succeeds,
-   Country Workspace may be waiting for a response from HOPE.
-2. Look for the data transfer job, for example **Push RDP 1 data to HOPE**.
-   If it appears, open it to check the transfer.
+**Push in progress** covers preparation, any wait for HOPE and the
+transfer itself. Check the RDP status for [Success](#confirm-success)
+or [Failure](#if-the-push-fails).
 
 ### If the RDP stays at Push in progress
 
-- **Only the preparation job appears for this attempt.** First confirm that
-  the job has stopped and no further response from HOPE is expected.
-  If you have the **Can reset RDP** permission, open the same RDP in
-  **Staff Administration** and use [Fail stuck push](../rdp/lifecycle.md#recover-a-stuck-push).
-  When the RDP shows **Failure**, follow the [retry steps](#if-the-push-fails).
-- **A transfer job exists for this attempt.** Check the job and the import
-  in HOPE before trying again. You cannot use **Fail stuck push** once
-  the transfer is scheduled.
+In **Processing history**, find the latest **Prepare HOPE for RDP push**.
+Check only the jobs for that attempt.
 
-If you don't have access, ask a colleague with the required permissions to help.
+| What you see | What to do |
+| --- | --- |
+| A transfer job appears, for example **Push RDP 1 data to HOPE**. | Open the job and check the import in HOPE. **Fail stuck push** cannot stop a scheduled transfer. |
+| Only the preparation job appears and it is still running. | Wait for it to finish. |
+| Preparation shows **Success** and no transfer job follows. | On a retry, Country Workspace may still be [waiting for HOPE](../rdp/push.md#prepare-hope-core) to reset the previous import. Wait if a reply is still expected. |
+
+Use [Fail stuck push](../rdp/lifecycle.md#recover-a-stuck-push) in
+**Staff Administration** only if you can confirm all three conditions.
+
+- The preparation job has finished.
+- No transfer job was scheduled for this attempt.
+- No further response from HOPE is expected.
+
+If you are unsure, leave the RDP unchanged. After **Fail stuck push**
+changes the status to **Failure**, follow the [retry steps](#if-the-push-fails).
 
 ### Confirm success
 
@@ -223,11 +242,14 @@ before the transfer finishes.
 
 ![Successful push with the Records button available](../img/step_by_step_guide/rdp/rdp_success.png)
 
-1. Click **Records** to review what was sent. These records are read-only.
-   The selected households and their members, or the selected people,
-   no longer appear in the active lists.
+1. Click **Records** to review the selected households or people. These
+   records are read-only. The selected households and their members, or
+   the selected people, no longer appear in the active lists.
 2. Use **HOPE RDI ID** to find the import in HOPE Core.
    **Push date** shows when the RDP was created.
+
+An [external collector](../rdp/push.md#collectors) included only through
+a household reference is also sent to HOPE and stays on the active list.
 
 If [Deduplication Set approval fails](../rdp/troubleshooting.md#dedupengine-approval-failed-after-a-successful-push)
 after **Success**, the data has already been sent. Do not resend it.
@@ -239,23 +261,33 @@ operation shows **Success**.
 
 ![Failed push with Cancel RDP and Retry push to HOPE available](../img/step_by_step_guide/rdp/rdp_failure.png)
 
-Check the latest attempt in **Processing history**. Open any failed step
-to read the error. After **Fail stuck push**, the preparation job can still
-show **Success** even though the RDP shows **Failure**.
+In **Processing history**, find the latest **Prepare HOPE for RDP push**.
+
+- If preparation or the transfer job that follows it failed, open the failed
+  job to read the error.
+- If preparation shows **Success** and **no transfer job appears** for this
+  attempt, [check why the transfer did not start](../rdp/troubleshooting.md#push-failed)
+  before retrying.
 
 | Example message | What to do |
 | --- | --- |
-| `HH #11 invalid` or `Ind #52 invalid` | Search for ID 11 in the household list or ID 52 in the list of individuals or people. Correct the error and [validate again](data_preparation.md#2-validate-records). After editing a member, validate the household too. |
+| `HH #11 invalid` or `Ind #52 invalid` | Find household 11 or person 52 by ID. If **Not Verified**, [run validation](data_preparation.md#2-validate-records). If **Invalid**, correct the errors and validate again. After editing a member, validate the household too. |
 | `already in another RDP(s) (open/success)` | Check which RDP includes the record. If it was already sent, leave it out of the new selection. |
-| `HOPE RDI merge is in progress.` | Wait for the merge to finish. If HOPE confirms the merge on retry, the RDP succeeds without sending the data again. |
+| `HOPE RDI merge is in progress.` | Wait for the merge to finish before retrying. |
 | `remote returned errors` | Check the response for a record and field to correct. |
 | `request failed` or `unexpected response` | Check the failed step and verify what reached HOPE before retrying. |
 
 In a transfer error, `ids=[...]` lists up to five IDs from the batch.
+Use the error details, if available, to identify the affected records.
 Some records may already have reached HOPE.
 
-- **Keep the same records and completed checks.** Resolve the error and
-  click **Retry push to HOPE** on this RDP. This requires **Can push RDP to HOPE**.
+**Before retrying**, check the previous import in HOPE if it exists.
+Use the **HOPE RDI ID** to find it. If HOPE confirms that the import
+was already merged, the retry shows **Success** without sending any edits.
+
+- **Keep the same selection.** Resolve the error and validate any edited
+  records. Click **Retry push to HOPE** on this RDP. A new transfer uses
+  the current record values and keeps the earlier check results.
   If the button is unavailable, check the [retry requirements](../rdp/push.md#retry-a-failed-push).
 - **Change the selection or rerun photo or document checks.**
   [Cancel the RDP](../rdp/lifecycle.md#cancel-an-rdp) before [starting again](#1-select-beneficiaries).
@@ -265,4 +297,25 @@ After you schedule a retry, the same RDP shows **Push in progress**.
 
 ![Push in progress after a retry](../img/step_by_step_guide/rdp/rdp_push_retry.png)
 
-[Check the result](#confirm-success) on this RDP.
+[Check the RDP status again](#3-monitor-processing).
+
+**Example of a successful retry**
+
+You entered `2100` instead of `2000` in `birth_date`. HOPE returned an error
+for that field. You correct the date in Country Workspace and retry the same RDP.
+
+```mermaid
+sequenceDiagram
+    participant User as You
+    participant CW as Country Workspace
+    participant HOPE as HOPE Core
+    CW->>HOPE: birth_date = 2100-05-12
+    HOPE-->>CW: Error in birth_date
+    CW-->>User: RDP status — Failure
+    User->>CW: Set birth_date to 2000-05-12
+    User->>CW: Validate the record again
+    User->>CW: Retry push to HOPE
+    CW->>HOPE: birth_date = 2000-05-12
+    HOPE-->>CW: Data accepted
+    CW-->>User: RDP status — Success
+```
