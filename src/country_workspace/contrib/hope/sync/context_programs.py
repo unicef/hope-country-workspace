@@ -15,7 +15,7 @@ from country_workspace.contrib.hope.constants import (
     PEOPLE_CHECKER_NAME,
 )
 from country_workspace.contrib.hope.exceptions import HopeSyncError
-from country_workspace.models import Batch, BeneficiaryGroup, Country, Office, Program, Rdi, Rdp
+from country_workspace.models import Batch, BeneficiaryGroup, Office, Program, Rdi, Rdp
 from country_workspace.utils.sync_engine import make_engine
 
 MODELS: Final[tuple[type[Model], ...]] = (Office, Program, BeneficiaryGroup)
@@ -172,9 +172,7 @@ OFFICES_MAPPING: Final = SyncMapping(
     depends_on=("countries",),
     fields={
         **copy_fields(*OFFICE_FIELDS),
-        "countries": ManyToMany(
-            Country, source="countries", item_key="iso_code2", lookup="iso_code2", case_insensitive=True
-        ),
+        "countries": ManyToMany(source="countries", item_key="iso_code2", lookup="iso_code2", case_insensitive=True),
     },
     should_process=should_process_office,
 )
@@ -194,8 +192,8 @@ PROGRAMS_MAPPING: Final = SyncMapping(
     reference_id=HOPE_ID,
     depends_on=("offices", "beneficiary_groups"),
     fields={
-        "country_office": ForeignKey(Office, source="business_area_code", lookup="code", required=True),
-        "beneficiary_group": ForeignKey(BeneficiaryGroup, source="beneficiary_group", lookup=HOPE_ID, required=True),
+        "country_office": ForeignKey(source="business_area_code", lookup="code", required=True),
+        "beneficiary_group": ForeignKey(source="beneficiary_group", lookup=HOPE_ID, required=True),
         **{name: Field(required=True) for name in PROGRAM_REQUIRED_FIELDS},
     },
     should_process=should_process_program,

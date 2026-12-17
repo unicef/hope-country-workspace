@@ -3,7 +3,7 @@
 from typing import Final
 
 from django.db.models import Model
-from hope_sync import SELF, Endpoint, Field, ForeignKey, Stats, SyncMapping, copy_fields
+from hope_sync import Endpoint, Field, ForeignKey, Stats, SyncMapping, copy_fields
 
 from country_workspace.contrib.hope.client import HopeClient
 from country_workspace.models import Area, AreaType, Country
@@ -25,7 +25,7 @@ def _parent() -> ForeignKey:
 
     An empty parent makes a root; a parent that is not in HCW fails the sync after the other links are saved.
     """
-    return ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True)
+    return ForeignKey(source="parent", lookup="hope_id", deferred=True)
 
 
 _VALIDITY: Final = {
@@ -49,7 +49,7 @@ AREA_TYPES: Final = SyncMapping(
     depends_on=("countries",),
     fields={
         "name": Field(required=True),
-        "country": ForeignKey(Country, source="country", lookup="hope_id", required=True),
+        "country": ForeignKey(source="country", lookup="hope_id", required=True),
         "area_level": Field(default=1),
         **_VALIDITY,
         "parent": _parent(),
@@ -65,7 +65,7 @@ AREAS: Final = SyncMapping(
     depends_on=("area_types",),
     fields={
         "name": Field(required=True),
-        "area_type": ForeignKey(AreaType, source="area_type", lookup="hope_id", required=True),
+        "area_type": ForeignKey(source="area_type", lookup="hope_id", required=True),
         "p_code": Field(),
         **_VALIDITY,
         "parent": _parent(),

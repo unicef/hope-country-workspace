@@ -47,9 +47,7 @@ REGISTRATIONS: Final = SyncMapping(
     depends_on=("aurora_projects",),
     fields={
         "name": Field(required=True),
-        "project": ForeignKey(
-            Project, source="project", lookup="reference_pk", transform=_extract_related_id, required=True
-        ),
+        "project": ForeignKey(source="project", lookup="reference_pk", transform=_extract_related_id, required=True),
     },
 )
 
