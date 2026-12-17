@@ -68,7 +68,18 @@ OCR findings are available through the shared **[RDP Findings UI](index.md#findi
 
 Completed OCR work is preserved across retries. Recovery processes only work that still needs to be completed.
 
-While OCR is `RUNNING`, the **Operations** section shows **Processed**, **Batches returned** and **Last result**. **Processed** includes completed work preserved from earlier attempts, while **Last result** reflects only the current attempt. For a failed OCR operation, **Processed** remains available.
+While OCR is `RUNNING`, the **Operations** section shows **Processed**, **Batches returned** and **Last result**.
+
+**Batches returned** counts the batches of the latest attempt that have come back from Hope Documents. Open **Show batches** under it to see every batch of that attempt:
+
+| Column | Meaning |
+| --- | --- |
+| **Status** | `Not published yet`, `Awaiting results`, `Partially returned`, `Returned`, `Expired` or `Not sent`. |
+| **Returned** | Individuals with a result, out of the Individuals in the batch. |
+| **Failed** | Individuals that failed, for example because the batch expired or was not sent. |
+| **Published at** / **Last result at** / **Expired at** | When the batch was sent, when its latest result arrived, and when it expired. |
+
+The batch list shows the latest attempt only. It stays visible after OCR completes and is replaced when the operation is retried. **Processed** includes completed work preserved from earlier attempts, while **Last result** reflects only the current attempt. For a failed OCR operation, **Processed** remains available.
 
 When OCR is enabled, use **Retry operations** when the OCR operation fails or when a running OCR attempt is no longer expected to complete normally. Results belonging to an earlier attempt are ignored safely. A failed OCR operation still blocks the push when OCR is disabled; re-enable OCR to retry or cancel the RDP when allowed.
 

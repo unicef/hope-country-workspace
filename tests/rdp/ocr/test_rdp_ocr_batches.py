@@ -7,6 +7,7 @@ from pytest_mock import MockerFixture
 from country_workspace.models import RdpOperation, RdpOperationUnit
 from country_workspace.rdp.ocr import repository, workflow
 from country_workspace.rdp.ocr.constants import OCR_NOT_PUBLISHED_MESSAGE, OCR_RESULT_NOT_RECEIVED_MESSAGE
+from country_workspace.rdp.ocr.types import OcrBatchStatus
 from country_workspace.stream import PublishOutcome
 from country_workspace.tasks import expire_stale_ocr_results as expire_stale_ocr_results_task
 
@@ -205,17 +206,28 @@ def test_expire_stale_ocr_units_without_progress(started_ocr_operation: RdpOpera
     assert started_ocr_operation.progress == {}
 
 
-def test_ocr_batch_stats(running_ocr_operation: RdpOperation) -> None:
-    assert repository.ocr_batch_stats(operation=running_ocr_operation) is None
+def test_ocr_batches(running_ocr_operation: RdpOperation) -> None:
+    assert repository.ocr_batches(operation=running_ocr_operation) is None
 
-    returned, awaiting, expired, not_sent = _units(running_ocr_operation, 4)
-    _plan(running_ocr_operation, {"r": [returned], "a": [awaiting], "e": [expired], "n": [not_sent]})
+    returned, awaiting, partial_done, partial_wait, expired, not_sent, unpublished = _units(running_ocr_operation, 7)
+    _plan(
+        running_ocr_operation,
+        {
+            "r": [returned],
+            "a": [awaiting],
+            "p": [partial_done, partial_wait],
+            "e": [expired],
+            "n": [not_sent],
+            "u": [unpublished],
+        },
+    )
     now = timezone.now()
     repository.record_ocr_batches_published(
         operation=running_ocr_operation,
         outcomes={
             "r": (now, PublishOutcome.SUCCESS.value),
             "a": (now, PublishOutcome.UNKNOWN.value),
+            "p": (now, PublishOutcome.SUCCESS.value),
             "e": (now, PublishOutcome.SUCCESS.value),
             "n": (now, PublishOutcome.NOT_SENT.value),
         },
@@ -223,14 +235,38 @@ def test_ocr_batch_stats(running_ocr_operation: RdpOperation) -> None:
     repository.apply_ocr_document_results(
         operation=running_ocr_operation, batch_id="r", documents=[_document(returned)]
     )
+    repository.apply_ocr_document_results(
+        operation=running_ocr_operation,
+        batch_id="p",
+        documents=[_document(partial_done)],
+    )
     running_ocr_operation.progress["batches"]["e"]["expired_at"] = now.isoformat()
     running_ocr_operation.save(update_fields=["progress"])
     RdpOperationUnit.objects.filter(pk__in=[expired.pk, not_sent.pk]).update(status=RdpOperationUnit.Status.FAILURE)
 
-    assert repository.ocr_batch_stats(operation=running_ocr_operation) == {
-        "total": 4,
+    rows = repository.ocr_batches(operation=running_ocr_operation)
+
+    assert [(row["batch_id"], row["index"], row["status"]) for row in rows] == [
+        ("r", 1, OcrBatchStatus.RETURNED),
+        ("a", 2, OcrBatchStatus.AWAITING),
+        ("p", 3, OcrBatchStatus.PARTIAL),
+        ("e", 4, OcrBatchStatus.EXPIRED),
+        ("n", 5, OcrBatchStatus.NOT_SENT),
+        ("u", 6, OcrBatchStatus.NOT_PUBLISHED),
+    ]
+    by_id = {row["batch_id"]: row for row in rows}
+    assert (by_id["p"]["size"], by_id["p"]["returned"], by_id["p"]["pending"], by_id["p"]["failed"]) == (2, 1, 1, 0)
+    assert by_id["r"]["last_result_at"] is not None
+    assert by_id["a"]["last_result_at"] is None
+    assert by_id["r"]["published_at"] == now
+    assert by_id["u"]["published_at"] is None
+    assert by_id["e"]["expired_at"] == now
+    assert by_id["e"]["failed"] == 1
+
+    assert repository.ocr_batch_stats(batches=rows) == {
+        "total": 6,
         "returned": 1,
-        "awaiting": 1,
+        "awaiting": 3,
         "expired": 1,
         "not_sent": 1,
     }
