@@ -210,6 +210,28 @@ def test_operations_display_running_ocr_progress(
     assert row["processed"] == "2 / 4"
     assert row["last_result"] == last_result_at
     assert row["show_last_result"] is True
+    assert row["batches"] is None
+
+
+def test_operations_display_ocr_batches(
+    admin_instance,
+    rdp: CountryRdp,
+    mocker: MockerFixture,
+) -> None:
+    from testutils.factories import OcrRdpOperationFactory
+
+    operation = OcrRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.RUNNING, started_at=timezone.now())
+    stats = {"total": 3, "returned": 1, "awaiting": 1, "expired": 1, "not_sent": 0}
+    mocker.patch.object(rdp_admin_mod, "ocr_batch_stats", return_value=stats)
+
+    html = admin_instance.operations_display(rdp)
+
+    assert "Batches returned" in html
+    assert "1 / 3" in html
+    assert "1 awaiting" in html
+    assert "1 expired" in html
+    assert "not sent" not in html
+    rdp_admin_mod.ocr_batch_stats.assert_called_once_with(operation=operation)
 
 
 def test_operations_display_running_ocr_without_result_in_current_attempt(

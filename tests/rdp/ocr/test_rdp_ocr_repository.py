@@ -81,6 +81,7 @@ def test_create_ocr_units_ignores_stale_attempt(
 
 def test_apply_ocr_document_results(
     running_ocr_operation: RdpOperation,
+    mocker: MockerFixture,
 ) -> None:
     from testutils.factories import OcrRdpOperationUnitFactory
 
@@ -90,6 +91,7 @@ def test_apply_ocr_document_results(
 
     repository.apply_ocr_document_results(
         operation=running_ocr_operation,
+        batch_id="batch",
         documents=[
             {
                 "individual_id": matched.individual_id,
@@ -116,6 +118,18 @@ def test_apply_ocr_document_results(
     )
 
     assert set(running_ocr_operation.units.values_list("status", flat=True)) == {RdpOperationUnit.Status.SUCCESS}
+    matched.refresh_from_db()
+    failed.refresh_from_db()
+    assert matched.result == {
+        "batch_id": "batch",
+        "received_at": mocker.ANY,
+        "status": "ok",
+        "found": True,
+        "match": ["ID-1", 0.1],
+        "error": None,
+    }
+    assert failed.result["status"] == "error"
+    assert failed.result["error"] == "OCR failed"
 
     findings = {
         (finding.individual_id, finding.finding_type): finding for finding in running_ocr_operation.findings.all()
@@ -146,13 +160,13 @@ def test_apply_ocr_document_results_is_idempotent_for_successful_unit(
     old_modified = timezone.now() - timedelta(days=1)
     RdpOperationUnit.objects.filter(pk=ocr_unit.pk).update(last_modified=old_modified)
 
-    repository.apply_ocr_document_results(operation=ocr_unit.operation, documents=[document])
+    repository.apply_ocr_document_results(operation=ocr_unit.operation, batch_id="batch", documents=[document])
 
     ocr_unit.refresh_from_db()
     first_result_at = ocr_unit.last_modified
     assert first_result_at > old_modified
 
-    repository.apply_ocr_document_results(operation=ocr_unit.operation, documents=[document])
+    repository.apply_ocr_document_results(operation=ocr_unit.operation, batch_id="batch", documents=[document])
 
     assert ocr_unit.operation.findings.count() == 1
     ocr_unit.refresh_from_db()
@@ -166,6 +180,7 @@ def test_apply_ocr_document_results_rejects_unknown_individual(
     with pytest.raises(ValueError, match="unknown Individual"):
         repository.apply_ocr_document_results(
             operation=running_ocr_operation,
+            batch_id="batch",
             documents=[
                 {
                     "individual_id": 999999,
@@ -187,6 +202,7 @@ def test_apply_ocr_document_results_rejects_failed_unit(
     with pytest.raises(ValueError, match="can not accept"):
         repository.apply_ocr_document_results(
             operation=ocr_unit.operation,
+            batch_id="batch",
             documents=[
                 {
                     "individual_id": ocr_unit.individual_id,

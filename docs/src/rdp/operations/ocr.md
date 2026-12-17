@@ -43,7 +43,9 @@ sequenceDiagram
     RMQ->>CW: Apply results and findings
 ```
 
-Requests may be split into transport batches, but OCR completion is based on the persisted per-Individual work rather than on RabbitMQ batch delivery.
+Requests may be split into transport batches, but OCR completion is based on the persisted per-Individual work rather than on RabbitMQ batch delivery. The operation completes only after a result has been received for every Individual sent to Hope Documents.
+
+The result received for each Individual is saved with the operation, including successful matches. See **[OCR processing flow](../../flows/ocr.md#stored-state)** for the stored data.
 
 The RDP remains `PENDING` until OCR and any other configured **[RDP operations](index.md)** complete successfully.
 
@@ -66,9 +68,11 @@ OCR findings are available through the shared **[RDP Findings UI](index.md#findi
 
 Completed OCR work is preserved across retries. Recovery processes only work that still needs to be completed.
 
-While OCR is `RUNNING`, the **Operations** section shows **Processed** and **Last result**. **Processed** includes completed work preserved from earlier attempts, while **Last result** reflects only the current attempt. For a failed OCR operation, **Processed** remains available.
+While OCR is `RUNNING`, the **Operations** section shows **Processed**, **Batches returned** and **Last result**. **Processed** includes completed work preserved from earlier attempts, while **Last result** reflects only the current attempt. For a failed OCR operation, **Processed** remains available.
 
 When OCR is enabled, use **Retry operations** when the OCR operation fails or when a running OCR attempt is no longer expected to complete normally. Results belonging to an earlier attempt are ignored safely. A failed OCR operation still blocks the push when OCR is disabled; re-enable OCR to retry or cancel the RDP when allowed.
+
+If results for a batch do not arrive within `OCR_RESULT_TIMEOUT_MINUTES` (Constance, default `60`), the Individuals still waiting in that batch fail with `OCR result not received.` and the OCR operation fails, so it can be retried. This requires the `expire_stale_ocr_results` periodic task to be scheduled in Django Admin. See **[Result timeout](../../flows/ocr.md#result-timeout)**.
 
 If a document selected for OCR is no longer available when it needs to be processed again, the affected work fails instead of silently selecting a different document.
 

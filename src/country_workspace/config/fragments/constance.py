@@ -106,6 +106,11 @@ CONSTANCE_CONFIG = {
         "Number of records to delete per batch in RDP cleanup task",
         int,
     ),
+    "OCR_RESULT_TIMEOUT_MINUTES": (
+        60,
+        "Minutes to wait for an OCR result batch before its Individuals are failed. 0 disables the timeout.",
+        int,
+    ),
     "KOBO_FIELDS_TO_IGNORE": (
         "audit, collect_individual_data, deviceid, start, end, hh_geopoint, instanceid, number_alternate, "
         "number_primary, number_repeat, org_name_enumerator, rootuuid, uuid",
@@ -205,6 +210,7 @@ CONSTANCE_CONFIG_FIELDSETS = {
         "PICTURE_IMPORT_MAX_ZIP_FILE_COUNT",
         "RDP_CLEANUP_DAYS",
         "RDP_CLEANUP_BATCH_SIZE",
+        "OCR_RESULT_TIMEOUT_MINUTES",
         "NEW_USER_IS_STAFF",
         "NEW_USER_DEFAULT_GROUP",
         "CONCURRENCY_GUARD",

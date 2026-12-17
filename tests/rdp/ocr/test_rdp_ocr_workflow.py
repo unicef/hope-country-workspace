@@ -252,7 +252,7 @@ def test_run_ocr_marks_not_sent_batch_failed(
     running_ocr_operation: RdpOperation,
     mocker: MockerFixture,
 ) -> None:
-    unit = mocker.MagicMock(pk=1)
+    unit = mocker.MagicMock(pk=1, individual_id=1)
     queryset = mocker.patch.object(workflow, "pending_rdp_operation_units").return_value
     queryset.count.return_value = 1
     queryset.iterator.return_value = iter([unit])
@@ -364,7 +364,11 @@ def test_handle_ocr_result(
 
     workflow.handle_ocr_result(payload)
 
-    apply.assert_called_once_with(operation=running_ocr_operation, documents=payload["documents"])
+    apply.assert_called_once_with(
+        operation=running_ocr_operation,
+        batch_id=payload["batch_id"],
+        documents=payload["documents"],
+    )
     finalize.assert_called_once_with(operation=running_ocr_operation)
 
 
