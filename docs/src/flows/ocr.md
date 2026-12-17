@@ -31,9 +31,10 @@ sequenceDiagram
 
         Note over CW,DB: Retry preserves SUCCESS units<br/>and resets unresolved units to PENDING
 
-        loop Each non-empty batch
-            CW->>Blob: Upload document images
-            CW->>CW: Build batch request with blob names
+        CW->>Blob: Upload document images
+        CW->>CW: Split available documents into batches
+        CW->>DB: Store planned batches in operation.progress<br/>and batch_id on each unit
+        loop Each batch
             Note right of CW: Same correlation_id for the attempt<br/>New batch_id for each batch
             CW->>MQ: hd.ocr.request
             MQ->>HD: Deliver request
@@ -46,10 +47,11 @@ sequenceDiagram
             MQ->>CW: hcw.ocr.result
             CW->>CW: Validate result
 
-            alt Stale attempt / wrong correlation_id
+            alt Stale attempt / wrong correlation_id / expired batch
                 CW->>CW: Ignore result
             else Current RUNNING attempt
-                CW->>DB: Apply entries by individual_id
+                CW->>DB: Check batch_id and its Individuals
+                CW->>DB: Store result on each unit and apply findings
                 CW->>DB: Derive outcome from all units
 
                 alt Any PENDING
@@ -71,6 +73,8 @@ Key rules:
 - batches are independent and results may arrive out of order;
 - CW applies results by `individual_id`, not batch order;
 - `batch_index` and `batch_total` are not used for completion;
+- every result is stored on its unit in `RdpOperationUnit.result`, including successful matches;
+- a batch whose results do not arrive in time expires and its pending units fail (see **[Result timeout](#result-timeout)**);
 - no eligible OCR documents is a successful no-op;
 - an HD document result with `status="error"` creates an OCR finding, but its unit still becomes `SUCCESS`.
 
@@ -82,13 +86,13 @@ Key rules:
 flowchart TB
 
     A["Load PENDING units"]
-    B["Split into batches<br/>max OCR_BATCH_SIZE"]
     C["Prepare each unit"]
     D{"Document available?"}
     E["Unit -> FAILURE"]
-    F["Add document to request"]
-    G{"Prepared batch empty?"}
-    H["Skip batch"]
+    F["Add document"]
+    G{"Any documents?"}
+    H["Finalize from units"]
+    B["Split documents into batches<br/>max OCR_BATCH_SIZE<br/>store them in operation.progress"]
     I["Publish hd.ocr.request"]
     P{"Definitely not sent?"}
     Q["Unit -> FAILURE"]
@@ -99,11 +103,11 @@ flowchart TB
     N["Operation -> FAILURE"]
     O["Operation -> SUCCESS"]
 
-    A --> B --> C --> D
+    A --> C --> D
     D -->|No| E --> G
     D -->|Yes| F --> G
-    G -->|Yes| H
-    G -->|No| I --> P
+    G -->|No| H
+    G -->|Yes| B --> I --> P
     P -->|Yes| Q --> L
     P -->|No / unknown| J --> K --> L
     L -->|Yes| J
@@ -117,10 +121,43 @@ Unit semantics:
 ```text
 PENDING  - result may still arrive
 SUCCESS  - processing completed; duplicate results are ignored
-FAILURE  - local unit work could not proceed
+FAILURE  - local unit work could not proceed, or its result did not arrive in time
 ```
 
-On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDING`.
+On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDING`, with their `result` cleared.
+
+---
+
+## Stored state
+
+| Where | Field | Content |
+| --- | --- | --- |
+| `RdpOperation` | `progress` | Batches of the current attempt. Reset when an attempt is claimed. |
+| `RdpOperationUnit` | `config.batch_id` | Batch the unit was sent in, in the current attempt. |
+| `RdpOperationUnit` | `result` | Result received from HD for the unit. |
+
+`progress` for OCR:
+
+```json
+{
+  "attempt": 2,
+  "correlation_id": "…",
+  "batch_total": 12,
+  "batches": {
+    "9b1d…": {"index": 1, "size": 10, "published_at": "…", "publish_outcome": "success", "expired_at": null}
+  }
+}
+```
+
+`progress` is written when batches are planned and once more after publishing. Results do not write to it, so a large RDP does not rewrite one JSON value for every batch. Whether a batch has returned is derived from its units: a batch is awaiting while any of its units is still `PENDING`.
+
+`result` for a unit:
+
+```json
+{"batch_id": "9b1d…", "received_at": "…", "status": "ok", "found": true, "match": ["AB123456", 0.0], "error": null}
+```
+
+When a result arrives, CW checks that its `batch_id` is a batch of the current attempt and that every `individual_id` in it was sent in that batch. Otherwise the result is rejected. Results for an expired batch are ignored. Attempts started before batch tracking existed have no `progress` and skip these checks.
 
 ---
 
@@ -131,10 +168,10 @@ On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDI
 | `correlation_id` | One ID per OCR attempt, derived from `operation.id` and `attempt`. |
 | `batch_id` | New UUID per transport batch. |
 | `batch_index` | Informational batch number. |
-| `batch_total` | Calculated before document preparation. |
+| `batch_total` | Number of batches planned for the attempt, after unavailable documents are removed. |
 | `individual_id` | Stable request/result identity. |
 
-`batch_total` may be larger than the number of published batches because unavailable documents can make a prepared batch empty. This does not affect completion.
+All documents are prepared before the first publish, so `batch_total` matches the number of batches CW publishes.
 
 ---
 
@@ -153,6 +190,20 @@ Because publisher confirms are not used, an `UNKNOWN` outcome cannot determine w
 If a publish failure leaves `PENDING` units, the operation remains `RUNNING` and may still receive results. If no `PENDING` units remain, the operation fails.
 
 Retrying the same event can also produce duplicate delivery; duplicate results are safe because already-`SUCCESS` units are ignored.
+
+---
+
+## Result timeout
+
+The `expire_stale_ocr_results` Celery task fails OCR work whose results did not arrive in time. Schedule it as a periodic task in Django Admin (**Periodic tasks**), for example every 5 minutes. The timeout is the `OCR_RESULT_TIMEOUT_MINUTES` Constance setting (default `60`, `0` disables it).
+
+For each `RUNNING` OCR operation whose attempt started before the deadline:
+
+- `PENDING` units of a batch published before the deadline fail with `OCR result not received.` and the batch's `batch_id`, and the batch is marked expired;
+- `PENDING` units that were never assigned to a batch of the attempt fail with `OCR request was not published.`;
+- the operation is finalized from its units, so it fails once nothing is pending.
+
+The failed operation can then be retried; only the failed units are sent again.
 
 ---
 

@@ -48,6 +48,11 @@ class RdpOperationUnit(BaseModel):
         blank=True,
         help_text=_("Current processing error, if any."),
     )
+    result = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_("Operation-specific result received for this unit."),
+    )
 
     class Meta:
         constraints = [

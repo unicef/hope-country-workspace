@@ -42,6 +42,7 @@ from country_workspace.rdp import (
     has_retryable_rdp_operations,
     latest_operation_findings_by_individual,
     ocr_affected_individuals_count,
+    ocr_batch_stats,
     qs_biometric_affected_individuals,
     qs_rdp_operation_findings,
     retry_rdp_operations,
@@ -344,6 +345,10 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
                     processed = f"{stats['processed']} / {stats['total']}"
                     last_result = stats["last_result"] if running_ocr else None
 
+            batches = None
+            if show_ocr_progress and (batch_stats := ocr_batch_stats(operation=operation)) and batch_stats["total"]:
+                batches = batch_stats
+
             rows.append(
                 {
                     "operation_id": str(operation.id),
@@ -366,6 +371,7 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
                     "processed": processed,
                     "last_result": last_result,
                     "show_last_result": running_ocr,
+                    "batches": batches,
                 }
             )
 

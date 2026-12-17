@@ -1,4 +1,4 @@
-from typing import Literal, ReadOnly, TypedDict
+from typing import Literal, NotRequired, ReadOnly, TypedDict
 
 from django.db.models import TextChoices
 from django.utils.translation import gettext_lazy as _
@@ -6,6 +6,7 @@ from django.utils.translation import gettext_lazy as _
 
 class OcrUnitConfig(TypedDict):
     document_type: ReadOnly[str]
+    batch_id: NotRequired[str]
 
 
 class OcrDocumentRequest(TypedDict):
@@ -38,6 +39,44 @@ class OcrResultMessage(TypedDict):
     batch_index: int
     batch_total: int
     documents: list[OcrDocumentResult]
+
+
+class OcrUnitResult(TypedDict):
+    """Result received from Hope Documents for one OCR unit."""
+
+    batch_id: str
+    received_at: str
+    status: Literal["ok", "error"]
+    found: bool
+    match: list[str | float] | None
+    error: str | None
+
+
+class OcrBatchProgress(TypedDict):
+    """Transport state of one OCR request batch in the current attempt."""
+
+    index: int
+    size: int
+    published_at: str | None
+    publish_outcome: str | None
+    expired_at: str | None
+
+
+class OcrProgress(TypedDict):
+    """OCR runtime progress stored on ``RdpOperation.progress`` for the current attempt."""
+
+    attempt: int
+    correlation_id: str
+    batch_total: int
+    batches: dict[str, OcrBatchProgress]
+
+
+class OcrBatchStats(TypedDict):
+    total: int
+    returned: int
+    awaiting: int
+    expired: int
+    not_sent: int
 
 
 class OcrFindingType(TextChoices):
