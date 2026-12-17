@@ -271,3 +271,185 @@ def test_checker_step_add_field_and_edit(app, program: "CountryProgram"):
     assert first.attrs["label"] == "Given name"
     assert "first_name" in (program.household_columns or "")
     assert "custom_note" in (program.household_columns or "")
+
+
+def test_wizard_step1_without_scopes_completes_configuration(app, program: "CountryProgram", mocker):
+    mocker.patch("country_workspace.workspaces.admin.program.get_wizard_scopes", return_value=[])
+
+    with select_office(app, program.country_office, program):
+        url = reverse("workspace:workspaces_countryprogram_configure_program", args=[program.pk])
+        res = app.get(url)
+        res = res.forms["configure-program-form"].submit()
+
+    assert res.status_code in (302, 303)
+    assert reverse("workspace:workspaces_countryprogram_change", args=[program.pk]) in res.location
+
+
+def test_configure_checker_requires_change_permission(app, program: "CountryProgram"):
+    from testutils.factories import UserFactory, UserRoleFactory
+
+    user = UserFactory(is_staff=True, is_superuser=False, is_active=True)
+    UserRoleFactory(user=user, country_office=program.country_office)
+    app.set_user(user)
+    app._user = user
+
+    url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+    with select_office(app, program.country_office, program):
+        res = app.get(url, expect_errors=True)
+
+    assert res.status_code == 403
+
+
+def test_checker_step_without_default_checker_redirects_with_error(app, program: "CountryProgram"):
+    from constance.test import override_config
+
+    program.household_checker = None
+    program.save(update_fields=["household_checker"])
+
+    with override_config(DEFAULT_HOUSEHOLD_DATACHECKER_PK=0):
+        with select_office(app, program.country_office, program):
+            url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+            res = app.get(url)
+
+    assert res.status_code in (302, 303)
+    assert reverse("workspace:workspaces_countryprogram_change", args=[program.pk]) in res.location
+
+
+def _default_checker_with_field(name: str = "age", field_type=None):
+    from django import forms
+
+    from testutils.factories import (
+        DataCheckerFactory,
+        DataCheckerFieldsetFactory,
+        FieldDefinitionFactory,
+        FieldsetFactory,
+        FlexFieldFactory,
+    )
+
+    checker = DataCheckerFactory()
+    fs = FieldsetFactory()
+    fd = FieldDefinitionFactory(field_type=field_type or forms.CharField)
+    FlexFieldFactory(fieldset=fs, name=name, definition=fd)
+    DataCheckerFieldsetFactory(checker=checker, fieldset=fs, prefix="")
+    return checker
+
+
+def test_checker_step_with_template_assigned_checker_shows_form(app, program: "CountryProgram"):
+    from constance.test import override_config
+
+    template = _default_checker_with_field()
+    program.household_checker = template
+    program.household_columns = "age"
+    program.save(update_fields=["household_checker", "household_columns"])
+
+    with override_config(DEFAULT_HOUSEHOLD_DATACHECKER_PK=template.pk):
+        with select_office(app, program.country_office, program):
+            url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+            res = app.get(url)
+            assert res.status_code == 200
+            # a template checker must not be modified until the wizard is saved
+            assert template.pk == program.household_checker_id
+
+
+def test_checker_step_preselects_all_fields_when_no_columns_saved(app, program: "CountryProgram"):
+    checker = _default_checker_with_field()
+    program.household_checker = checker
+    program.household_columns = ""
+    program.save(update_fields=["household_checker", "household_columns"])
+
+    with select_office(app, program.country_office, program):
+        url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+        res = app.get(url)
+
+    assert res.status_code == 200
+    form = res.forms["configure-checker-form"]
+    assert form["columns"].value == "age"
+
+
+def test_checker_step_invalid_default_value_rerenders_form(app, program: "CountryProgram"):
+    from django import forms
+
+    checker = _default_checker_with_field(name="age", field_type=forms.IntegerField)
+    program.household_checker = checker
+    program.household_columns = "age"
+    program.save(update_fields=["household_checker", "household_columns"])
+
+    with select_office(app, program.country_office, program):
+        url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+        res = app.get(url)
+        form = res.forms["configure-checker-form"]
+        form["columns"] = ["age"]
+        form["default_fields"] = ["age"]
+        form["def-age"] = "not-a-number"
+        res = form.submit("_save")
+
+    assert res.status_code == 200
+    assert "configure-checker-form" in res.text
+
+
+def test_checker_step_save_remaps_default_key_after_rename(app, program: "CountryProgram"):
+    checker = _default_checker_with_field()
+    program.household_checker = checker
+    program.household_columns = "age"
+    program.save(update_fields=["household_checker", "household_columns"])
+
+    with select_office(app, program.country_office, program):
+        url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+        res = app.get(url)
+        form = res.forms["configure-checker-form"]
+        form["columns"] = ["age"]
+        form["default_fields"] = ["age"]
+        form["def-age"] = "example"
+        form["field_name__age"] = "renamed_age"
+        res = form.submit("_save")
+
+    from country_workspace.models import Household
+
+    assert res.status_code in (302, 303)
+    program.refresh_from_db()
+    assert "renamed_age" in (program.household_columns or "")
+    assert program.get_default_fields_for(Household) == {"renamed_age": "example"}
+
+
+def test_checker_step_add_field_remaps_default_key_after_rename(app, program: "CountryProgram"):
+    checker = _default_checker_with_field()
+    program.household_checker = checker
+    program.household_columns = "age"
+    program.save(update_fields=["household_checker", "household_columns"])
+
+    with select_office(app, program.country_office, program):
+        url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+        res = app.get(url)
+        form = res.forms["configure-checker-form"]
+        form["field_name__age"] = "renamed_age"
+        form["default_fields"] = ["age"]
+        form["def-age"] = "example"
+        form["add-name"] = "new_field"
+        form["add-field_type"].force_value("CharField")
+        res = form.submit("_action", value="add_field")
+
+    assert res.status_code in (302, 303)
+    program.refresh_from_db()
+    assert "renamed_age" in (program.household_columns or "")
+
+
+def test_checker_step_add_field_error_is_reported(app, program: "CountryProgram", mocker):
+    checker = _default_checker_with_field()
+    program.household_checker = checker
+    program.save(update_fields=["household_checker"])
+
+    mocker.patch(
+        "country_workspace.workspaces.admin.program.add_custom_field",
+        side_effect=ValueError("cannot add field"),
+    )
+
+    with select_office(app, program.country_office, program):
+        url = reverse("workspace:workspaces_countryprogram_configure_checker", args=[program.pk, "household"])
+        res = app.get(url)
+        form = res.forms["configure-checker-form"]
+        form["add-name"] = "new_field"
+        form["add-field_type"].force_value("CharField")
+        res = form.submit("_action", value="add_field").follow()
+
+    assert res.status_code == 200
+    assert "Could not add field" in res.text
