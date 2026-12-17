@@ -312,6 +312,49 @@ def test_clone_checker_for_program_preserves_structure_and_does_not_mutate_sourc
     assert cloned_f2.master_id != f1.pk
 
 
+def test_clone_checker_supports_legacy_override_group_default(mocker):
+    """Older hope_flex_fields versions expose ``override_group_default`` instead of ``override_group_default_value``."""
+    from types import SimpleNamespace
+
+    from hope_flex_fields.models import DataCheckerFieldset
+
+    program = CountryProgramFactory()
+    scope = get_wizard_scopes(program)[0]
+    source = DataCheckerFactory()
+    fs = FieldsetFactory()
+    fd = FieldDefinitionFactory(field_type=forms.CharField)
+    FlexFieldFactory(fieldset=fs, name="legacy", definition=fd)
+
+    # A membership from an older hope_flex_fields: no ``override_group_default_value``,
+    # only the legacy ``override_group_default`` attribute.
+    membership = SimpleNamespace(fieldset=fs, prefix="lg_", group="", order=1, override_group_default=True)
+    queryset = mocker.MagicMock()
+    queryset.order_by.return_value.all.return_value = [membership]
+    mocker.patch.object(type(source.members), "select_related", return_value=queryset)
+    create = mocker.patch.object(DataCheckerFieldset.objects, "create")
+
+    clone_checker_for_program(program=program, scope=scope, source=source)
+
+    assert create.call_args.kwargs["override_group_default"] is True
+    assert "override_group_default_value" not in create.call_args.kwargs
+
+
+def test_get_checker_field_rows_dedupes_names_from_different_prefixes():
+    """Two memberships with different prefixes can still produce the same fully-qualified field name."""
+    source = DataCheckerFactory()
+    fd = FieldDefinitionFactory(field_type=forms.CharField)
+
+    fs1 = FieldsetFactory()
+    FlexFieldFactory(fieldset=fs1, name="dup", definition=fd)
+    DataCheckerFieldsetFactory(checker=source, fieldset=fs1, prefix="p_")
+
+    fs2 = FieldsetFactory()
+    FlexFieldFactory(fieldset=fs2, name="p_dup", definition=fd)
+    DataCheckerFieldsetFactory(checker=source, fieldset=fs2, prefix="")
+
+    assert [row["name"] for row in get_checker_field_rows(source)] == ["p_dup"]
+
+
 def test_add_custom_field_adds_only_to_cloned_checker():
     source = DataCheckerFactory()
     fs = FieldsetFactory()
