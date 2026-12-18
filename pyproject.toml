@@ -28,7 +28,7 @@ dependencies = [
   "deepdiff>=8.0.1",
   "deprecation>=2.1",
   "dictdiffer>=0.9",
-  "django>=5.2.18,<6",
+  "django>=5.2.20,<6",
   "django-adminactions>=2.3",
   "django-adminfilters>=2.5.2",
   "django-anymail[mailjet]>=13",
@@ -85,8 +85,6 @@ scripts.celery-monitor = "country_workspace.__monitor__:run"
 
 [dependency-groups]
 dev = [
-  # pyquery 2.0.1 breaks with cssselect>=1.5 (XPathExpr.join() got an unexpected keyword 'closing_combiner')
-  "cssselect<1.5",
   "djade",
   "django-browser-reload",
   "django-webtest",
@@ -98,7 +96,7 @@ dev = [
   "pdbpp",
   "pip",
   "pre-commit",
-  "pyquery",
+  "pyquery>=2.1",
   "pytest",
   "pytest-celery",
   "pytest-coverage",
