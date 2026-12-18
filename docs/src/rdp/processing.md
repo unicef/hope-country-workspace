@@ -1,80 +1,94 @@
 # RDP processing flow
 
-This page shows how an **[RDP](index.md)** moves from creation through its configured **[RDP operations](operations/index.md)**, review, and the **[HOPE Core push](push.md)**.
+Open **Registration Data Pushes** and select an RDP. Check the status next
+to its name to [find your next step](../step_by_step_guide/rdp.md#3-monitor-processing).
 
-For RDP status transitions, see **[Lifecycle and statuses](lifecycle.md)**.
+| Where to look | What it tells you |
+| --- | --- |
+| **Operations** | Which checks are running, which failed and what they found. |
+| **Processing history** | Which background jobs ran. Click a step to open the job. |
+| **RDP log** > **Show log** | Which limits were exceeded and what decision followed. |
+| **History** | Changes recorded for this RDP, with the date, user and action. This list can be empty. |
 
 ## Processing sequence
 
+This example shows an RDP with two checks. Your RDP may have one or none.
+
 ```mermaid
 sequenceDiagram
-    participant User as Analyst / Collector
+    participant User as Workspace user
     participant CW as Country Workspace
     participant HD as Hope Documents
     participant DE as DedupEngine
     participant HOPE as HOPE Core
 
     User->>CW: Create RDP
-    CW->>CW: Run preflight checks
-    CW->>CW: Create RDP as PENDING
-
-    par OCR, when configured and enabled at start
-        CW->>HD: Publish OCR requests via RabbitMQ
-        HD-->>CW: Return OCR results via RabbitMQ
-        CW->>CW: Store OCR findings
-    and Biometric deduplication, when configured
-        CW->>DE: Create/resume set and upload photos
-        DE-->>CW: Notify state change
-        CW->>DE: Retrieve result and findings
-        CW->>CW: Store biometric findings
+    CW->>CW: Check selection and create a pending RDP
+    par OCR
+        CW->>HD: Send document requests via RabbitMQ
+        HD-->>CW: Return results via RabbitMQ
+    and Biometric deduplication
+        CW->>DE: Create set, upload photos and start processing
+        DE-->>CW: Notify status change
+        CW->>DE: Request results
+        DE-->>CW: Return findings
     end
-
-    CW->>CW: Wait for all configured operations to reach SUCCESS (if any)
-    CW->>CW: Evaluate review thresholds
-
-    alt Manual review required
-        CW-->>User: REVIEW_PENDING
-
+    CW->>CW: Evaluate limits after both checks succeed
+    alt No limit exceeded
+        CW->>HOPE: Create import and send records
+    else Awaiting review
+        CW-->>User: Show findings for review
         alt Push all to HOPE
-            User->>CW: Approve all findings
-            CW->>CW: Set PUSH_PENDING
-            CW->>HOPE: Prepare and push RDI
+            User->>CW: Confirm full selection
+            CW->>HOPE: Create import and send records
         else Create clean RDP
-            User->>CW: Create clean replacement
-            CW->>CW: Cancel source and create replacement as PENDING
-            opt Biometric operation
-                CW->>DE: Reject source Deduplication Set
-            end
-            CW->>CW: Start replacement processing after any required rejection
+            User->>CW: Choose checks for exclusions
+            CW->>CW: Cancel original and create clean RDP
+            CW->>DE: Reject original deduplication set
+            DE-->>CW: Confirm rejection
+            CW->>CW: Start checks on the new RDP
         else Cancel RDP
-            User->>CW: Cancel RDP
+            User->>CW: Cancel without sending records
+            CW->>DE: Reject original deduplication set if required
         end
-    else No review required
-        CW->>CW: Set PUSH_PENDING
-        CW->>HOPE: Prepare and push RDI
     end
 ```
 
 ## Operation processing
 
-The configured operations are created with the RDP and run independently. **[OCR](operations/ocr.md)** sends identity documents to Hope Documents through RabbitMQ when enabled by its global feature flag (disabled by default), while **[biometric deduplication](operations/deduplication.md)** uses DedupEngine when enabled for the Program. If no operations are configured, the RDP proceeds directly to push evaluation.
+If the RDP does not appear, open **Create RDP** in **Async Jobs** and
+[check the creation result](create.md#if-the-rdp-does-not-appear).
 
-A technical operation failure leaves the RDP in `PENDING` and prevents it from continuing. Use **Retry operations** for eligible failed or otherwise recoverable operations; the RDP is evaluated for the next step only after all configured operations reach `SUCCESS`.
-
-See **[RDP operations](operations/index.md)** for the common operation lifecycle and recovery behavior.
+The RDP stays **Pending** while its [operations](operations/index.md) run.
+For example, a job can finish sending photos to DedupEngine while the
+biometric check is still **Running**. If an operation shows **Failure**,
+[resolve the error and retry the check](operations/index.md#retry-an-operation).
 
 ## Findings and review
 
-An operation can complete successfully while still producing findings.
+Once all checks succeed, or immediately if there are none, Country Workspace
+runs **Evaluate RDP for push**. If this job fails, the RDP stays **Pending**.
+[Open the failed evaluation](troubleshooting.md#push-evaluation-failed).
 
-After all operations succeed, Country Workspace evaluates each operation's review threshold independently. If any threshold is exceeded, the RDP moves to `REVIEW_PENDING`; otherwise the push starts automatically.
-
-From review, the user can push all beneficiaries, create a clean replacement RDP using selected operation findings, or cancel the RDP. See **[Review and Clean RDP](review.md)** for the complete decision flow.
+- **Awaiting review** means at least one check exceeded its limit.
+  [Decide which records to send](review.md). If you create a clean RDP,
+  [follow the new RDP](review.md#replacement-rdp).
+- **Push in progress** means the push has started. This happens automatically
+  if no check exceeded its limit or no checks were configured.
 
 ## Push to HOPE Core
 
-When the current RDP is approved to continue, it changes to `PUSH_PENDING`.
+In **Processing history**, look for **Prepare HOPE for RDP push** and then
+the transfer job, for example **Push RDP 1 data to HOPE**.
+For a new transfer, Country Workspace checks the records, creates a
+Registration Data Import (RDI) in HOPE Core, sends the data and completes the import.
 
-Country Workspace prepares HOPE Core, including any required previous-RDI reset, runs push preflight validation, creates a new RDI, sends the beneficiary data, and completes the RDI. A successful push changes the RDP to `SUCCESS`; a failed push attempt changes it to `FAILURE` and can be retried.
+On a [retry](push.md#retry-a-failed-push), Country Workspace may need to
+[reset a previous RDI](push.md#prepare-hope-core). The preparation job can
+show **Success** while the RDP [waits for HOPE](lifecycle.md#recover-a-stuck-push).
+If HOPE confirms the RDI was already merged, the RDP succeeds without
+sending the records again.
 
-See **[Push to HOPE Core](push.md)** for the detailed push flow and **[Recover a stuck push](lifecycle.md#recover-a-stuck-push)** for recovery from an interrupted push.
+A **HOPE RDI ID** can appear before the transfer finishes. Look for
+[Success or Failure](../step_by_step_guide/rdp.md#5-verify-the-push-to-hope-core)
+next to the RDP name.

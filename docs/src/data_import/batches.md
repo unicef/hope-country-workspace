@@ -2,7 +2,7 @@
 
 A Batch represents one **[data import](index.md)** within the selected Office and **[Program](../program.md)**. It groups any beneficiary records created by the import and records its source, the user who started it, its date, and processing status.
 
-Batches are created automatically during imports from **[RDI](sources/xlsx.md)**, **[Aurora](sources/aurora.md)**, and **[Kobo](sources/kobo.md)**. They cannot be created manually.
+Batches are created automatically during imports from **[RDI](sources/xlsx.md)**, **[Aurora](sources/aurora.md)**, **[Kobo](sources/kobo.md)**, and **[ONA / INFORM](sources/ona.md)**. They cannot be created manually.
 
 ## Open and review a Batch
 
@@ -25,7 +25,7 @@ A Batch can have one of the following statuses:
 | **Loading**  | The import has started but has not completed its final processing.                           |
 | **Complete** | The source-specific import process has completed. |
 
-Validation may continue in background jobs after a Batch becomes **Complete**. Validation results can therefore become available after the import itself has finished.
+Beneficiary lists show records from completed Batches only. Validation may continue in background jobs after a Batch becomes **Complete**. Validation results can therefore become available after the import itself has finished.
 
 A Batch can remain in **Loading** when an import fails before final processing or while a source-specific continuation job is running. See the corresponding page under **[Data sources](sources/index.md)** for source-specific behavior.
 
@@ -35,7 +35,7 @@ Available actions depend on the user's permissions.
 
 Reprocessing applies the current Program processing configuration to records already stored in a Batch.
 
-It uses the source data saved with the imported records and does not request or upload the original source again. Changes made in Aurora, Kobo, or the original Excel workbook after the import are therefore not retrieved during reprocessing.
+It uses the source data saved with the imported records and does not request or upload the original source again. Changes made in Aurora, Kobo, ONA / INFORM, or the original Excel workbook after the import are therefore not retrieved during reprocessing.
 
 Use reprocessing to:
 
@@ -47,7 +47,7 @@ Use reprocessing to:
 
 Records that have already been pushed to HOPE are excluded from reprocessing.
 
-Pictures added through **[Import pictures](picture_import.md)** are not preserved during reprocessing and must be imported again afterward.
+Reprocessing rebuilds the processed fields and can overwrite manual and bulk updates made after import. Pictures added through **[Import pictures](picture_import.md)** are not preserved and must be imported again afterward.
 
 ### Configure reprocessing
 

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Use the RDP **Operations** and **Processing history** sections to identify where processing stopped.
+If the RDP is missing, check **Async Jobs**. Otherwise, open the RDP and check **Processing history** and any listed **Operations**.
 
 For the normal workflow, see **[RDP processing flow](processing.md)** and **[Lifecycle and statuses](lifecycle.md)**.
 
@@ -8,8 +8,8 @@ For the normal workflow, see **[RDP processing flow](processing.md)** and **[Lif
 
 | Problem | What to check |
 | --- | --- |
-| RDP creation failed | Open the failed **Create RDP** job in **Processing history** and check the error. See **[Create an RDP](create.md)**. |
-| RDP remains `PENDING` | Check **Operations** first. Recover an available operation with **Retry operations**; if no operations are configured or all are `SUCCESS`, check the push-evaluation job in **Processing history**. |
+| RDP creation failed | In **Async Jobs**, open the failed **Create RDP** job and check the error. See **[Create an RDP](create.md)**. |
+| RDP remains `PENDING` | Check **Operations** if shown. For a failed operation, use **Retry operations** when available. If there are no operations or all have succeeded, check the push evaluation job in **Processing history**. |
 | Clean replacement RDP remains `PENDING` | With biometric deduplication, replacement operations start only after the source Deduplication Set is rejected. Check the source RDP's **Processing history**. See **[Replacement RDP](review.md#replacement-rdp)**. |
 | RDP is `REVIEW_PENDING` | This is not a processing failure. See **[Review and Clean RDP](review.md)**. |
 | RDP is `FAILURE` | The push attempt failed. Check **Processing history**, resolve the cause, then use **Retry push to HOPE**. |
@@ -18,13 +18,13 @@ For the normal workflow, see **[RDP processing flow](processing.md)** and **[Lif
 
 ## Operation requires recovery
 
-A technical operation failure leaves the RDP in `PENDING`; it does not change the RDP itself to `FAILURE`.
+When an operation fails, the operation shows `FAILURE` and the RDP remains `PENDING`.
 
-Check the operation status, error, and execution log in **Operations**. Use **Retry operations** for eligible failed operations or for another operation state that explicitly supports manual recovery.
+Under **Operations**, check the status and log. Expand **Show last error** if available. Use **Retry operations** for eligible failed operations or for another operation state that explicitly supports manual recovery.
 
 For OCR, use **Processed** and **Last result** to see whether a `RUNNING` attempt is still receiving results. Restart a `RUNNING` attempt only when further results are no longer expected. Completed OCR work is preserved and stale results from the previous attempt are ignored. A `RUNNING` biometric operation should not be restarted because DedupEngine may still be processing it.
 
-Before retrying OCR, check that the global `OCR` flag is enabled and that RabbitMQ and the Hope Documents and Country Workspace consumers are working. See **[OCR configuration](operations/ocr.md#configuration)**. Disabling OCR does not unblock an unfinished RDP; re-enable OCR to retry or cancel the RDP when allowed.
+Before retrying OCR, check that the global `OCR` flag is enabled and that RabbitMQ and the Hope Documents and Country Workspace consumers are working. See **[OCR configuration](operations/ocr.md#configuration)**. Disabling OCR does not unblock an unfinished RDP. Re-enable OCR to retry or cancel the RDP when allowed.
 
 See **[RDP operations](operations/index.md#operation-statuses)**, **[OCR recovery](operations/ocr.md#recovery)**, and **[Failed biometric operation](operations/deduplication.md#failed-biometric-operation)**.
 
@@ -32,7 +32,9 @@ See **[RDP operations](operations/index.md#operation-statuses)**, **[OCR recover
 
 When no operations are configured or all reach `SUCCESS`, Country Workspace runs **Evaluate RDP for push** to determine whether review is required or the push can start.
 
-If that job fails, the RDP remains `PENDING`. Open the failed job in **Processing history** and use **Queue** to run the repeatable evaluation again after the cause has been resolved.
+If that job fails, the RDP remains `PENDING`. Open the failed job in **Processing history**. Once the cause is resolved, use **Queue** to rerun the evaluation if you have permission.
+
+During Program cleanup, Country Workspace skips evaluation and **Queue** is unavailable for this job.
 
 See **[Findings and review](processing.md#findings-and-review)** for where evaluation fits into the normal flow.
 
@@ -42,7 +44,7 @@ See **[Findings and review](processing.md#findings-and-review)** for where evalu
 
 Check **Processing history** before treating the push as stuck.
 
-If the push can no longer continue, authorized staff can use **Fail stuck push** after confirming that the push preparation job is no longer running and that no HOPE callback is still expected. Successful recovery changes the RDP to `FAILURE`.
+Authorized staff can use **Fail stuck push** only if the current attempt has a preparation job and no data push job has been scheduled. First confirm that the preparation job is no longer running and no HOPE callback is expected. Successful recovery changes the RDP to `FAILURE`.
 
 See **[Recover a stuck push](lifecycle.md#recover-a-stuck-push)** for the recovery conditions and **[Retry a failed push](push.md#retry-a-failed-push)** for the next step.
 
@@ -58,6 +60,6 @@ Use **Retry push to HOPE** to start a new push attempt. See **[Push to HOPE Core
 
 For biometric RDPs, Country Workspace attempts to approve the Deduplication Set after the HOPE push succeeds.
 
-An approval failure does not change the RDP from `SUCCESS`; the beneficiary data has already been pushed successfully. Do not retry the HOPE push for this reason alone.
+If approval fails, the RDP remains in `SUCCESS` because the beneficiary data has already been sent. Do not retry the HOPE push for this reason alone.
 
 See **[Deduplication Set lifecycle](operations/deduplication.md#deduplication-set-lifecycle)**.

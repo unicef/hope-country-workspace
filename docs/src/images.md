@@ -9,7 +9,8 @@ This is why image fields behave differently from the other fields of a record, b
 Pictures reach a record through one of these paths:
 
 * an **[XLSX import](data_import/sources/xlsx.md)**, where an image is anchored in the row of the beneficiary;
-* a **[Kobo import](data_import/sources/kobo.md)**, where the attachment of a submission is downloaded during the import;
+* a **[Kobo import](data_import/sources/kobo.md)** or **[ONA / INFORM import](data_import/sources/ona.md)**, where submission attachments are downloaded during import;
+* an **[Aurora import](data_import/sources/aurora.md)**, where compatible files from a registration are processed during import;
 * **[Import pictures](data_import/picture_import.md)**, where a ZIP archive is matched against an existing Batch;
 * a manual upload on the change form of a single Individual or Household.
 
@@ -17,7 +18,7 @@ Pictures reach a record through one of these paths:
 
 On the change form, each image field shows the current picture. Selecting it opens the full image in a new tab.
 
-**View Raw Data** shows a thumbnail of each stored picture together with the identifier of the stored file, which is useful when reporting a problem with a specific image.
+**View Raw Data** shows pictures from the stored source data, including thumbnails and stored file identifiers where available. To review the current picture, use the record's change form.
 
 When an image field is configured as a column of the Individuals or Households list, the column shows a link to the picture instead of the stored value.
 
@@ -46,7 +47,7 @@ Use **[Import pictures](data_import/picture_import.md)** to add or replace pictu
 
 If an image field shows no picture, check the following in order:
 
-* the record was imported without a picture for that field, which **View Raw Data** confirms;
+* the record was imported without a picture for that field; check the stored source data using **View Raw Data**;
 * the Batch was reprocessed after pictures were added through **Import pictures**, in which case the pictures must be imported again;
 * the picture was cleared on the change form, which **History** confirms.
 

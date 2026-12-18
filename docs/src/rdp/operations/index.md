@@ -1,69 +1,101 @@
 # RDP operations
 
-RDP operations are processing steps that run after an **[RDP](../index.md)** is created and before it can be pushed to HOPE Core.
-
-Operations run independently and keep their own configuration, status, attempts, findings, and errors. The RDP remains `PENDING` until all configured operations complete successfully.
+Open **Registration Data Pushes** and click the RDP name. The status beside
+the name applies to the whole RDP. Each check under **Operations** has its
+own status.
 
 ## Supported operations
 
-| Operation | Availability | Purpose |
+| Operation | When it appears | What it checks |
 | --- | --- | --- |
-| **[OCR](ocr.md)** | Enabled by the global `OCR` feature flag (disabled by default) | Checks identity-document images against the expected document number. |
-| **[Biometric deduplication](deduplication.md)** | Enabled by Program configuration | Checks beneficiary photos for duplicates and image-quality problems. |
+| [Biometric deduplication](deduplication.md) | Enabled for the Programme | Photos for possible duplicates and image problems. |
+| [OCR](ocr.md) | Enabled for Country Workspace (off by default) | Whether an identity document image contains the expected document number. |
+
+If neither check is configured, Country Workspace skips **Operations** and
+[evaluates the RDP for push](../processing.md#findings-and-review).
 
 ## Configuration
 
-During **[RDP creation](../create.md#configure-rdp-processing)**, Country Workspace shows the configuration for each operation available for the selected Program.
+When you [create an RDP](../create.md#configure-rdp-processing), set a limit
+for each check. The default is **Number of findings** set to **0**, so even
+one finding triggers review.
 
-Each operation stores its own settings. These settings are reused when the operation is retried and are also used to determine whether its findings require **[manual review](../review.md)**.
-
-OCR and biometric deduplication support **Number of findings** and **Findings rate** thresholds. The rate denominator is operation-specific; see the corresponding operation page for details. The default is **Number of findings = 0**, so any finding requires manual review unless the threshold is changed.
+**Findings rate** measures findings per 100 people. Biometric deduplication
+counts all selected people or household members, even those without photos.
+OCR counts only people with a [document selected for OCR](ocr.md#documents).
+Neither check counts people included solely as [external collectors](../push.md#collectors).
 
 ## Processing
 
-Each configured operation starts in `PENDING` and is processed independently.
-
-```mermaid
-flowchart LR
-    A[PENDING] --> B[RUNNING]
-    B -->|Completed| C[SUCCESS]
-    B -->|Technical failure| D[FAILURE]
-    D -->|Retry operations| B
-```
-
-A technical failure changes the operation to `FAILURE`. Business findings do not: an operation can complete with `SUCCESS` and still produce findings that require review.
-
-Country Workspace continues the RDP workflow only after all configured operations are `SUCCESS`. If no operations are configured, it proceeds directly to push evaluation.
-
-See **[RDP processing flow](../processing.md)** for the complete end-to-end workflow.
+Checks run independently. A job in **Processing history** can show **Success**
+while the operation is still waiting for results. Check the
+[operation status](../../step_by_step_guide/rdp.md#while-the-rdp-is-pending)
+before deciding whether to retry.
 
 ## Operation statuses
 
-| Status | Meaning |
+| Status under Operations | What to do |
 | --- | --- |
-| `PENDING` | Waiting to start or to continue after recovery. |
-| `RUNNING` | Processing is in progress. |
-| `SUCCESS` | Processing completed successfully, with or without findings. |
-| `FAILURE` | Processing failed and requires recovery. |
+| **Pending** | Wait for the check to start. For a [clean RDP](../review.md#replacement-rdp), the original RDP may still have a job to finish. |
+| **Running** | Wait for results. Counts marked *saved so far* can change. For OCR, check [Processed and Last result](ocr.md#recovery). |
+| **Success** | Open **View findings** to see any issues the check found. |
+| **Failure** | Expand **Show last error** and **Show log** if available. The RDP stays **Pending**. |
 
-Use **Retry operations** for eligible failed or otherwise recoverable operations. Eligible failed operations are retried first; if there are none, a `RUNNING` operation that supports manual recovery can be restarted. Operation-specific completed work is preserved where supported.
+### Retry an operation
 
-See **[OCR](ocr.md#recovery)** and **[Biometric deduplication](deduplication.md#failed-biometric-operation)** for operation-specific behavior.
+After resolving the error, click **Retry operations** and confirm.
+**Attempts** increases when the retry starts. The operation keeps its settings.
+
+- Eligible failed checks run first. Successful checks keep their results.
+- If no check has failed, you can restart a **Running** OCR check when
+  no more results are expected. [OCR](ocr.md#recovery) must be enabled.
+  Completed work is preserved.
+- You cannot restart [biometric deduplication](deduplication.md#failed-biometric-operation)
+  while it is **Running**.
+
+You need **Can create RDP from selected beneficiaries** to retry operations.
+For **Failure** next to the RDP name, follow the [push retry steps](../push.md#retry-a-failed-push).
 
 ## Findings and review
 
-OCR and biometric deduplication store their adverse business results as operation findings.
+A check can finish with **Success** and still report findings such as a
+[possible duplicate](deduplication.md#findings) or a
+[document number mismatch](ocr.md#findings).
 
-After all configured operations complete successfully, Country Workspace evaluates each operation threshold independently. If any threshold is exceeded, the RDP moves to `REVIEW_PENDING`; otherwise it continues automatically to the **[HOPE Core push](../push.md)**.
+Under **Operations**, click **View findings**. If you see only a count,
+you need permission to view individual records to open the details.
+After you [filter the list](../../step_by_step_guide/rdp.md#inspect-the-findings),
+**Matching findings** shows the total across all pages.
 
-The workspace provides a shared Findings view with filtering and pagination. Findings are also summarized on relevant Individual and Household pages. When an RDP is opened explicitly, the summaries show findings from that RDP; normal Program-wide views show the latest relevant findings by operation type.
+### Findings on Household and Individual pages
 
-See **[Review and Clean RDP](../review.md)** for review decisions and **[OCR](ocr.md#findings)** or **[Biometric deduplication](deduplication.md#findings)** for operation-specific findings.
+In a beneficiary list, set **Findings** to **With findings** and click
+**Apply**. Click a linked count to open the record’s **Findings** section.
+
+When **RDP context** appears, the table shows results for that RDP only.
+Click the RDP number to return to it.
+
+[![Household findings for RDP #1 with one affected member and one finding](../../img/rdp/household_findings.png)](../../img/rdp/household_findings.png)
+
+In this example, **Biometric deduplication** found one issue involving one member.
+
+- **Members** counts each affected household member once per operation.
+- **Findings** counts issues involving the record. Click a nonzero count
+  to open the findings filtered by household or individual ID.
+
+Without **RDP context**, you see findings from the latest successful check
+of each type for each person. Cancelled RDPs are excluded. If the latest
+check found no issues, earlier findings no longer appear here.
+
+Click the RDP number to open the source RDP. On a household record, click
+the member count to see the affected people. To see older findings, open
+the original RDP and click **View findings** under **Operations**.
 
 ## Operation details
 
-The RDP page contains an **Operations** section for all configured operations.
+Click **Show config** to see the threshold. **Started** and **Finished**
+refer to the latest attempt. For details about the check, expand **Show log**
+under the operation if available.
 
-It shows the operation type and identifier, status, timing, number of attempts, configuration, last error, execution log, saved finding count, and affected Individual count where applicable.
-
-Use the finding count to open the detailed Findings view for that operation.
+After evaluation, expand **Show log** under **RDP log** to see
+[why the RDP paused for review or started the push](../review.md).

@@ -4,7 +4,10 @@ DataChecker configuration is used to validate beneficiary data in CW.
 
 ## DataChecker context
 
-It defines which beneficiary fields are expected, how they are grouped, and which validation rules should be applied. DataChecker is configured on the [Program](../data_import/program.md#program-in-country-workspace) and used to validate households and individuals.
+A DataChecker defines the fields and validation rules for a record.
+In the [Program validation settings](../program.md#validation-configuration),
+select **Household checker** and **Individual checker** for a household-based Program.
+For a people-only Program, select **Individual checker**.
 
 DataChecker fields must fully match the beneficiary data structure expected by HOPE Core. HOPE Core is the source of truth for field names, required fields, field types, and validation expectations.
 
@@ -165,7 +168,7 @@ To create a Fieldset manually:
 2. Fill in **Name** and **Description** if needed.
 3. Set **Extends** only if this Fieldset should reuse fields from another Fieldset.
 4. Set **Content type** only if this Fieldset is based on a Django model.
-5. Set [**Group**](#group) if fields should be grouped in the generated beneficiary data.
+5. Set [**Group**](#group) to specify a default group for this Fieldset.
 6. Add [**Validation**](#validation) only if cross-field validation is needed.
 7. Save the record.
 
@@ -192,9 +195,9 @@ Each row defines the field name, field type, optional Master field, edit link, a
 
 #### Group
 
-Use **Group** when fields from this Fieldset should be grouped in the generated beneficiary data. For example, the `HOPE Document` Fieldset uses the `documents` group.
-
-Leave **Group** empty for root-level fields.
+**Group** sets the default group name for this Fieldset, for example
+`documents` for `HOPE Document`. To [group fields when sending data to HOPE](#groups),
+also set a **Prefix** when you add the Fieldset to a DataChecker.
 
 #### Validation
 
@@ -269,8 +272,8 @@ To create a new DataChecker:
 1. Open **DataCheckers**, click **Add DataChecker**.
 2. Fill in **Name** and **Description** if needed.
 3. Add the required Fieldsets in **Data Checker Fieldsets**.
-4. Set [**Prefix**](#prefixes) only when field names should be namespaced.
-5. Set **Order** to arrange [Fieldsets](#fieldsets) in this [DataChecker](#datachecker) configuration.
+4. Set a [**Prefix**](#prefixes) to distinguish repeated fields or [group fields for HOPE](#groups).
+5. Set **Order** to arrange [Fieldsets](#fieldset) in this [DataChecker](#datachecker) configuration.
 6. Use [**Override group default value**](#groups) only when the Fieldset group should be replaced.
 7. Save the record.
 
@@ -291,37 +294,42 @@ If the Fieldset has a field `number`:
 
 Use a simple prefix like `national_id_` when the field name should only be prefixed. Use `%s` only when the original field name must be inserted into a custom position.
 
-Use Prefix only when fields from this Fieldset must be namespaced or when the same Fieldset is used more than once in one DataChecker.
-
 #### Groups
 
-**Group** defines where Fieldset data appears in the generated beneficiary structure.
+When sending data to HOPE, Country Workspace groups fields only if the
+Fieldset has both a **Prefix** and a **Group**. Without a prefix, the
+fields stay at the top level under their original names.
 
-Example: the `HOPE Document` Fieldset has the default group `documents`.
-
-If this Fieldset contains `document_number`, the generated structure is:
+For example, set **Group** to `documents` on the `HOPE Document` Fieldset
+and **Prefix** to `national_id_` in the DataChecker. If the imported field
+`national_id_document_number` contains `ABC123`, the corresponding part
+of the record sent to HOPE looks like this.
 
 ```json
 {
-  "documents": {
-    "document_number": "ABC123"
-  }
+  "documents": [
+    {
+      "type": "national_id",
+      "document_number": "ABC123"
+    }
+  ]
 }
 ```
 
-Use **Override group default value** when this DataChecker needs different grouping for the same Fieldset.
+In this example, the prefix `national_id_` gives the document type `national_id`.
+To change the group for this DataChecker only, use **Override group default value**.
 
-| Override group default value | Group | Result |
-|---|---|---|
-| unchecked | ignored | Use Fieldset default group: `documents` |
-| checked | `identity_documents` | Use custom group: `identity_documents` |
-| checked | empty | Put fields at root level |
+| Override group default value | Group in the DataChecker | Result with prefix `national_id_` |
+| --- | --- | --- |
+| Unchecked | Ignored | Use the Fieldset group `documents`. |
+| Checked | `identity_documents` | Use `identity_documents` as the group name. |
+| Checked | Empty | Keep `national_id_document_number` at the top level. |
 
-Root-level result:
+With the override checked and **Group** empty, the same field looks like this.
 
 ```json
 {
-  "document_number": "ABC123"
+  "national_id_document_number": "ABC123"
 }
 ```
 
@@ -350,11 +358,11 @@ For a [Flex Field](#flex-field), make sure the final field attributes contain:
 
 This can be configured on the [Field Definition](#field-definition) when the field is always required, or in the **Flex Field Overrides › Attrs** when the field should be required only in this specific configuration.
 
-Use **Inspect** on the [DataChecker](#datachecker) to check the final field attributes before assigning the DataChecker to a [Program](../data_import/program.md#program-in-country-workspace).
+Use **Inspect** on the [DataChecker](#datachecker) to check the final field attributes before assigning the DataChecker to a [Program](../program.md#validation-configuration).
 
 ## Best practices
 
-- Reuse existing [Field Definitions](#field-definitions) and keep [Fieldsets](#fieldsets) focused.
+- Reuse existing [Field Definitions](#field-definition) and keep [Fieldsets](#fieldset) focused.
 - Keep technical field names stable after data has already been imported.
 - Use [prefixes](#prefixes) and [groups](#groups) only when the beneficiary data structure requires them.
 - Use Fieldset [validation](#validation) only for cross-field checks.

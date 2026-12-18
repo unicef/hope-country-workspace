@@ -32,7 +32,7 @@ It changes field names only. It does not convert their values.
 
 ### Create a Mapping Importer
 
-Open **Mapping Importers** in the **[Analyst / Collector Workspace](../interfaces.md#analyst-collector-workspace)** or **[Staff Administration](../interfaces.md#staff-administration)** and create a new entry.
+Open **Mappings** in the **[Analyst / Collector Workspace](../interfaces.md#analyst-collector-workspace)** and create a new entry. Mapping Importers can also be created in **[Staff Administration](../interfaces.md#staff-administration)**.
 
 Configure:
 
@@ -97,7 +97,7 @@ Rules must therefore use the field names produced by the source before mapping:
 
 * RDI rules use workbook column names after the People prefix has been removed, when applicable, and the names have been normalized;
 * Aurora rules use the prepared Aurora field names;
-* Kobo rules use question names after supported group paths have been removed.
+* Kobo and ONA / INFORM rules use question names after supported group paths have been removed.
 
 See **[Data sources](sources/index.md)** for the processing rules of each source.
 
@@ -105,7 +105,7 @@ For repeating Fieldsets, the mapped target names must include the prefixes expec
 
 ### Use a Mapping Importer during import
 
-Mapping Importers can be selected when importing data from **[RDI](sources/xlsx.md)**, **[Aurora](sources/aurora.md)**, or **[Kobo](sources/kobo.md)**.
+Mapping Importers can be selected when importing data from **[RDI](sources/xlsx.md)**, **[Aurora](sources/aurora.md)**, **[Kobo](sources/kobo.md)**, or **[ONA / INFORM](sources/ona.md)**.
 
 Available Mapping Importers are limited to:
 
@@ -225,7 +225,7 @@ If the output is unchanged, check whether:
 
 ### Use a Transformer during import
 
-Transformers can be selected during **[RDI](sources/xlsx.md)**, **[Aurora](sources/aurora.md)**, and **[Kobo](sources/kobo.md)** imports.
+Transformers can be selected during **[RDI](sources/xlsx.md)**, **[Aurora](sources/aurora.md)**, **[Kobo](sources/kobo.md)**, and **[ONA / INFORM](sources/ona.md)** imports.
 
 They are applied after beneficiary records have been created and supported relationships have been processed.
 
