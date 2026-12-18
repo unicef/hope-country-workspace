@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 from typing import TYPE_CHECKING, Any, Generator
 from urllib.parse import urlencode
 
@@ -42,7 +42,6 @@ __all__ = [
     "admin_list_filter",
     "change_list_object_tools_tag",
     "result_list_tag",
-    "search_form_tag",
     "search_form_tag",
 ]
 register = Library()
@@ -251,7 +250,7 @@ def items_for_result(cl: ChangeList, result: ResultList, form: forms.Form) -> Ge
                 if isinstance(attr, property) and hasattr(attr, "fget"):
                     boolean = getattr(attr.fget, "boolean", False)
                 result_repr = display_for_value(value, empty_value_display, boolean)
-                if isinstance(value, (datetime.date | datetime.time)):
+                if isinstance(value, (dt.date | dt.time)):
                     row_classes.append("nowrap")
             else:
                 if isinstance(f.remote_field, models.ManyToOneRel):
