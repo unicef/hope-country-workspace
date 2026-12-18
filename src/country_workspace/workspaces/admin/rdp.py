@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 from urllib.parse import urlencode
 
@@ -42,11 +42,14 @@ from country_workspace.rdp import (
     has_retryable_rdp_operations,
     latest_operation_findings_by_individual,
     ocr_affected_individuals_count,
+    ocr_batch_stats,
+    ocr_batches,
     qs_biometric_affected_individuals,
     qs_rdp_operation_findings,
     retry_rdp_operations,
     retry_rdp_push,
 )
+from country_workspace.rdp.ocr.types import OcrBatchRow, OcrBatchStatus
 from country_workspace.state import state
 from country_workspace.workspaces.models import CountryHousehold, CountryIndividual, CountryRdp
 from country_workspace.workspaces.options import WorkspaceModelAdmin
@@ -300,6 +303,27 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
         context["original"] = rdp
         return TemplateResponse(request, "workspace/rdp/findings.html", context)
 
+    _OCR_BATCH_TONES: ClassVar[dict[OcrBatchStatus, str]] = {
+        OcrBatchStatus.RETURNED: "SUCCESS",
+        OcrBatchStatus.EXPIRED: "FAILURE",
+        OcrBatchStatus.NOT_SENT: "FAILURE",
+    }
+
+    def _ocr_batch_row(self, row: OcrBatchRow) -> dict[str, object]:
+        """Return an OCR batch formatted for the operations table."""
+        return {
+            "index": row["index"],
+            "batch_id": row["batch_id"],
+            "size": row["size"],
+            "returned": row["returned"],
+            "failed": row["failed"],
+            "status_code": self._OCR_BATCH_TONES.get(row["status"], "PENDING"),
+            "status": row["status"].label,
+            "published_at": self._format_datetime(row["published_at"]),
+            "last_result_at": self._format_datetime(row["last_result_at"]),
+            "expired_at": self._format_datetime(row["expired_at"]),
+        }
+
     @display(description="")
     def operations_display(self, obj: CountryRdp) -> str:
         """Return RDP operation execution details."""
@@ -344,6 +368,14 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
                     processed = f"{stats['processed']} / {stats['total']}"
                     last_result = stats["last_result"] if running_ocr else None
 
+            batches = None
+            batch_rows = []
+            if operation.operation_type == RdpOperation.Type.OCR and (
+                ocr_batch_rows := ocr_batches(operation=operation)
+            ):
+                batches = ocr_batch_stats(batches=ocr_batch_rows)
+                batch_rows = [self._ocr_batch_row(row) for row in ocr_batch_rows]
+
             rows.append(
                 {
                     "operation_id": str(operation.id),
@@ -366,6 +398,8 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
                     "processed": processed,
                     "last_result": last_result,
                     "show_last_result": running_ocr,
+                    "batches": batches,
+                    "batch_rows": batch_rows,
                 }
             )
 

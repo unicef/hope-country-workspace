@@ -182,6 +182,19 @@ def sync_job_task(task: Any, pk: int, version: int) -> dict[str, Any]:
 
 
 @app.task()
+def expire_stale_ocr_results() -> dict[str, int]:
+    """Periodic job that fails OCR work whose results did not arrive in time.
+
+    The timeout is the ``OCR_RESULT_TIMEOUT_MINUTES`` Constance setting; ``0`` disables expiry.
+    """
+    from country_workspace.rdp.ocr.workflow import expire_stale_ocr_results as expire
+
+    if (minutes := constance_config.OCR_RESULT_TIMEOUT_MINUTES) <= 0:
+        return {"failed_units": 0}
+    return {"failed_units": expire(timeout=timedelta(minutes=minutes))}
+
+
+@app.task()
 def removed_expired_jobs(**kwargs: Any) -> None:
     AsyncJob.objects.filter(**kwargs).delete()
 

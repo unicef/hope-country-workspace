@@ -76,6 +76,32 @@
                             </tr>
                         {% endif %}
                     {% endif %}
+                    {% if row.batches %}
+                        <tr>
+                            <th class="py-2 pr-8 whitespace-nowrap">
+                                {% translate "Batches returned" %}
+                            </th>
+                            <td class="py-2">
+                                {{ row.batches.returned }} / {{ row.batches.total }}
+                                {% if row.batches.awaiting %}
+                                    <span class="ml-1 text-sm text-gray-500">({% blocktranslate count counter=row.batches.awaiting %}{{ counter }} awaiting{% plural %}{{ counter }} awaiting{% endblocktranslate %})</span>
+                                {% endif %}
+                                {% if row.batches.expired %}
+                                    <span class="ml-1 text-sm text-gray-500">({% blocktranslate count counter=row.batches.expired %}{{ counter }} expired{% plural %}{{ counter }} expired{% endblocktranslate %})</span>
+                                {% endif %}
+                                {% if row.batches.not_sent %}
+                                    <span class="ml-1 text-sm text-gray-500">({% blocktranslate count counter=row.batches.not_sent %}{{ counter }} not sent{% plural %}{{ counter }} not sent{% endblocktranslate %})</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% if row.batch_rows %}
+                            <tr>
+                                <td colspan="2" class="pb-2">
+                                    {% include "workspace/rdp/_ocr_batches.html" with rows=row.batch_rows only %}
+                                </td>
+                            </tr>
+                        {% endif %}
+                    {% endif %}
                     <tr>
                         <th class="py-2 pr-8 whitespace-nowrap">
                             {% translate "Started" %}

@@ -250,7 +250,8 @@ def test_claim_rdp_operation(
     biometric_operation.status = status
     biometric_operation.attempt = 2
     biometric_operation.error = {"message": "old"}
-    biometric_operation.save(update_fields=["status", "attempt", "error"])
+    biometric_operation.progress = {"batches": {"old": {}}}
+    biometric_operation.save(update_fields=["status", "attempt", "error", "progress"])
 
     operation = claim_rdp_operation(biometric_operation.id)
 
@@ -258,6 +259,9 @@ def test_claim_rdp_operation(
     assert operation.status == RdpOperation.Status.RUNNING
     assert operation.attempt == 3
     assert operation.error == {}
+    assert operation.progress == {}
+    operation.refresh_from_db()
+    assert operation.progress == {}
     assert operation.started_at is not None
     assert operation.finished_at is None
 
@@ -437,11 +441,16 @@ def test_prepare_rdp_operation_units_for_retry(
 ) -> None:
     from testutils.factories import OcrRdpOperationUnitFactory
 
-    success = OcrRdpOperationUnitFactory(operation=running_ocr_operation, status=RdpOperationUnit.Status.SUCCESS)
+    success = OcrRdpOperationUnitFactory(
+        operation=running_ocr_operation,
+        status=RdpOperationUnit.Status.SUCCESS,
+        result={"found": True},
+    )
     retry = OcrRdpOperationUnitFactory(
         operation=running_ocr_operation,
         status=RdpOperationUnit.Status.FAILURE,
         error={"message": "old"},
+        result={"found": False},
     )
     original_config = retry.config.copy()
 
@@ -458,6 +467,8 @@ def test_prepare_rdp_operation_units_for_retry(
     assert success.status == RdpOperationUnit.Status.SUCCESS
     assert retry.status == retry_status
     assert retry.error == ({} if expected else {"message": "old"})
+    assert retry.result == ({} if expected else {"found": False})
+    assert success.result == {"found": True}
     assert retry.config == original_config
 
 

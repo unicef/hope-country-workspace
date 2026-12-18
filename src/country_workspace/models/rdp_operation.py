@@ -72,6 +72,11 @@ class RdpOperation(BaseModel):
         blank=True,
         help_text=_("Chronological execution log for this operation."),
     )
+    progress = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_("Runtime progress of the current execution attempt, such as sent transport batches."),
+    )
     attempt = models.PositiveIntegerField(
         default=0,
         editable=False,
