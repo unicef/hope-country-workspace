@@ -6,7 +6,7 @@ from pytest_mock import MockerFixture
 
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 from country_workspace.workspaces.admin import _import_data as import_data_mod
-from country_workspace.workspaces.admin import program as program_admin_mod
+from country_workspace.workspaces.admin.program import admin as program_admin_mod
 from country_workspace.workspaces.admin._import_data import KOBO_IMPORT_JOB_DESCRIPTION
 
 pytestmark = pytest.mark.django_db

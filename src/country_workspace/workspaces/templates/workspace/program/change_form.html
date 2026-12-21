@@ -3,3 +3,7 @@
 {% block page-title %}
     &rsaquo; {{ original }}{% admin_url original %}
 {% endblock page-title %}
+{% block form_top %}
+    {{ block.super }}
+    <input type="hidden" name="_program_type" value="{{ original.is_social_worker_program|yesno:'social,household' }}" />
+{% endblock form_top %}

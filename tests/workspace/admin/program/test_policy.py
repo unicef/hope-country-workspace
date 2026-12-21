@@ -9,7 +9,7 @@ from country_workspace.rdp import create_rdp_core
 from country_workspace.workspaces.admin.batch.reprocessing import reprocess_batch
 from country_workspace.workspaces.admin.cleaners.bulk_update import export_bulk_update_template
 from country_workspace.workspaces.admin.cleaners.validate import validate_queryset
-from country_workspace.workspaces.program.policy import ChangeKind, ProgramConfigurationPolicy
+from country_workspace.workspaces.admin.program.policy import ChangeKind, ProgramConfigurationPolicy
 
 pytestmark = pytest.mark.django_db
 
