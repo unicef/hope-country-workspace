@@ -1,6 +1,6 @@
 from django import forms
 
-from country_workspace.workspaces.admin.program import AlienColumnsForm
+from country_workspace.workspaces.admin.program.forms import AlienColumnsForm
 
 
 def test_form_has_new_columns_field():

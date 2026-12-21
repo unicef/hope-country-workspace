@@ -1,6 +1,6 @@
 from django import forms
 
-from country_workspace.workspaces.admin.program import SelectColumnsForm, SelectIndividualColumnsForm
+from country_workspace.workspaces.admin.program.forms import SelectColumnsForm, SelectIndividualColumnsForm
 from tests.extras.testutils.factories.smart_fields import (
     DataCheckerFactory,
     DataCheckerFieldsetFactory,

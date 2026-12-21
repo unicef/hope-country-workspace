@@ -7,7 +7,7 @@ from openpyxl import load_workbook
 from pytest_mock import MockerFixture
 
 from country_workspace.models import User
-from country_workspace.workspaces.admin.program import XLSX_CONTENT_TYPE, CountryProgramAdmin
+from country_workspace.workspaces.admin.program.admin import XLSX_CONTENT_TYPE, CountryProgramAdmin
 from country_workspace.workspaces.models import CountryProgram
 from testutils.perms import user_grant_permissions
 
@@ -54,6 +54,15 @@ def test_program_action_permissions(user: User, client, country_program, case) -
     with user_grant_permissions(user, permission, country_program):
         client.post(reverse("workspace:select_tenant"), data={"tenant": country_program.country_office.pk})
         assert client.get(url).status_code == 200
+
+
+def test_read_only_user_cannot_submit_a_stale_programme_form(user: User, client, country_program) -> None:
+    client.force_login(user)
+    with user_grant_permissions(user, "workspaces.view_countryprogram", country_program):
+        client.post(reverse("workspace:select_tenant"), data={"tenant": country_program.country_office.pk})
+        response = client.post(country_program.get_change_url(), {"_program_type": "social"})
+
+    assert response.status_code == 403
 
 
 def test_export_import_template_downloads_workbook_matching_the_program(user: User, client, country_program) -> None:

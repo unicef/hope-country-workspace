@@ -1,11 +1,17 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from django import forms
 from django.urls import reverse
 from django.conf import LazySettings
+from strategy_field.utils import fqn
 
+from testutils.factories import AsyncJobFactory, DataCheckerFactory, RdpFactory
 from testutils.utils import select_office
 
+from country_workspace.contrib.hope.validators import FullHouseholdValidator
+from country_workspace.datasources.rdi import import_from_rdi
+from country_workspace.models import Rdp
 from country_workspace.state import state
 
 if TYPE_CHECKING:
@@ -30,11 +36,11 @@ def office():
 
 @pytest.fixture
 def program(office):
-    from testutils.factories import CountryProgramFactory, DataCheckerFactory
+    from testutils.factories import CountryProgramFactory
 
     return CountryProgramFactory(
         country_office=office,
-        household_checker=DataCheckerFactory(fields=["consent"]),
+        household_checker=DataCheckerFactory(fields=[("consent", forms.CharField)]),
         individual_checker=DataCheckerFactory(fields=["gender", "national_passport_document_number"]),
         household_columns="__str__\nid\nxx",
         individual_columns="__str__\nid\nxx",
@@ -61,6 +67,109 @@ def app(
     django_app.set_user(admin_user)
     django_app._user = admin_user
     return django_app
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("household_checker", ""),
+        ("individual_checker", ""),
+        ("beneficiary_validator", fqn(FullHouseholdValidator)),
+        ("alien_validation_enabled", False),
+    ],
+)
+def test_unfinished_rdp_blocks_entire_programme_edit(app, program, field, value):
+    form_version = program.version
+    with select_office(app, program.country_office, program):
+        form = app.get(program.get_change_url()).forms["countryprogram_form"]
+        form[field] = value
+        form["serializer"] = ""
+        RdpFactory(program=program, status=Rdp.PushStatus.FAILURE)
+        response = form.submit()
+
+    assert "unfinished RDP" in response.text
+    program.refresh_from_db()
+    assert program.serializer_id is not None
+    assert program.version == form_version
+
+
+@pytest.mark.parametrize("social", [False, True])
+def test_unfinished_rdp_allows_serializer_change(app, program, social):
+    program.is_social_worker_program = social
+    program.save(update_fields=["is_social_worker_program"])
+    with select_office(app, program.country_office, program):
+        RdpFactory(program=program)
+        form = app.get(program.get_change_url()).forms["countryprogram_form"]
+        form["serializer"] = ""
+        assert form.submit().status_code == 302
+
+    program.refresh_from_db()
+    assert program.serializer_id is None
+
+
+@pytest.mark.parametrize("social", [False, True])
+def test_programme_form_rejects_a_change_of_programme_type(app, program, social):
+    program.is_social_worker_program = social
+    program.save(update_fields=["is_social_worker_program"])
+    with select_office(app, program.country_office, program):
+        form = app.get(program.get_change_url()).forms["countryprogram_form"]
+        form["serializer"] = ""
+        program.is_social_worker_program = not social
+        program.household_checker = program.individual_checker = None
+        program.save()
+        response = form.submit().follow()
+
+    assert "programme type is missing or has changed" in response.text
+    assert response.forms["countryprogram_form"]["_program_type"].value == ("household" if social else "social")
+    program.refresh_from_db()
+    assert program.individual_checker_id is None
+    assert program.serializer_id is not None
+
+
+def test_programme_form_rejects_missing_programme_type(app, program):
+    with select_office(app, program.country_office, program):
+        response = app.post(program.get_change_url(), {"household_checker": "", "serializer": ""}).follow()
+
+    assert "programme type is missing or has changed" in response.text
+    program.refresh_from_db()
+    assert program.household_checker_id is not None
+
+
+def test_unfinished_rdp_blocks_alien_fields_but_allows_columns(app, program):
+    RdpFactory(program=program)
+    with select_office(app, program.country_office, program):
+        url = reverse("workspace:workspaces_countryprogram_household_alien_fields_to_ignore", args=[program.pk])
+        assert "unfinished RDP" in app.post(url, {"new_columns": ["source"]}).follow().text
+        url = reverse("workspace:workspaces_countryprogram_household_columns", args=[program.pk])
+        app.post(url, {"columns": ["id", "name"]})
+
+    program.refresh_from_db()
+    assert program.hh_alien_columns_to_ignore is None
+    assert program.household_columns == "id\nname"
+
+
+def test_defaults_recheck_import_and_preserve_other_settings(app, program):
+    program.system_fields = {"other": 1, "default_fields": {"individual": {"gender": "F"}}}
+    program.save(update_fields=["system_fields"])
+    url = reverse("workspace:workspaces_countryprogram_household_defaults", args=[program.pk])
+    with select_office(app, program.country_office, program):
+        form = app.get(url).forms["set-defaults-form"]
+        form["fields"] = True
+        form["consent"] = "yes"
+        job = AsyncJobFactory(program=program, action=fqn(import_from_rdi), curr_async_result_id="queued")
+        assert "conflicting background job" in form.submit().follow().text
+        program.refresh_from_db()
+        assert "household" not in program.system_fields["default_fields"]
+
+        job.delete()
+        RdpFactory(program=program)
+        assert form.submit().status_code == 302
+
+    program.refresh_from_db()
+    assert program.system_fields == {
+        "other": 1,
+        "default_fields": {"individual": {"gender": "F"}, "household": {"consent": "yes"}},
+    }
 
 
 @pytest.mark.parametrize(

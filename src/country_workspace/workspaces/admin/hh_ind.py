@@ -40,8 +40,7 @@ if TYPE_CHECKING:
 
     from country_workspace.models.base import Validable
     from country_workspace.types import Beneficiary
-
-    from .program import CountryProgram
+    from country_workspace.workspaces.models import CountryProgram
 
 
 class SelectedProgramMixin(WorkspaceModelAdmin):
