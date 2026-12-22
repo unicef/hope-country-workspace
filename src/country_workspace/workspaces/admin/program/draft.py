@@ -16,6 +16,8 @@ from country_workspace.models import Household, Individual
 from country_workspace.models.program import BeneficiaryScope
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from django.db.models import Model
 
     from country_workspace.models import Program
@@ -66,10 +68,14 @@ class Review(TypedDict):
     id: str
     checksum: str
     locks: dict[str, list[int]]
+    mappings: NotRequired[dict[str, str]]
+    names: NotRequired[list[str]]
 
 
 class ProgramConfigurationDraft(TypedDict):
     review: NotRequired[Review]
+    names: NotRequired[dict[str, str]]
+    copies: NotRequired[dict[str, str]]
     version: str
     checksums: dict[str, str]
     settings: SettingsEdit
@@ -104,17 +110,37 @@ def select_checker(
         return
     if not confirmed and any(value for key, value in step.items() if key not in {"checker_id", "alien_fields"}):
         raise ValidationError(_("Confirm discarding the edits for this DataChecker."), code="confirm_checker")
-    draft.pop("review", None)
     replacement: BeneficiaryDraft = {}
     if selected_id != initial_id:
         replacement["checker_id"] = selected_id
     if "alien_fields" in step:
         replacement["alien_fields"] = step["alien_fields"]
+    _replace_step(draft, scope, replacement)
+
+
+def reset_step(draft: ProgramConfigurationDraft, scope: BeneficiaryScope, version: str) -> ProgramConfigurationDraft:
+    """Keep the checker selected on Programme Settings when discarding edits to its fields."""
+    candidate = edit_draft(draft, version)
+    step = candidate["beneficiaries"].get(scope, {})
+    _replace_step(candidate, scope, {"checker_id": step["checker_id"]} if "checker_id" in step else {})
+    return candidate
+
+
+def _replace_step(draft: ProgramConfigurationDraft, scope: BeneficiaryScope, replacement: BeneficiaryDraft) -> None:
+    draft.pop("review", None)
+    for key in list(draft.get("names", {})):
+        if key.startswith(f"{scope}_"):
+            del draft["names"][key]
+    for key in list(draft.get("copies", {})):
+        if key.startswith(f"{scope}:"):
+            del draft["copies"][key]
     if replacement:
         draft["beneficiaries"][scope] = replacement
     else:
         draft["beneficiaries"].pop(scope, None)
     for key in list(draft["checksums"]):
+        if key == f"{scope}:alien_fields" and "alien_fields" in replacement:
+            continue
         if key == scope or key.startswith(f"{scope}:"):
             del draft["checksums"][key]
 
@@ -134,22 +160,34 @@ def remove_fieldset(step: BeneficiaryDraft, member: DataCheckerFieldset, *, undo
     step["added_fieldsets"].remove({"fieldset_id": member.fieldset_id, "prefix": member.prefix})
     if not step["added_fieldsets"]:
         del step["added_fieldsets"]
-    for name in member.fieldset.get_prefixed_field_map(member.prefix).values():
+    discard_field_settings(step, member.fieldset.get_prefixed_field_map(member.prefix).values())
+
+
+def discard_field_settings(step: BeneficiaryDraft, names: "Iterable[str]") -> None:
+    for name in names:
         step.get("columns", {}).pop(f"flex_fields__{name}", None)
         set_default(step, {}, name, None)
     if not step.get("columns"):
         step.pop("columns", None)
 
 
-def field_edit(field: FlexField, values: FieldEdit) -> FieldEdit:
-    """Compare only editable attributes. Building a form field can trigger a remote lookup."""
+def field_attributes(field: FlexField) -> FieldEdit:
+    """Read the editable attributes without triggering remote choice lookups."""
     definition = field.definition
     attrs = definition.attrs if isinstance(definition.attributes_strategy, DefaultAttributeHandler) else {}
     attrs = attrs | _attrs_mapping(field.attrs)
+    return {
+        "label": str(attrs.get("label") or "").strip() or field.name,
+        "required": bool(attrs.get("required", True)),
+    }
+
+
+def field_edit(field: FlexField, values: FieldEdit) -> FieldEdit:
+    original = field_attributes(field)
     edit: FieldEdit = {}
-    if "label" in values and values["label"] != (str(attrs.get("label") or "").strip() or field.name):
+    if "label" in values and values["label"] != original["label"]:
         edit["label"] = values["label"]
-    if "required" in values and values["required"] != attrs.get("required", True):
+    if "required" in values and values["required"] != original["required"]:
         edit["required"] = values["required"]
     return edit
 
@@ -236,10 +274,12 @@ def check_fields(
     ids = {spec["definition_id"] for spec in step.get("new_fields", {}).values()}
     definitions = FieldDefinition.objects.in_bulk(ids)
     if ids - definitions.keys():
-        raise ValidationError(_("A selected field definition is unavailable."))
+        raise ValidationError(_("A selected field definition is unavailable."), code="stale", params={"step": scope})
     model = SCOPES[scope]
     data = []
     extras: dict[str, Any] = {f"{scope}:definition:{pk}": _snapshot(d) for pk, d in definitions.items()}
+    # Alien field edits survive a checker switch, so their baseline must survive it too.
+    extras[f"{scope}:alien_fields"] = alien_fields(program, scope)
     for member, fields in members:
         state = (
             _snapshot(member.fieldset),
@@ -255,7 +295,6 @@ def check_fields(
         (
             program.get_columns_for(model),
             program.get_default_fields_for(model),
-            alien_fields(program, scope),
             _snapshot(checker),
             data,
         ),
@@ -269,10 +308,14 @@ def check_fields(
     return definitions
 
 
+def normalize_alien_fields(lines: list[str]) -> list[str]:
+    return list(dict.fromkeys(line.strip() for line in lines if line.strip()))
+
+
 def alien_fields(program: "Program", scope: BeneficiaryScope) -> list[str]:
     raw = (
         program.hh_alien_columns_to_ignore
         if scope == BeneficiaryScope.HOUSEHOLD
         else program.ind_alien_columns_to_ignore
     )
-    return list(dict.fromkeys(line.strip() for line in (raw or "").splitlines() if line.strip()))
+    return normalize_alien_fields((raw or "").splitlines())

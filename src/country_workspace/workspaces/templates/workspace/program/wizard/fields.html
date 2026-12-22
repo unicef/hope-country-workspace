@@ -1,0 +1,101 @@
+{% extends "workspace/program/wizard/base.html" %}
+{% load i18n %}
+{% block step_title %}
+    {{ title }}
+{% endblock %}
+{% block step_content %}
+    <input type="hidden" name="scope" value="{{ form.scope }}" />
+    <fieldset class="module">
+        <legend>
+            {% translate "Standard columns" %}
+        </legend>
+        {{ form.columns.errors }}
+        <div class="flex gap-4">
+            {% for column in form.columns %}
+                {{ column }}
+            {% endfor %}
+        </div>
+    </fieldset>
+    {% include "workspace/program/wizard/field_table.html" with table=form.table %}
+    {% if form.defaults %}
+        <details id="defaults" class="my-4" open>
+            <summary class="cursor-pointer font-semibold">
+                {% translate "Defaults" %}
+            </summary>
+            {% if form.defaults.grouped %}
+                <p class="text-amber-800">
+                    {% translate "A default can create a partial document or account and cause validation errors." %}
+                </p>
+            {% endif %}
+            {% for field in form.defaults %}
+                <div class="form-row">
+                    {{ field.errors }}
+                    {{ field.label_tag }}
+                    {{ field }}
+                    {% if field.name in form.defaults.clearable %}
+                        <label>
+                            <input type="checkbox" name="clear-{{ field.name }}" {% if field.name in form.defaults.cleared %}checked{% endif %} />
+                            {% translate "Clear" %}
+                        </label>
+                    {% endif %}
+                </div>
+            {% endfor %}
+            <button type="submit" name="action" value="apply_defaults" class="button">
+                {% translate "Apply" %}
+            </button>
+            <button type="submit" name="action" value="cancel_defaults" class="button secondary">
+                {% translate "Cancel" %}
+            </button>
+        </details>
+    {% else %}
+        <button type="submit" name="action" value="edit_defaults" class="button">
+            {% translate "Edit selected defaults" %}
+        </button>
+        <details id="add-field" class="my-4" {% if form.add_field.is_bound %}open{% endif %}>
+            <summary class="cursor-pointer font-semibold">
+                {% translate "Add field" %}
+            </summary>
+            <div class="flex flex-wrap items-end gap-4">
+                {{ form.add_field.as_div }}
+                <button type="submit" name="action" value="add_field" class="button">
+                    {% translate "Add field" %}
+                </button>
+            </div>
+        </details>
+        {% for group in form.groups.values %}
+            {% include "workspace/program/wizard/group.html" %}
+        {% endfor %}
+    {% endif %}
+    {% with warnings=form.alien_warnings %}
+        <details class="my-4" {% if form.alien_fields.errors or warnings %}open{% endif %}>
+            <summary class="cursor-pointer font-semibold">
+                {% translate "Alien Fields to Ignore" %} ({{ form.ignored|length }})
+            </summary>
+            {{ form.alien_fields.errors }}
+            {{ form.alien_fields }}
+            <p>
+                <label for="{{ form.alien_fields.id_for_label }}">
+                    {{ form.alien_fields.help_text }}
+                </label>
+            </p>
+            {% for warning in warnings %}
+                <p class="text-amber-800">
+                    {{ warning }}
+                </p>
+            {% endfor %}
+        </details>
+    {% endwith %}
+{% endblock %}
+{% block actions %}
+    <button type="submit" name="action" value="back" class="button secondary">
+        {% translate "Back" %}
+    </button>
+    {% if targets.next %}
+        <button type="submit" name="action" value="next" class="button default">
+            {% translate "Next" %}
+        </button>
+    {% endif %}
+    <button type="submit" name="action" value="review" class="button">
+        {% translate "Review" %}
+    </button>
+{% endblock %}

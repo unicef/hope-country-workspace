@@ -1,0 +1,110 @@
+import json
+from copy import deepcopy
+
+import pytest
+from strategy_field.utils import fqn
+from testutils.factories import CountryProgramFactory, DataCheckerFactory
+
+from country_workspace.contrib.hope import constants
+from country_workspace.contrib.hope.validators import FullHouseholdValidator
+from country_workspace.models.program import BeneficiaryScope
+from country_workspace.validators.registry import NoopValidator
+from country_workspace.workspaces.admin.program.draft import new_draft
+from country_workspace.workspaces.admin.program.forms import ProgramSettingsForm
+from country_workspace.workspaces.admin.program.save import prepare_review, save_configuration
+
+pytestmark = pytest.mark.django_db
+HH = BeneficiaryScope.HOUSEHOLD
+IND = BeneficiaryScope.INDIVIDUAL
+
+
+def _initial(program, draft):
+    form = ProgramSettingsForm(program=program, draft=draft)
+    return {field.name: field.value() for field in form}
+
+
+@pytest.mark.parametrize(("social", "validator"), [(False, FullHouseholdValidator), (True, NoopValidator)])
+def test_unassigned_settings_reach_save_only_after_review(social, validator):
+    household = DataCheckerFactory(name=constants.HOUSEHOLD_CHECKER_NAME)
+    individual = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME)
+    people = DataCheckerFactory(name=constants.PEOPLE_CHECKER_NAME)
+    program = CountryProgramFactory(
+        is_social_worker_program=social, beneficiary_validator=None, household_checker=None, individual_checker=None
+    )
+    draft = new_draft()
+    data = _initial(program, draft)
+    assert ("household_checker" in data) is not social
+    assert data["beneficiary_validator"] == fqn(validator)
+    form = ProgramSettingsForm(data, program=program, draft=draft)
+    assert form.is_valid(), form.errors
+    assert form.draft["settings"] == {"beneficiary_validator": fqn(validator)}
+    assert not form.draft["beneficiaries"]
+
+    draft = json.loads(json.dumps(form.draft))
+    prepare_review(program, draft)
+    program.refresh_from_db()
+    assert program.individual_checker_id is None
+    assert program.household_checker_id is None
+    assert program.beneficiary_validator is None
+    save_configuration(program, draft, draft["review"]["id"], {}, can_change=lambda p: p.pk == program.pk)
+    program.refresh_from_db()
+    assert isinstance(program.beneficiary_validator, validator)
+    assert program.individual_checker == (people if social else individual)
+    assert program.household_checker == (None if social else household)
+
+
+def test_current_settings_and_reverting_changes():
+    standard = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME)
+    program = CountryProgramFactory(individual_checker=standard)
+    draft = new_draft()
+    form = ProgramSettingsForm(program=program, draft=draft)
+    assert form["beneficiary_validator"].value() == fqn(NoopValidator)
+    assert len(form.fields["individual_checker"].choices) == 1
+
+    data = _initial(program, draft)
+    del data["alien_validation_enabled"]
+    edited = ProgramSettingsForm(data, program=program, draft=draft)
+    assert edited.is_valid(), edited.errors
+    assert edited.draft["settings"] == {"alien_validation_enabled": False}
+    data = _initial(program, edited.draft)
+    assert data["alien_validation_enabled"] is False
+    reverted = ProgramSettingsForm({**data, "alien_validation_enabled": "on"}, program=program, draft=edited.draft)
+    assert reverted.is_valid(), reverted.errors
+    assert not reverted.draft["settings"]
+
+
+def test_switch_requires_confirmation_for_the_selected_checker_only():
+    program = CountryProgramFactory()
+    standard = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME)
+    draft = new_draft()
+    draft["beneficiaries"] = {
+        HH: {"columns": {"id": False}},
+        IND: {"fields": {"email": {"required": False}}, "alien_fields": ["source"]},
+    }
+    data = _initial(program, draft)
+    assert data["individual_checker"] == program.individual_checker_id
+    before = deepcopy(draft)
+    data["individual_checker"] = str(standard.pk)
+    form = ProgramSettingsForm(data, program=program, draft=draft)
+    assert not form.is_valid()
+    assert form.confirmations == {"individual_checker"}
+    assert draft == before
+
+    data["confirm_individual_checker"] = str(standard.pk)
+    confirmed = ProgramSettingsForm(data, program=program, draft=draft)
+    assert confirmed.is_valid(), confirmed.errors
+    assert confirmed.draft["beneficiaries"] == {
+        HH: before["beneficiaries"][HH],
+        IND: {"checker_id": standard.pk, "alien_fields": ["source"]},
+    }
+    assert _initial(program, confirmed.draft)["individual_checker"] == standard.pk
+
+
+def test_reject_foreign_checker_and_stale_submissions():
+    program = CountryProgramFactory()
+    draft = new_draft()
+    data = _initial(program, draft)
+    foreign = ProgramSettingsForm({**data, "individual_checker": DataCheckerFactory().pk}, program=program, draft=draft)
+    assert foreign.has_error("individual_checker", "invalid_choice")
+    stale = ProgramSettingsForm({**data, "version": "old"}, program=program, draft=draft)
+    assert stale.has_error("__all__", "stale_form")

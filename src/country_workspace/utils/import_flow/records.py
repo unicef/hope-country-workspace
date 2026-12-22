@@ -48,7 +48,7 @@ def _get_field_types(checker: DataChecker | None) -> FieldTypes:
     return field_types_cache[key][1]
 
 
-def _split_ignored_fields(value: str | None) -> set[str]:
+def split_ignored_fields(value: str | None) -> set[str]:
     if not value or not isinstance(value, str):
         return set()
     return {part.strip() for part in re.split(r"[,\n]", value) if part.strip()}
@@ -67,27 +67,23 @@ def _normalize_source(source: str | None) -> str | None:
     return source
 
 
+def get_source_ignored_fields(model: type[Household | Individual], source: str | None) -> set[str]:
+    if not (key := _normalize_source(source)):
+        return set()
+    entity = "HH" if issubclass(model, Household) else "IND"
+    ignored = split_ignored_fields(getattr(constance_config, f"{key}_{entity}_FIELDS_TO_IGNORE", ""))
+    if key == "KOBO":
+        ignored |= split_ignored_fields(getattr(constance_config, "KOBO_FIELDS_TO_IGNORE", ""))
+    return ignored
+
+
 def get_ignored_fields(
     program: Program,
     model: type[Household | Individual],
     source: str | None = None,
 ) -> set[str]:
-    if issubclass(model, Household):
-        entity = "HH"
-        program_fields = program.hh_alien_columns_to_ignore
-    else:
-        entity = "IND"
-        program_fields = program.ind_alien_columns_to_ignore
-
-    ignored = _split_ignored_fields(program_fields)
-
-    source_key = _normalize_source(source)
-    if source_key:
-        ignored |= _split_ignored_fields(getattr(constance_config, f"{source_key}_{entity}_FIELDS_TO_IGNORE", ""))
-        if source_key == "KOBO":
-            ignored |= _split_ignored_fields(getattr(constance_config, "KOBO_FIELDS_TO_IGNORE", ""))
-
-    return ignored
+    fields = program.hh_alien_columns_to_ignore if issubclass(model, Household) else program.ind_alien_columns_to_ignore
+    return split_ignored_fields(fields) | get_source_ignored_fields(model, source)
 
 
 def process_import_record(  # noqa: PLR0913

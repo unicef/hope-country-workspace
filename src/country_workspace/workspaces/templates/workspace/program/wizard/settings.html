@@ -1,0 +1,35 @@
+{% extends "workspace/program/wizard/base.html" %}
+{% load i18n %}
+{% block step_title %}
+    {% translate "Programme Settings" %}
+{% endblock %}
+{% block step_content %}
+    {% if draft.settings or draft.beneficiaries %}
+        <p>
+            {% translate "You have unsaved changes in this wizard." %}
+        </p>
+    {% endif %}
+    <p>
+        {% if original.is_social_worker_program %}
+            {% translate "Social Worker Programme" %}
+        {% else %}
+            {% translate "Household Programme" %}
+        {% endif %}
+    </p>
+    <fieldset class="module aligned">
+        {% for field in form.visible_fields %}
+            <div class="form-row">
+                {{ field.errors }}
+                <div class="flex-container">
+                    {{ field.label_tag }} {{ field }}
+                </div>
+                {% if field.name in form.confirmations %}
+                    <label>
+                        <input type="checkbox" name="confirm_{{ field.name }}" value="{{ field.value }}" {% if not field.errors %}checked{% endif %} />
+                        {% translate "Discard my edits for the previous DataChecker" %}
+                    </label>
+                {% endif %}
+            </div>
+        {% endfor %}
+    </fieldset>
+{% endblock step_content %}

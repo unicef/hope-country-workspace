@@ -1,5 +1,6 @@
 from contextlib import nullcontext
-from typing import Any, Final
+from functools import partial
+from typing import Any, Final, cast
 
 from admin_extra_buttons.api import button, choice, view
 from admin_extra_buttons.buttons import ChoiceButton
@@ -21,11 +22,12 @@ from strategy_field.utils import fqn
 
 from country_workspace.contrib.dedup_engine import make_dedup_client
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
-from country_workspace.models import AsyncJob, Household, Individual
+from country_workspace.models import AsyncJob, Household, Individual, User
 from country_workspace.models.base import Validable
 from country_workspace.rdp import get_program_dedup_settings_policy
 from country_workspace.state import state
 from country_workspace.utils.import_template import NoDataCheckerError, build_import_template, get_sheet_plans
+from country_workspace.workspaces.forms import get_available_programs
 from country_workspace.workspaces.models import CountryProgram
 from country_workspace.workspaces.options import WorkspaceModelAdmin
 from country_workspace.workspaces.permissions import (
@@ -47,7 +49,8 @@ from .forms import (
     SelectColumnsForm,
     SelectIndividualColumnsForm,
 )
-from .policy import ChangeKind, ProgramConfigurationPolicy
+from .policy import ChangeKind, ProgramConfigurationPolicy, can_configure_program
+from .wizard import wizard_step
 
 DEDUP_SETTINGS_FETCH_TIMEOUT: Final[tuple[int, int]] = (2, 3)
 XLSX_CONTENT_TYPE: Final[str] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -397,6 +400,21 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         context["form"] = form
         context["selected_fields"] = selected_fields
         return render(request, "workspace/program/set_defaults.html", context)
+
+    @button(
+        label=_("Configure Programme"),
+        permission=can_configure_program,
+        decorators=[partial(workspace.admin_view, cacheable=False)],
+        pattern="<int:pk>/setup_wizard/",
+    )
+    def setup_wizard(self, request: HttpRequest, pk: int | str) -> HttpResponse:
+        context = self.get_common_context(request, str(pk), title=_("Configure Programme"))
+        program = context["original"]
+        if not program or program.pk != int(pk) or not state.tenant:
+            raise Http404
+        if not get_available_programs(state.tenant, cast("User", request.user)).filter(pk=pk).exists():
+            raise Http404
+        return wizard_step(request, context)
 
     @view(
         label=_("Configure Columns"),

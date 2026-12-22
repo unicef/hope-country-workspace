@@ -1,0 +1,64 @@
+{% extends "workspace/action_page.html" %}
+{% load i18n %}
+{% block page-title %}
+    &rsaquo; {{ original.name }} &rsaquo;
+    {% block step_title %}
+    {% endblock %}
+{% endblock page-title %}
+{% block action-content %}
+    <form method="post" id="programme-setup" class="px-5" novalidate>
+        {% csrf_token %}
+        {% if error %}
+            <input type="hidden" name="version" value="{{ draft.version }}" />
+            <p class="errornote">
+                {{ error }}
+            </p>
+            {% if reset_scope %}
+                <input type="hidden" name="scope" value="{{ reset_scope }}" />
+                <details>
+                    <summary>
+                        {% translate "Reset step" %}
+                    </summary>
+                    <p>
+                        {% translate "This discards edits on this step only. Your other steps and selected DataChecker will be kept." %}
+                    </p>
+                    <button type="submit" name="action" value="reset_step" class="button">
+                        {% translate "Discard edits and reload this step" %}
+                    </button>
+                </details>
+            {% endif %}
+        {% else %}
+            {{ form.version }}
+            {{ form.non_field_errors }}
+            {% block step_content %}
+            {% endblock %}
+        {% endif %}
+        <div class="submit-row">
+            {% if not error %}
+                {% block actions %}
+                    <button type="submit" name="action" value="next" class="button default">
+                        {% translate "Next" %}
+                    </button>
+                    <button type="submit" name="action" value="review" class="button secondary">
+                        {% translate "Review" %}
+                    </button>
+                {% endblock %}
+            {% endif %}
+            {% if not no_changes %}
+                <button type="submit" name="action" value="cancel" class="button secondary">
+                    {% translate "Cancel" %}
+                </button>
+            {% endif %}
+        </div>
+        {% if draft.settings or draft.beneficiaries or error or form.non_field_errors or problems %}
+            <details>
+                <summary>
+                    {% translate "Start over" %}
+                </summary>
+                <button type="submit" name="action" value="restart" class="button">
+                    {% translate "Discard changes and start over" %}
+                </button>
+            </details>
+        {% endif %}
+    </form>
+{% endblock action-content %}

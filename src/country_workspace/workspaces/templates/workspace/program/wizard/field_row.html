@@ -1,0 +1,27 @@
+{% load i18n %}
+<td>
+    {% if controls.label %}
+        {% include controls.label.template_name with widget=controls.label %}
+    {% else %}
+        {{ label }}
+    {% endif %}
+</td>
+<td>
+    {{ field_type }}
+</td>
+<td>
+    {% if controls.required %}
+        {% include controls.required.template_name with widget=controls.required %}
+    {% else %}
+        {{ required|yesno }}
+    {% endif %}
+</td>
+<td>
+    {{ default|default_if_none:"—" }}
+    {% if controls.default %}
+        {% include controls.default.template_name with widget=controls.default %}
+    {% endif %}
+</td>
+<td>
+    {% include controls.show.template_name with widget=controls.show %}
+</td>
