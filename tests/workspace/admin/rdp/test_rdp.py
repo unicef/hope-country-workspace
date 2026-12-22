@@ -238,13 +238,14 @@ def test_operations_display_ocr_batches(
             "status": batch_status,
             "publish_outcome": "success",
             "published_at": published_at,
+            "received_at": None,
             "last_result_at": None,
             "expired_at": None,
         }
 
     rows = [
         batch(1, OcrBatchStatus.RETURNED, 10),
-        batch(2, OcrBatchStatus.PARTIAL, 4),
+        batch(2, OcrBatchStatus.AWAITING, 4),
         batch(3, OcrBatchStatus.EXPIRED, 0),
     ]
     ocr_batches = mocker.patch.object(rdp_admin_mod, "ocr_batches", return_value=rows)
@@ -260,7 +261,7 @@ def test_operations_display_ocr_batches(
     assert "Show batches" in html
     assert "batch-2" in html
     assert "4 / 10" in html
-    assert "Partially returned" in html
+    assert "Awaiting results" in html
     assert "status-box--success" in html
     assert "status-box--error" in html
 

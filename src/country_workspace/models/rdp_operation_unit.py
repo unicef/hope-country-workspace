@@ -48,6 +48,14 @@ class RdpOperationUnit(BaseModel):
         blank=True,
         help_text=_("Current processing error, if any."),
     )
+    request = models.ForeignKey(
+        "RdpOperationRequest",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="units",
+        help_text=_("Request this unit was last sent in, if any."),
+    )
     result = models.JSONField(
         default=dict,
         blank=True,

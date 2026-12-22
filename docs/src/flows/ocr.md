@@ -33,10 +33,11 @@ sequenceDiagram
 
         CW->>Blob: Upload document images
         CW->>CW: Split available documents into batches
-        CW->>DB: Store planned batches in operation.progress<br/>and batch_id on each unit
+        CW->>DB: Create one RdpOperationRequest per batch<br/>and link each unit to its request
         loop Each batch
             Note right of CW: Same correlation_id for the attempt<br/>New batch_id for each batch
             CW->>MQ: hd.ocr.request
+            CW->>DB: Record publish outcome on the request
             MQ->>HD: Deliver request
             HD->>Blob: Read document images
             HD->>HD: Validate and process every document
@@ -50,7 +51,7 @@ sequenceDiagram
             alt Stale attempt / wrong correlation_id / expired batch
                 CW->>CW: Ignore result
             else Current RUNNING attempt
-                CW->>DB: Check batch_id and its Individuals
+                CW->>DB: Lock the request for batch_id, check its Individuals
                 CW->>DB: Store result on each unit and apply findings
                 CW->>DB: Derive outcome from all units
 
@@ -92,7 +93,7 @@ flowchart TB
     F["Add document"]
     G{"Any documents?"}
     H["Finalize from units"]
-    B["Split documents into batches<br/>max OCR_BATCH_SIZE<br/>store them in operation.progress"]
+    B["Split documents into batches<br/>max OCR_BATCH_SIZE<br/>one RdpOperationRequest each"]
     I["Publish hd.ocr.request"]
     P{"Definitely not sent?"}
     Q["Unit -> FAILURE"]
@@ -132,35 +133,25 @@ On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDI
 
 | Where | Field | Content |
 | --- | --- | --- |
-| `RdpOperation` | `progress` | Batches of the current attempt. Reset when an attempt is claimed. |
-| `RdpOperationUnit` | `config.batch_id` | Batch the unit was sent in, in the current attempt. |
+| `RdpOperationRequest` | one row per batch | Batch of an attempt: `attempt`, `index`, `size`, `publish_outcome`, `published_at`, `received_at`, `expired_at`. Its `id` is the `batch_id` sent to HD. |
+| `RdpOperationUnit` | `request` | Request the unit was last sent in. Cleared when the unit is reset for a retry. |
 | `RdpOperationUnit` | `result` | Result received from HD for the unit. |
 
-`progress` for OCR:
+Request rows are kept per attempt, so earlier attempts' batches stay in the database after a retry.
 
-```json
-{
-  "attempt": 2,
-  "correlation_id": "…",
-  "batch_total": 12,
-  "batches": {
-    "9b1d…": {"index": 1, "size": 10, "published_at": "…", "publish_outcome": "success", "expired_at": null}
-  }
-}
-```
+- Before the first publish, CW creates the requests of the attempt and links each unit to its request.
+- Each request is updated right after it is published (`published_at`, `publish_outcome`).
+- Each result message locks only its request. `received_at` is set when the first result for it arrives. HD sends one result message per batch; a repeated message (for example, after HD retries a publish) changes nothing, because its units already have a result.
 
-The **Operations** section of the RDP lists these batches under **Show batches**, with a status derived from `progress` and from the batch's units:
+The **Operations** section of the RDP lists the requests of the latest attempt under **Show batches**, with a status derived from the request and its units:
 
 | Status | Rule |
 | --- | --- |
 | `Expired` | `expired_at` is set. |
 | `Not sent` | `publish_outcome` is `not_sent`. |
 | `Returned` | No unit of the batch is `PENDING`. |
-| `Partially returned` | Some units are `SUCCESS`, some are still `PENDING`. |
-| `Not published yet` | No unit returned and the publish outcome is not recorded yet. |
-| `Awaiting results` | Published, no unit returned yet. |
-
-`progress` is written when batches are planned and once more after publishing. Results do not write to it, so a large RDP does not rewrite one JSON value for every batch. Whether a batch has returned is derived from its units: a batch is awaiting while any of its units is still `PENDING`.
+| `Not published yet` | The publish outcome is not recorded yet. |
+| `Awaiting results` | Published, and some units are still `PENDING`. |
 
 `result` for a unit:
 
@@ -168,7 +159,7 @@ The **Operations** section of the RDP lists these batches under **Show batches**
 {"batch_id": "9b1d…", "received_at": "…", "status": "ok", "found": true, "match": ["AB123456", 0.0], "error": null}
 ```
 
-When a result arrives, CW checks that its `batch_id` is a batch of the current attempt and that every `individual_id` in it was sent in that batch. Otherwise the result is rejected. Results for an expired batch are ignored. Attempts started before batch tracking existed have no `progress` and skip these checks.
+When a result arrives, CW checks that its `batch_id` is a request of the current attempt and that every `individual_id` in it was sent in that request. Otherwise the result is rejected. Results for an expired request are ignored. Attempts started before requests were tracked have no requests and skip these checks.
 
 ---
 
@@ -210,8 +201,8 @@ The `expire_stale_ocr_results` Celery task fails OCR work whose results did not 
 
 For each `RUNNING` OCR operation whose attempt started before the deadline:
 
-- `PENDING` units of a batch published before the deadline fail with `OCR result not received.` and the batch's `batch_id`, and the batch is marked expired;
-- `PENDING` units that were never assigned to a batch of the attempt fail with `OCR request was not published.`;
+- `PENDING` units of a request published before the deadline, or never recorded as published, fail with `OCR result not received.` and the request's `batch_id`, and the request is marked expired;
+- `PENDING` units not linked to a request of the attempt fail with `OCR request was not published.`;
 - the operation is finalized from its units, so it fails once nothing is pending.
 
 The failed operation can then be retried; only the failed units are sent again.

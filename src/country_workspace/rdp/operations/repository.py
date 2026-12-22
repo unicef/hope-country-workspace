@@ -253,10 +253,9 @@ def claim_rdp_operation(operation_id: UUID) -> RdpOperation | None:
         operation.status = RdpOperation.Status.RUNNING
         operation.attempt += 1
         operation.error = {}
-        operation.progress = {}
         operation.started_at = timezone.now()
         operation.finished_at = None
-        operation.save(update_fields=["status", "attempt", "error", "progress", "started_at", "finished_at"])
+        operation.save(update_fields=["status", "attempt", "error", "started_at", "finished_at"])
 
     return operation
 
@@ -338,7 +337,7 @@ def prepare_rdp_operation_units_for_retry(*, operation_id: UUID, expected_attemp
             return False
         RdpOperationUnit.objects.filter(operation_id=operation_id).exclude(
             status=RdpOperationUnit.Status.SUCCESS,
-        ).update(status=RdpOperationUnit.Status.PENDING, error={}, result={})
+        ).update(status=RdpOperationUnit.Status.PENDING, error={}, result={}, request=None)
     return True
 
 

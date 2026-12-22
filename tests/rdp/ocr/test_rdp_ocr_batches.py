@@ -1,13 +1,14 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from django.utils import timezone
 from pytest_mock import MockerFixture
 
-from country_workspace.models import RdpOperation, RdpOperationUnit
+from country_workspace.models import RdpOperation, RdpOperationRequest, RdpOperationUnit
 from country_workspace.rdp.ocr import repository, workflow
 from country_workspace.rdp.ocr.constants import OCR_NOT_PUBLISHED_MESSAGE, OCR_RESULT_NOT_RECEIVED_MESSAGE
 from country_workspace.rdp.ocr.types import OcrBatchStatus
+from country_workspace.rdp.operations.repository import prepare_rdp_operation_units_for_retry
 from country_workspace.stream import PublishOutcome
 from country_workspace.tasks import expire_stale_ocr_results as expire_stale_ocr_results_task
 
@@ -31,11 +32,31 @@ def _units(operation: RdpOperation, count: int) -> list[RdpOperationUnit]:
     return [OcrRdpOperationUnitFactory(operation=operation) for _ in range(count)]
 
 
-def _plan(operation: RdpOperation, batches: dict[str, list[RdpOperationUnit]]) -> None:
-    assert repository.init_ocr_progress(
+def _plan(operation: RdpOperation, batches: dict[str, list[RdpOperationUnit]]) -> dict[str, RdpOperationRequest]:
+    requests = repository.create_ocr_requests(
         operation=operation,
-        correlation_id=str(workflow._ocr_correlation_id(operation)),
-        batches=[(batch_id, [unit.individual_id for unit in units]) for batch_id, units in batches.items()],
+        batches=[[unit.individual_id for unit in units] for units in batches.values()],
+    )
+    assert requests is not None
+    return dict(zip(batches, requests, strict=True))
+
+
+def _publish(
+    requests: dict[str, RdpOperationRequest],
+    outcomes: dict[str, tuple[datetime, PublishOutcome]],
+) -> None:
+    for name, (published_at, outcome) in outcomes.items():
+        RdpOperationRequest.objects.filter(pk=requests[name].pk).update(
+            published_at=published_at,
+            publish_outcome=outcome.value,
+        )
+
+
+def _apply(operation: RdpOperation, request: RdpOperationRequest | str, *units: RdpOperationUnit) -> None:
+    repository.apply_ocr_document_results(
+        operation=operation,
+        batch_id=str(request.pk) if isinstance(request, RdpOperationRequest) else request,
+        documents=[_document(unit) for unit in units],
     )
 
 
@@ -46,143 +67,170 @@ def started_ocr_operation(running_ocr_operation: RdpOperation) -> RdpOperation:
     return running_ocr_operation
 
 
-def test_init_ocr_progress_stores_batches_and_assigns_units(running_ocr_operation: RdpOperation) -> None:
+def test_create_ocr_requests_links_units(running_ocr_operation: RdpOperation) -> None:
     first, second, other = _units(running_ocr_operation, 3)
 
-    _plan(running_ocr_operation, {"b1": [first, second], "b2": [other]})
+    requests = _plan(running_ocr_operation, {"b1": [first, second], "b2": [other]})
 
-    running_ocr_operation.refresh_from_db()
-    assert running_ocr_operation.progress == {
-        "attempt": running_ocr_operation.attempt,
-        "correlation_id": str(workflow._ocr_correlation_id(running_ocr_operation)),
-        "batch_total": 2,
-        "batches": {
-            "b1": {"index": 1, "size": 2, "published_at": None, "publish_outcome": None, "expired_at": None},
-            "b2": {"index": 2, "size": 1, "published_at": None, "publish_outcome": None, "expired_at": None},
-        },
-    }
-    for unit, batch_id in ((first, "b1"), (second, "b1"), (other, "b2")):
+    assert [
+        (request.attempt, request.index, request.size, request.publish_outcome, request.published_at)
+        for request in RdpOperationRequest.objects.filter(operation=running_ocr_operation).order_by("index")
+    ] == [
+        (running_ocr_operation.attempt, 1, 2, None, None),
+        (running_ocr_operation.attempt, 2, 1, None, None),
+    ]
+    for unit, name in ((first, "b1"), (second, "b1"), (other, "b2")):
         unit.refresh_from_db()
-        assert unit.config["batch_id"] == batch_id
-        assert "document_type" in unit.config
+        assert unit.request_id == requests[name].pk
 
 
-def test_init_ocr_progress_ignores_stale_attempt(running_ocr_operation: RdpOperation, mocker: MockerFixture) -> None:
+def test_create_ocr_requests_ignores_stale_attempt(running_ocr_operation: RdpOperation, mocker: MockerFixture) -> None:
     (unit,) = _units(running_ocr_operation, 1)
     mocker.patch.object(repository, "lock_current_rdp_operation", return_value=None)
 
-    assert not repository.init_ocr_progress(
-        operation=running_ocr_operation,
-        correlation_id="c",
-        batches=[("b1", [unit.individual_id])],
-    )
+    assert repository.create_ocr_requests(operation=running_ocr_operation, batches=[[unit.individual_id]]) is None
 
-    running_ocr_operation.refresh_from_db()
     unit.refresh_from_db()
-    assert running_ocr_operation.progress == {}
-    assert "batch_id" not in unit.config
+    assert not running_ocr_operation.requests.exists()
+    assert unit.request_id is None
 
 
-def test_record_ocr_batches_published(running_ocr_operation: RdpOperation) -> None:
+def test_record_ocr_request_published(running_ocr_operation: RdpOperation) -> None:
     first, second = _units(running_ocr_operation, 2)
-    _plan(running_ocr_operation, {"b1": [first], "b2": [second]})
-    published_at = timezone.now()
+    requests = _plan(running_ocr_operation, {"b1": [first], "b2": [second]})
 
-    assert repository.record_ocr_batches_published(
-        operation=running_ocr_operation,
-        outcomes={"b1": (published_at, PublishOutcome.SUCCESS.value), "unknown": (published_at, "success")},
-    )
+    repository.record_ocr_request_published(request_id=requests["b1"].pk, outcome=PublishOutcome.SUCCESS.value)
 
-    running_ocr_operation.refresh_from_db()
-    batches = running_ocr_operation.progress["batches"]
-    assert batches["b1"]["published_at"] == published_at.isoformat()
-    assert batches["b1"]["publish_outcome"] == PublishOutcome.SUCCESS.value
-    assert batches["b2"]["published_at"] is None
-    assert "unknown" not in batches
+    for request in requests.values():
+        request.refresh_from_db()
+    assert requests["b1"].publish_outcome == PublishOutcome.SUCCESS.value
+    assert requests["b1"].published_at is not None
+    assert requests["b2"].published_at is None
 
 
-def test_record_ocr_batches_published_without_progress(running_ocr_operation: RdpOperation) -> None:
-    assert repository.record_ocr_batches_published(operation=running_ocr_operation, outcomes={})
-    assert not repository.record_ocr_batches_published(
-        operation=running_ocr_operation,
-        outcomes={"b1": (timezone.now(), "success")},
-    )
+def test_apply_ocr_document_results_ignores_duplicate_message(running_ocr_operation: RdpOperation) -> None:
+    first, second = _units(running_ocr_operation, 2)
+    request = _plan(running_ocr_operation, {"b1": [first, second]})["b1"]
+
+    _apply(running_ocr_operation, request, first, second)
+    request.refresh_from_db()
+    first.refresh_from_db()
+    received_at, result = request.received_at, first.result
+    assert received_at is not None
+
+    _apply(running_ocr_operation, request, first, second)  # HD published the same result twice
+
+    request.refresh_from_db()
+    first.refresh_from_db()
+    assert request.received_at == received_at
+    assert first.result == result
+    assert running_ocr_operation.units.filter(status=RdpOperationUnit.Status.SUCCESS).count() == 2
 
 
-def test_apply_ocr_document_results_rejects_unknown_batch(running_ocr_operation: RdpOperation) -> None:
+@pytest.mark.parametrize("batch_id", ["not-a-uuid", "00000000-0000-4000-8000-000000000000"], ids=["invalid", "unknown"])
+def test_apply_ocr_document_results_rejects_unknown_batch(running_ocr_operation: RdpOperation, batch_id: str) -> None:
     (unit,) = _units(running_ocr_operation, 1)
     _plan(running_ocr_operation, {"b1": [unit]})
 
     with pytest.raises(ValueError, match="unknown batch"):
-        repository.apply_ocr_document_results(
-            operation=running_ocr_operation,
-            batch_id="other",
-            documents=[_document(unit)],
-        )
+        _apply(running_ocr_operation, batch_id, unit)
 
     unit.refresh_from_db()
     assert unit.status == RdpOperationUnit.Status.PENDING
+
+
+def test_apply_ocr_document_results_rejects_batch_of_previous_attempt(running_ocr_operation: RdpOperation) -> None:
+    (unit,) = _units(running_ocr_operation, 1)
+    old = _plan(running_ocr_operation, {"b1": [unit]})["b1"]
+    running_ocr_operation.attempt += 1
+    running_ocr_operation.save(update_fields=["attempt"])
+    _plan(running_ocr_operation, {"b1": [unit]})
+
+    with pytest.raises(ValueError, match="unknown batch"):
+        _apply(running_ocr_operation, old, unit)
 
 
 def test_apply_ocr_document_results_rejects_individual_from_another_batch(
     running_ocr_operation: RdpOperation,
 ) -> None:
     first, second = _units(running_ocr_operation, 2)
-    _plan(running_ocr_operation, {"b1": [first], "b2": [second]})
+    requests = _plan(running_ocr_operation, {"b1": [first], "b2": [second]})
 
     with pytest.raises(ValueError, match="another batch"):
-        repository.apply_ocr_document_results(
-            operation=running_ocr_operation,
-            batch_id="b1",
-            documents=[_document(first), _document(second)],
-        )
+        _apply(running_ocr_operation, requests["b1"], first, second)
 
     assert not running_ocr_operation.units.filter(status=RdpOperationUnit.Status.SUCCESS).exists()
 
 
 def test_apply_ocr_document_results_ignores_expired_batch(running_ocr_operation: RdpOperation) -> None:
     (unit,) = _units(running_ocr_operation, 1)
-    _plan(running_ocr_operation, {"b1": [unit]})
-    running_ocr_operation.progress["batches"]["b1"]["expired_at"] = timezone.now().isoformat()
-    running_ocr_operation.save(update_fields=["progress"])
+    request = _plan(running_ocr_operation, {"b1": [unit]})["b1"]
+    RdpOperationRequest.objects.filter(pk=request.pk).update(expired_at=timezone.now())
 
-    repository.apply_ocr_document_results(operation=running_ocr_operation, batch_id="b1", documents=[_document(unit)])
+    _apply(running_ocr_operation, request, unit)
 
     unit.refresh_from_db()
+    request.refresh_from_db()
     assert unit.status == RdpOperationUnit.Status.PENDING
     assert unit.result == {}
     assert not running_ocr_operation.findings.exists()
+    assert request.received_at is None
+
+
+def test_apply_ocr_document_results_without_requests(ocr_unit: RdpOperationUnit) -> None:
+    """Attempts started before requests were tracked skip batch checks."""
+    _apply(ocr_unit.operation, "legacy", ocr_unit)
+
+    ocr_unit.refresh_from_db()
+    assert ocr_unit.status == RdpOperationUnit.Status.SUCCESS
+    assert ocr_unit.result["batch_id"] == "legacy"
 
 
 def test_expire_stale_ocr_units(started_ocr_operation: RdpOperation) -> None:
-    stale, stale_done, fresh, unassigned = _units(started_ocr_operation, 4)
-    _plan(started_ocr_operation, {"stale": [stale, stale_done], "fresh": [fresh]})
+    stale, stale_done, unpublished, fresh, unassigned = _units(started_ocr_operation, 5)
+    requests = _plan(
+        started_ocr_operation,
+        {"stale": [stale, stale_done], "unpublished": [unpublished], "fresh": [fresh]},
+    )
     now = timezone.now()
-    assert repository.record_ocr_batches_published(
-        operation=started_ocr_operation,
-        outcomes={"stale": (now - timedelta(hours=1), "success"), "fresh": (now, "success")},
+    _publish(
+        requests,
+        {"stale": (now - timedelta(hours=1), PublishOutcome.SUCCESS), "fresh": (now, PublishOutcome.SUCCESS)},
     )
-    repository.apply_ocr_document_results(
-        operation=started_ocr_operation,
-        batch_id="stale",
-        documents=[_document(stale_done, found=True)],
-    )
+    _apply(started_ocr_operation, requests["stale"], stale_done)
 
-    assert repository.expire_stale_ocr_units(operation=started_ocr_operation, deadline=now - timedelta(minutes=30)) == 2
+    assert repository.expire_stale_ocr_units(operation=started_ocr_operation, deadline=now - timedelta(minutes=30)) == 3
 
-    for unit in (stale, stale_done, fresh, unassigned):
+    for unit in (stale, stale_done, unpublished, fresh, unassigned):
         unit.refresh_from_db()
     assert stale.status == RdpOperationUnit.Status.FAILURE
-    assert stale.error == {"message": OCR_RESULT_NOT_RECEIVED_MESSAGE, "batch_id": "stale"}
+    assert stale.error == {"message": OCR_RESULT_NOT_RECEIVED_MESSAGE, "batch_id": str(requests["stale"].pk)}
     assert stale_done.status == RdpOperationUnit.Status.SUCCESS
+    assert unpublished.error == {
+        "message": OCR_RESULT_NOT_RECEIVED_MESSAGE,
+        "batch_id": str(requests["unpublished"].pk),
+    }
     assert fresh.status == RdpOperationUnit.Status.PENDING
     assert unassigned.status == RdpOperationUnit.Status.FAILURE
     assert unassigned.error == {"message": OCR_NOT_PUBLISHED_MESSAGE}
 
-    started_ocr_operation.refresh_from_db()
-    batches = started_ocr_operation.progress["batches"]
-    assert batches["stale"]["expired_at"] is not None
-    assert batches["fresh"]["expired_at"] is None
+    for request in requests.values():
+        request.refresh_from_db()
+    assert requests["stale"].expired_at is not None
+    assert requests["unpublished"].expired_at is not None
+    assert requests["fresh"].expired_at is None
+
+
+def test_expire_stale_ocr_units_fails_units_of_previous_attempt(started_ocr_operation: RdpOperation) -> None:
+    (unit,) = _units(started_ocr_operation, 1)
+    _plan(started_ocr_operation, {"b1": [unit]})
+    started_ocr_operation.attempt += 1
+    started_ocr_operation.save(update_fields=["attempt"])
+
+    assert repository.expire_stale_ocr_units(operation=started_ocr_operation, deadline=timezone.now()) == 1
+
+    unit.refresh_from_db()
+    assert unit.error == {"message": OCR_NOT_PUBLISHED_MESSAGE}
 
 
 def test_expire_stale_ocr_units_skips_recent_attempt(started_ocr_operation: RdpOperation) -> None:
@@ -195,81 +243,87 @@ def test_expire_stale_ocr_units_skips_recent_attempt(started_ocr_operation: RdpO
     assert unit.status == RdpOperationUnit.Status.PENDING
 
 
-def test_expire_stale_ocr_units_without_progress(started_ocr_operation: RdpOperation) -> None:
-    (unit,) = _units(started_ocr_operation, 1)
+def test_retry_unlinks_unresolved_units(running_ocr_operation: RdpOperation) -> None:
+    done, lost = _units(running_ocr_operation, 2)
+    request = _plan(running_ocr_operation, {"b1": [done, lost]})["b1"]
+    _apply(running_ocr_operation, request, done)
+    RdpOperationUnit.objects.filter(pk=lost.pk).update(status=RdpOperationUnit.Status.FAILURE)
 
-    assert repository.expire_stale_ocr_units(operation=started_ocr_operation, deadline=timezone.now()) == 1
+    assert prepare_rdp_operation_units_for_retry(
+        operation_id=running_ocr_operation.id,
+        expected_attempt=running_ocr_operation.attempt,
+    )
 
-    unit.refresh_from_db()
-    started_ocr_operation.refresh_from_db()
-    assert unit.error == {"message": OCR_NOT_PUBLISHED_MESSAGE}
-    assert started_ocr_operation.progress == {}
+    done.refresh_from_db()
+    lost.refresh_from_db()
+    assert done.request_id == request.pk
+    assert lost.request_id is None
+    assert RdpOperationRequest.objects.filter(pk=request.pk).exists()
 
 
 def test_ocr_batches(running_ocr_operation: RdpOperation) -> None:
     assert repository.ocr_batches(operation=running_ocr_operation) is None
 
-    returned, awaiting, partial_done, partial_wait, expired, not_sent, unpublished = _units(running_ocr_operation, 7)
-    _plan(
+    returned, awaiting, expired, not_sent, unpublished = _units(running_ocr_operation, 5)
+    requests = _plan(
         running_ocr_operation,
         {
             "r": [returned],
             "a": [awaiting],
-            "p": [partial_done, partial_wait],
             "e": [expired],
             "n": [not_sent],
             "u": [unpublished],
         },
     )
     now = timezone.now()
-    repository.record_ocr_batches_published(
-        operation=running_ocr_operation,
-        outcomes={
-            "r": (now, PublishOutcome.SUCCESS.value),
-            "a": (now, PublishOutcome.UNKNOWN.value),
-            "p": (now, PublishOutcome.SUCCESS.value),
-            "e": (now, PublishOutcome.SUCCESS.value),
-            "n": (now, PublishOutcome.NOT_SENT.value),
+    _publish(
+        requests,
+        {
+            "r": (now, PublishOutcome.SUCCESS),
+            "a": (now, PublishOutcome.UNKNOWN),
+            "e": (now, PublishOutcome.SUCCESS),
+            "n": (now, PublishOutcome.NOT_SENT),
         },
     )
-    repository.apply_ocr_document_results(
-        operation=running_ocr_operation, batch_id="r", documents=[_document(returned)]
-    )
-    repository.apply_ocr_document_results(
-        operation=running_ocr_operation,
-        batch_id="p",
-        documents=[_document(partial_done)],
-    )
-    running_ocr_operation.progress["batches"]["e"]["expired_at"] = now.isoformat()
-    running_ocr_operation.save(update_fields=["progress"])
+    _apply(running_ocr_operation, requests["r"], returned)
+    RdpOperationRequest.objects.filter(pk=requests["e"].pk).update(expired_at=now)
     RdpOperationUnit.objects.filter(pk__in=[expired.pk, not_sent.pk]).update(status=RdpOperationUnit.Status.FAILURE)
 
     rows = repository.ocr_batches(operation=running_ocr_operation)
 
     assert [(row["batch_id"], row["index"], row["status"]) for row in rows] == [
-        ("r", 1, OcrBatchStatus.RETURNED),
-        ("a", 2, OcrBatchStatus.AWAITING),
-        ("p", 3, OcrBatchStatus.PARTIAL),
-        ("e", 4, OcrBatchStatus.EXPIRED),
-        ("n", 5, OcrBatchStatus.NOT_SENT),
-        ("u", 6, OcrBatchStatus.NOT_PUBLISHED),
+        (str(requests["r"].pk), 1, OcrBatchStatus.RETURNED),
+        (str(requests["a"].pk), 2, OcrBatchStatus.AWAITING),
+        (str(requests["e"].pk), 3, OcrBatchStatus.EXPIRED),
+        (str(requests["n"].pk), 4, OcrBatchStatus.NOT_SENT),
+        (str(requests["u"].pk), 5, OcrBatchStatus.NOT_PUBLISHED),
     ]
-    by_id = {row["batch_id"]: row for row in rows}
-    assert (by_id["p"]["size"], by_id["p"]["returned"], by_id["p"]["pending"], by_id["p"]["failed"]) == (2, 1, 1, 0)
-    assert by_id["r"]["last_result_at"] is not None
-    assert by_id["a"]["last_result_at"] is None
-    assert by_id["r"]["published_at"] == now
-    assert by_id["u"]["published_at"] is None
-    assert by_id["e"]["expired_at"] == now
-    assert by_id["e"]["failed"] == 1
+    by_index = {row["index"]: row for row in rows}
+    assert (by_index[1]["size"], by_index[1]["returned"], by_index[1]["pending"], by_index[1]["failed"]) == (1, 1, 0, 0)
+    assert by_index[1]["received_at"] is not None
+    assert by_index[1]["last_result_at"] is not None
+    assert by_index[2]["last_result_at"] is None
+    assert by_index[1]["published_at"] == now
+    assert by_index[5]["published_at"] is None
+    assert by_index[3]["expired_at"] == now
+    assert by_index[3]["failed"] == 1
 
     assert repository.ocr_batch_stats(batches=rows) == {
-        "total": 6,
+        "total": 5,
         "returned": 1,
-        "awaiting": 3,
+        "awaiting": 2,
         "expired": 1,
         "not_sent": 1,
     }
+
+
+def test_ocr_batches_shows_current_attempt_only(running_ocr_operation: RdpOperation) -> None:
+    (unit,) = _units(running_ocr_operation, 1)
+    _plan(running_ocr_operation, {"b1": [unit]})
+    running_ocr_operation.attempt += 1
+    running_ocr_operation.save(update_fields=["attempt"])
+
+    assert repository.ocr_batches(operation=running_ocr_operation) is None
 
 
 def test_run_ocr_counts_only_published_batches(
@@ -299,11 +353,11 @@ def test_run_ocr_counts_only_published_batches(
         units[2].individual_id,
     }
 
+    (request,) = running_ocr_operation.requests.all()
+    assert str(request.pk) == payload["batch_id"]
+    assert (request.index, request.size, request.publish_outcome) == (1, 2, PublishOutcome.SUCCESS.value)
+    assert request.published_at is not None
     running_ocr_operation.refresh_from_db()
-    progress = running_ocr_operation.progress
-    assert progress["batch_total"] == 1
-    assert progress["batches"][payload["batch_id"]]["publish_outcome"] == PublishOutcome.SUCCESS.value
-    assert progress["batches"][payload["batch_id"]]["published_at"] is not None
     assert running_ocr_operation.status == RdpOperation.Status.RUNNING
 
     workflow.handle_ocr_result(
@@ -324,7 +378,7 @@ def test_run_ocr_counts_only_published_batches(
     assert matched.result["batch_id"] == payload["batch_id"]
 
 
-def test_run_ocr_records_publish_outcomes_when_publish_raises(
+def test_run_ocr_records_each_publish_before_the_next(
     running_ocr_operation: RdpOperation,
     mocker: MockerFixture,
 ) -> None:
@@ -340,22 +394,18 @@ def test_run_ocr_records_publish_outcomes_when_publish_raises(
     with pytest.raises(RuntimeError, match="boom"):
         workflow.run_ocr(running_ocr_operation)
 
-    running_ocr_operation.refresh_from_db()
-    outcomes = sorted(
-        (batch["index"], batch["publish_outcome"]) for batch in running_ocr_operation.progress["batches"].values()
-    )
-    assert outcomes == [(1, PublishOutcome.SUCCESS.value), (2, None)]
+    assert list(running_ocr_operation.requests.order_by("index").values_list("index", "publish_outcome")) == [
+        (1, PublishOutcome.SUCCESS.value),
+        (2, None),
+    ]
 
 
 def test_expire_stale_ocr_results_fails_operation(started_ocr_operation: RdpOperation) -> None:
     done, lost = _units(started_ocr_operation, 2)
-    _plan(started_ocr_operation, {"b1": [done], "b2": [lost]})
+    requests = _plan(started_ocr_operation, {"b1": [done], "b2": [lost]})
     published_at = timezone.now() - timedelta(hours=1)
-    repository.record_ocr_batches_published(
-        operation=started_ocr_operation,
-        outcomes={"b1": (published_at, "success"), "b2": (published_at, "success")},
-    )
-    repository.apply_ocr_document_results(operation=started_ocr_operation, batch_id="b1", documents=[_document(done)])
+    _publish(requests, {"b1": (published_at, PublishOutcome.SUCCESS), "b2": (published_at, PublishOutcome.SUCCESS)})
+    _apply(started_ocr_operation, requests["b1"], done)
 
     assert workflow.expire_stale_ocr_results(timeout=timedelta(minutes=30)) == 1
 
@@ -367,7 +417,7 @@ def test_expire_stale_ocr_results_fails_operation(started_ocr_operation: RdpOper
         {
             "correlation_id": str(workflow._ocr_correlation_id(started_ocr_operation)),
             "rdp_id": started_ocr_operation.rdp_id,
-            "batch_id": "b2",
+            "batch_id": str(requests["b2"].pk),
             "batch_index": 2,
             "batch_total": 2,
             "documents": [_document(lost)],
@@ -381,11 +431,11 @@ def test_expire_stale_ocr_results_keeps_operation_running_with_fresh_batches(
     started_ocr_operation: RdpOperation,
 ) -> None:
     lost, fresh = _units(started_ocr_operation, 2)
-    _plan(started_ocr_operation, {"b1": [lost], "b2": [fresh]})
+    requests = _plan(started_ocr_operation, {"b1": [lost], "b2": [fresh]})
     now = timezone.now()
-    repository.record_ocr_batches_published(
-        operation=started_ocr_operation,
-        outcomes={"b1": (now - timedelta(hours=1), "success"), "b2": (now, "success")},
+    _publish(
+        requests,
+        {"b1": (now - timedelta(hours=1), PublishOutcome.SUCCESS), "b2": (now, PublishOutcome.SUCCESS)},
     )
 
     assert workflow.expire_stale_ocr_results(timeout=timedelta(minutes=30)) == 1
@@ -394,7 +444,7 @@ def test_expire_stale_ocr_results_keeps_operation_running_with_fresh_batches(
     assert started_ocr_operation.status == RdpOperation.Status.RUNNING
 
     # The expired batch stays expired while the operation runs.
-    repository.apply_ocr_document_results(operation=started_ocr_operation, batch_id="b1", documents=[_document(lost)])
+    _apply(started_ocr_operation, requests["b1"], lost)
     lost.refresh_from_db()
     assert lost.status == RdpOperationUnit.Status.FAILURE
 

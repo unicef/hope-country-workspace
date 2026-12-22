@@ -1,9 +1,9 @@
 import logging
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from itertools import batched
 from typing import TYPE_CHECKING
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.utils import timezone
@@ -28,19 +28,19 @@ from .constants import OCR_BATCH_SIZE, OCR_UNIT_BULK_CREATE_BATCH_SIZE
 from .processor import build_ocr_document_request, iter_ocr_unit_configs
 from .repository import (
     apply_ocr_document_results,
+    create_ocr_requests,
     create_ocr_units,
     expire_stale_ocr_units,
-    init_ocr_progress,
     lock_ocr_operation_for_update,
     qs_running_ocr_operations_started_before,
-    record_ocr_batches_published,
+    record_ocr_request_published,
 )
 from .validation import validate_ocr_result
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
 
-    from country_workspace.models import RdpOperationUnit
+    from country_workspace.models import RdpOperationRequest, RdpOperationUnit
     from .types import OcrDocumentRequest, OcrRequestMessage
 
 logger = logging.getLogger(__name__)
@@ -105,20 +105,19 @@ def _publish_ocr_batches(
     operation: RdpOperation,
     *,
     correlation_id: str,
-    batches: list[tuple[str, list["OcrDocumentRequest"]]],
+    batches: list[tuple["RdpOperationRequest", list["OcrDocumentRequest"]]],
     unit_ids: dict[int, int],
-    outcomes: dict[str, tuple[datetime, str]],
 ) -> bool | None:
     """Publish planned batches. Return whether any publish failed, or None when the attempt is stale."""
     batch_total = len(batches)
     publish_failed = False
 
-    for batch_index, (batch_id, documents) in enumerate(batches, start=1):
+    for request, documents in batches:
         payload: OcrRequestMessage = {
             "correlation_id": correlation_id,
             "rdp_id": operation.rdp_id,
-            "batch_id": batch_id,
-            "batch_index": batch_index,
+            "batch_id": str(request.pk),
+            "batch_index": request.index,
             "batch_total": batch_total,
             "documents": documents,
         }
@@ -128,7 +127,7 @@ def _publish_ocr_batches(
                 return None
 
         outcome = publish(OCR_REQUEST_ROUTING_KEY, payload)
-        outcomes[batch_id] = (timezone.now(), outcome.value)
+        record_ocr_request_published(request_id=request.pk, outcome=outcome.value)
         if outcome is PublishOutcome.SUCCESS:
             continue
 
@@ -146,7 +145,7 @@ def _publish_ocr_batches(
             OCR_REQUEST_ROUTING_KEY,
             operation.id,
             operation.attempt,
-            batch_index,
+            request.index,
             batch_total,
             outcome,
         )
@@ -157,8 +156,8 @@ def _publish_ocr_batches(
 def run_ocr(operation: RdpOperation) -> None:
     """Start OCR processing for an RDP operation.
 
-    All documents are prepared before the first publish, so ``batch_total`` counts only
-    batches that are actually sent, and every batch is recorded in ``operation.progress``.
+    All documents are prepared before the first publish, so ``batch_total`` counts only batches
+    that are actually sent. Each batch is stored as an ``RdpOperationRequest`` before publishing.
     """
     if not _prepare_ocr_units(operation):
         return
@@ -181,27 +180,20 @@ def run_ocr(operation: RdpOperation) -> None:
         finalize_rdp_operation_from_units(operation=operation)
         return
 
-    correlation_id = str(_ocr_correlation_id(operation))
-    batches = [(str(uuid4()), list(chunk)) for chunk in batched(documents, OCR_BATCH_SIZE)]
-    if not init_ocr_progress(
+    chunks = [list(chunk) for chunk in batched(documents, OCR_BATCH_SIZE)]
+    requests = create_ocr_requests(
         operation=operation,
-        correlation_id=correlation_id,
-        batches=[(batch_id, [document["individual_id"] for document in chunk]) for batch_id, chunk in batches],
-    ):
+        batches=[[document["individual_id"] for document in chunk] for chunk in chunks],
+    )
+    if requests is None:
         return
 
-    outcomes: dict[str, tuple[datetime, str]] = {}
-    try:
-        publish_failed = _publish_ocr_batches(
-            operation,
-            correlation_id=correlation_id,
-            batches=batches,
-            unit_ids=unit_ids,
-            outcomes=outcomes,
-        )
-    finally:
-        record_ocr_batches_published(operation=operation, outcomes=outcomes)
-
+    publish_failed = _publish_ocr_batches(
+        operation,
+        correlation_id=str(_ocr_correlation_id(operation)),
+        batches=list(zip(requests, chunks, strict=True)),
+        unit_ids=unit_ids,
+    )
     if publish_failed is None:
         return
     if publish_failed:
