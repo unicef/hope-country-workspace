@@ -9,6 +9,7 @@ from pytest_mock import MockerFixture
 from country_workspace.models import User
 from country_workspace.workspaces.admin.program.admin import XLSX_CONTENT_TYPE, CountryProgramAdmin
 from country_workspace.workspaces.models import CountryProgram
+from testutils.factories import CountryProgramFactory
 from testutils.perms import user_grant_permissions
 
 pytestmark = pytest.mark.django_db
@@ -26,8 +27,6 @@ def country_program_admin_instance(admin_site: AdminSite) -> CountryProgramAdmin
 
 @pytest.fixture
 def country_program(country_office):
-    from testutils.factories import CountryProgramFactory
-
     program = CountryProgramFactory(country_office=country_office)
     program.biometric_deduplication_enabled = True
     program.save(update_fields=["biometric_deduplication_enabled"])
@@ -54,6 +53,52 @@ def test_program_action_permissions(user: User, client, country_program, case) -
     with user_grant_permissions(user, permission, country_program):
         client.post(reverse("workspace:select_tenant"), data={"tenant": country_program.country_office.pk})
         assert client.get(url).status_code == 200
+
+
+def test_setup_wizard_requires_change_permission_on_the_target(user: User, client, country_program) -> None:
+    office = country_program.country_office
+    other = CountryProgramFactory(country_office=office)
+    url = reverse("workspace:workspaces_countryprogram_setup_wizard", args=[country_program.pk])
+    client.force_login(user)
+    with (
+        user_grant_permissions(user, "workspaces.change_countryprogram", other),
+        user_grant_permissions(user, "workspaces.view_countryprogram", country_program),
+    ):
+        client.post(reverse("workspace:select_tenant"), {"tenant": office.pk})
+        assert url not in client.get(country_program.get_change_url()).content.decode()
+        assert client.get(url).status_code == 403
+        assert client.post(f"{url}?step=review", {"action": "save"}).status_code == 403
+
+
+def test_setup_wizard_without_assigned_checkers(user: User, client, program) -> None:
+    url = reverse("workspace:workspaces_countryprogram_setup_wizard", args=[program.pk])
+    client.force_login(user)
+    with user_grant_permissions(user, "workspaces.change_countryprogram", program):
+        client.post(reverse("workspace:select_tenant"), {"tenant": program.country_office_id})
+        assert url in client.get(program.get_change_url()).content.decode()
+        response = client.get(url)
+        assert response.status_code == 200
+        assert "no-store" in response["Cache-Control"]
+        assert f"programme_setup:{program.pk}" in client.session
+        CountryProgram.objects.filter(pk=program.pk).update(cleanup_in_progress=True)
+        assert client.get(url).url == program.get_change_url()
+
+
+def test_setup_wizard_rejects_unavailable_programmes(user: User, client, country_program) -> None:
+    office = country_program.country_office
+    unassigned = CountryProgramFactory(country_office=office)
+    disabled = CountryProgramFactory(country_office=office, enabled=False)
+    foreign = CountryProgramFactory()
+    client.force_login(user)
+    with (
+        user_grant_permissions(user, "workspaces.change_countryprogram", office),
+        user_grant_permissions(user, "workspaces.change_countryprogram", country_program),
+    ):
+        client.post(reverse("workspace:select_tenant"), {"tenant": office.pk})
+        for target in (unassigned, disabled, foreign):
+            url = reverse("workspace:workspaces_countryprogram_setup_wizard", args=[target.pk])
+            assert client.get(url).status_code == 404
+            assert f"programme_setup:{target.pk}" not in client.session
 
 
 def test_read_only_user_cannot_submit_a_stale_programme_form(user: User, client, country_program) -> None:

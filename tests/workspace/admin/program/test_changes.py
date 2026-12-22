@@ -55,6 +55,17 @@ def test_no_op_is_json_serializable_and_read_only(program_with_field) -> None:
     assert not build_configuration_changes(program, restored).kinds
 
 
+def test_legacy_column_is_preserved_but_not_sufficient(program_with_field) -> None:
+    program_with_field.individual_columns = "flex_fields__old"
+    draft = new_draft()
+    with pytest.raises(ValidationError, match="at least one column"):
+        build_configuration_changes(program_with_field, draft)
+
+    draft["beneficiaries"][IND] = {"columns": {"id": True}}
+    changes = build_configuration_changes(program_with_field, draft)
+    assert changes.beneficiaries[IND].columns == ["flex_fields__old", "id"]
+
+
 def test_settings_only_and_reverting_defaults(program_with_field) -> None:
     program = program_with_field
     program.individual_columns = "id\nname"
@@ -73,6 +84,32 @@ def test_settings_only_and_reverting_defaults(program_with_field) -> None:
     step["columns"] = {"id": False, "name": False}
     with pytest.raises(ValidationError, match="at least one column"):
         build_configuration_changes(program, draft)
+
+
+def test_new_field_revalidates_existing_default(program_with_field) -> None:
+    program_with_field.system_fields = {"default_fields": {IND: {"age": "unknown"}}}
+    definition = FieldDefinitionFactory(field_type=forms.IntegerField)
+    draft = new_draft()
+    spec = {"definition_id": definition.pk, "member_id": None, "label": "Age", "required": False}
+    step = draft["beneficiaries"][IND] = {"new_fields": {"age": spec}}
+    with pytest.raises(ValidationError, match="age"):
+        build_configuration_changes(program_with_field, draft)
+
+    step["set_defaults"] = {"age": 0}
+    assert build_configuration_changes(program_with_field, draft).beneficiaries[IND].set_defaults == {"age": 0}
+
+
+def test_new_group_revalidates_existing_default(program_with_field) -> None:
+    program_with_field.system_fields = {"default_fields": {IND: {"bank_number": "unknown"}}}
+    group = FieldsetFactory(name=constants.ACCOUNT_FIELDSET_NAME)
+    FlexFieldFactory(fieldset=group, name="number", definition__field_type=forms.IntegerField)
+    draft = new_draft()
+    step = draft["beneficiaries"][IND] = {"added_fieldsets": [{"fieldset_id": group.pk, "prefix": "bank_"}]}
+    with pytest.raises(ValidationError, match="bank_number"):
+        build_configuration_changes(program_with_field, draft)
+
+    step["clear_defaults"] = ["bank_number"]
+    assert build_configuration_changes(program_with_field, draft).beneficiaries[IND].clear_defaults == {"bank_number"}
 
 
 def test_default_values_keep_their_json_types() -> None:

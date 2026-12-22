@@ -1,0 +1,60 @@
+{% load i18n %}
+<details id="{{ group.prefix }}"
+         class="my-4"
+         {% if group.removed or group == form.group or request.GET.group == group.prefix %}open{% endif %}>
+    <summary class="cursor-pointer font-semibold">
+        {{ group.title }} ({{ group.active|length }})
+    </summary>
+    {% if group.fieldset %}
+        {% for action, member in group.active.items %}
+            <div class="form-row">
+                <code>{{ member.prefix|default:_("No prefix") }}</code>
+                {% if not member.pk %}
+                    {% translate "New" %}
+                {% endif %}
+                <button type="submit" name="action" value="{{ action }}" class="button secondary">
+                    {% translate "Remove" %}
+                </button>
+            </div>
+        {% endfor %}
+        {% for action, item in group.removed.items %}
+            <div class="form-row">
+                <del>{{ item.member.prefix|default:_("No prefix") }}</del>
+                <button type="submit" name="action" value="{{ action }}" class="button secondary">
+                    {% translate "Undo" %}
+                </button>
+                <small>{{ item.source_fields|join:", " }}</small>
+            </div>
+        {% endfor %}
+        {% if group.fieldset.has_validation_rules %}
+            <details>
+                <summary class="cursor-pointer">
+                    {% translate "Show validation rules" %}
+                </summary>
+                <pre class="whitespace-pre-wrap">{{ group.fieldset.validation }}</pre>
+            </details>
+        {% endif %}
+        <p>
+            {% translate "Enter the full prefix, including any trailing underscore. Use a type that exists in HOPE." %}
+        </p>
+        <p class="text-amber-800">
+            {% translate "Without a prefix, fields are not grouped when sent to HOPE." %}
+        </p>
+        <div class="flex items-end gap-4">
+            {{ group.as_div }}
+            <datalist id="{{ group.prefix }}-types">
+                {% for type in group.types %}
+                    <option value="{{ type }}_">
+                    </option>
+                {% endfor %}
+            </datalist>
+            <button type="submit" name="action" value="{{ group.prefix }}:add" class="button">
+                {% translate "Add" %}
+            </button>
+        </div>
+    {% else %}
+        <p>
+            {% translate "The standard fieldset is unavailable." %}
+        </p>
+    {% endif %}
+</details>

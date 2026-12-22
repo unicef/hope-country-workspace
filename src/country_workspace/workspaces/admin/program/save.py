@@ -17,10 +17,13 @@ from country_workspace.workspaces.models import CountryProgram
 
 from .changes import STANDARD_CHECKERS, TEMPLATES, build_configuration_changes
 from .draft import SCOPES, configuration_checksum
+from .mappings import copy_mappings, selected_mappings
 from .policy import ChangeKind, ProgramConfigurationPolicy
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from country_workspace.models import User
 
     from .changes import BeneficiaryChanges, FieldsetChange, ProgramConfigurationChanges
     from .draft import ProgramConfigurationDraft
@@ -46,32 +49,38 @@ def _lock_ids(changes: "ProgramConfigurationChanges") -> dict[str, list[int]]:
     return {model: sorted(pks) for model, pks in ids.items() if pks}
 
 
-def _review_checksum(
-    program: Program, draft: "ProgramConfigurationDraft", changes: "ProgramConfigurationChanges"
-) -> str:
-    actions = {}
-    reset = "beneficiary_validator" in changes.settings
+def _review_risks(program: Program, changes: "ProgramConfigurationChanges") -> dict[str, bool]:
+    if ChangeKind.VALIDATION not in changes.kinds:
+        return {}
+    reset = "beneficiary_validator" in changes.settings or any(
+        change.action != "keep" for change in changes.beneficiaries.values()
+    )
     risks = {}
-    for scope, change in changes.beneficiaries.items():
-        reset |= change.action != "keep"
-        actions[scope] = (
+    for scope, records in (
+        (BeneficiaryScope.HOUSEHOLD, program.households),
+        (BeneficiaryScope.INDIVIDUAL, program.individuals),
+    ):
+        active = records.filter(removed=False)
+        change = changes.beneficiaries.get(scope)
+        if reset and active.filter(last_checked__isnull=False).exists():
+            risks[f"{scope}_reset"] = True
+        if (not reset or (change and change.removed_fields)) and active.exists():
+            risks[f"{scope}_active"] = True
+    return risks
+
+
+def _review_checksum(draft: "ProgramConfigurationDraft", changes: "ProgramConfigurationChanges") -> str:
+    actions = {
+        scope: (
             change.action,
             [(item.member.pk, item.action) for item in change.fieldsets],
             sorted(change.removed_fields),
+            sorted(change.removed_images),
         )
-    if ChangeKind.VALIDATION in changes.kinds:
-        for scope, records in (
-            (BeneficiaryScope.HOUSEHOLD, program.households),
-            (BeneficiaryScope.INDIVIDUAL, program.individuals),
-        ):
-            active = records.filter(removed=False)
-            change = changes.beneficiaries.get(scope)
-            if reset and active.filter(last_checked__isnull=False).exists():
-                risks[f"{scope}_reset"] = True
-            if (not reset or (change and change.removed_fields)) and active.exists():
-                risks[f"{scope}_active"] = True
+        for scope, change in changes.beneficiaries.items()
+    }
     return configuration_checksum(
-        (draft["version"], draft["settings"], draft["beneficiaries"], draft["checksums"], actions, risks)
+        (draft["version"], draft["settings"], draft["beneficiaries"], draft["checksums"], actions, changes.risks)
     )
 
 
@@ -84,6 +93,7 @@ def _checked_changes(program: Program, draft: "ProgramConfigurationDraft") -> "P
         beneficiary_validator_registry.as_choices()
     ):
         raise ValidationError(_("Choose a valid beneficiary validator."))
+    changes.risks = _review_risks(program, changes)
     return changes
 
 
@@ -92,7 +102,7 @@ def prepare_review(program: Program, draft: "ProgramConfigurationDraft") -> "Pro
     changes = _checked_changes(program, draft)
     draft["review"] = {
         "id": uuid4().hex,
-        "checksum": _review_checksum(program, draft, changes),
+        "checksum": _review_checksum(draft, changes),
         "locks": _lock_ids(changes),
     }
     return changes
@@ -102,7 +112,7 @@ def _fieldset_key(scope: BeneficiaryScope, item: "FieldsetChange") -> str:
     return f"{scope}_fieldset_{item.member.pk or 'custom'}"
 
 
-def _name_targets(
+def name_targets(
     changes: "ProgramConfigurationChanges",
 ) -> "Iterator[tuple[str, BeneficiaryScope, FieldsetChange | None]]":
     for scope, change in changes.beneficiaries.items():
@@ -113,18 +123,10 @@ def _name_targets(
                 yield _fieldset_key(scope, item), scope, item
 
 
-def _default_name(program: Program, scope: BeneficiaryScope, item: "FieldsetChange | None") -> str:
-    if item and item.action == "copy":
-        name = item.member.fieldset.name
-        return name.replace("HOPE", program.unicef_id, 1) if name in TEMPLATES else name
-    label = "People" if program.is_social_worker_program else scope.title()
-    return f"{program.unicef_id} {label}" + (" Custom" if item else "")
-
-
 def _names(program: Program, changes: "ProgramConfigurationChanges", supplied: dict[str, str] | None) -> dict[str, str]:
     used = {DataChecker: set(STANDARD_CHECKERS), Fieldset: set(TEMPLATES)}
     names = {}
-    for key, scope, item in _name_targets(changes):
+    for key, scope, item in name_targets(changes):
         model = Fieldset if item else DataChecker
         field = model._meta.get_field("name")
         if supplied is not None:
@@ -289,16 +291,17 @@ def _apply(program: Program, changes: "ProgramConfigurationChanges", names: dict
 
 
 @transaction.atomic
-def save_configuration(
+def save_configuration(  # noqa: PLR0913
     program: Program,
     draft: "ProgramConfigurationDraft",
     review_id: str,
     names: dict[str, str],
     *,
     can_change: "Callable[[CountryProgram], bool]",
+    user: "User | None" = None,
 ) -> Program:
     review = draft.get("review")
-    if not review or review["id"] != review_id:
+    if not review or not review["checksum"] or review["id"] != review_id:
         raise ValidationError(_("Open the latest review."), code="stale_review")
     try:
         locked = cast(
@@ -319,9 +322,14 @@ def save_configuration(
             list(model.objects.select_for_update().filter(pk__in=ids).order_by("pk").values_list("pk", flat=True))
 
     changes = _checked_changes(locked, draft)
-    if review["locks"] != _lock_ids(changes) or review["checksum"] != _review_checksum(locked, draft, changes):
+    if review["locks"] != _lock_ids(changes) or review["checksum"] != _review_checksum(draft, changes):
         raise ValidationError(_("The programme has changed. Review the configuration again."), code="review_changed")
     checked_names = _names(locked, changes, names)
+    copies = draft.get("copies", {})
+    if not copies.items() <= review.get("mappings", {}).items():
+        raise ValidationError(_("Review the selected mappings again."), code="review_changed")
+    selected = selected_mappings(locked, changes, copies, user)
     with collect_invalidations():
         _apply(locked, changes, checked_names)
+        copy_mappings(locked, selected, user)
     return locked

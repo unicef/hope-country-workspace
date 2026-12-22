@@ -1,0 +1,46 @@
+{% load i18n %}
+{{ table.non_field_errors }}
+{% if form.add_field.added %}
+    {# Prevent Enter in a text input from triggering the first Remove button. #}
+    <button type="submit" disabled hidden>
+    </button>
+{% endif %}
+<table class="w-full">
+    <thead>
+        <tr>
+            <th scope="col">
+                {% translate "Field Name" %}
+            </th>
+            <th scope="col">
+                {% translate "Label" %}
+            </th>
+            <th scope="col">
+                {% translate "Type" %}
+            </th>
+            <th scope="col">
+                {% translate "Required" %}
+            </th>
+            <th scope="col">
+                {% translate "Default" %}
+            </th>
+            <th scope="col">
+                {% translate "Show in List" %}
+            </th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for row in table %}
+            <tr>
+                <th scope="row">
+                    {{ row.label }}{{ row.errors }}
+                    {% if row.label in form.add_field.added %}
+                        <button type="submit" name="action" value="remove_field:{{ row.label }}" class="button secondary">
+                            {% translate "Remove" %}
+                        </button>
+                    {% endif %}
+                </th>
+                {{ row }}
+            </tr>
+        {% endfor %}
+    </tbody>
+</table>
