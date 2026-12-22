@@ -1,8 +1,9 @@
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
+from django.db import connection
 from django.db.models import Q
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
@@ -15,15 +16,20 @@ _invalidation_state = threading.local()
 
 
 @contextmanager
-def collect_invalidations() -> Iterator[None]:
-    _invalidation_state.deferred_program_pks = set()
+def collect_invalidations() -> Generator[None]:
+    outer = getattr(_invalidation_state, "deferred_program_pks", None)
+    program_pks: set[int] = set()
+    _invalidation_state.deferred_program_pks = program_pks
     try:
         yield
     finally:
-        program_pks = _invalidation_state.deferred_program_pks
-        _invalidation_state.deferred_program_pks = None
-        for program in Program.objects.filter(pk__in=program_pks):
-            _process_program(program=program)
+        _invalidation_state.deferred_program_pks = outer
+        if not connection.needs_rollback:
+            if outer is not None:
+                outer.update(program_pks)
+            else:
+                for program in Program.objects.filter(pk__in=program_pks):
+                    _process_program(program=program)
 
 
 def _get_dc_associated_programs(dc: DataChecker) -> Any:
@@ -40,6 +46,14 @@ def _invalidate_qs(qs: Any) -> None:
 def _process_program(program: Program) -> None:
     _invalidate_qs(qs=program.households.filter(removed=False))
     _invalidate_qs(qs=program.individuals.filter(removed=False))
+
+
+def invalidate_program(program: Program) -> None:
+    deferred = getattr(_invalidation_state, "deferred_program_pks", None)
+    if deferred is not None:
+        deferred.add(program.pk)
+    else:
+        _process_program(program=program)
 
 
 def _process_datachecker_change(dc: DataChecker) -> None:
@@ -92,4 +106,4 @@ def invalidate_entities_on_datachecker_change(
             pk(instance.individual_checker),
             bv_type(instance),
         ):
-            _process_program(program=instance)
+            invalidate_program(instance)
