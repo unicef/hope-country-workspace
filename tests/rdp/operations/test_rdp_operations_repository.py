@@ -250,8 +250,7 @@ def test_claim_rdp_operation(
     biometric_operation.status = status
     biometric_operation.attempt = 2
     biometric_operation.error = {"message": "old"}
-    biometric_operation.progress = {"batches": {"old": {}}}
-    biometric_operation.save(update_fields=["status", "attempt", "error", "progress"])
+    biometric_operation.save(update_fields=["status", "attempt", "error"])
 
     operation = claim_rdp_operation(biometric_operation.id)
 
@@ -259,9 +258,6 @@ def test_claim_rdp_operation(
     assert operation.status == RdpOperation.Status.RUNNING
     assert operation.attempt == 3
     assert operation.error == {}
-    assert operation.progress == {}
-    operation.refresh_from_db()
-    assert operation.progress == {}
     assert operation.started_at is not None
     assert operation.finished_at is None
 

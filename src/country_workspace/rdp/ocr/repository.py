@@ -1,8 +1,7 @@
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from itertools import batched
-from typing import cast
 from uuid import UUID
 
 from django.db import transaction
@@ -10,7 +9,7 @@ from django.db.models import Count, Max, Q
 from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
-from country_workspace.models import Rdp, RdpOperation, RdpOperationFinding, RdpOperationUnit
+from country_workspace.models import Rdp, RdpOperation, RdpOperationFinding, RdpOperationRequest, RdpOperationUnit
 from country_workspace.rdp.operations.repository import lock_current_rdp_operation
 from country_workspace.stream import PublishOutcome
 
@@ -21,13 +20,11 @@ from .constants import (
     OCR_UNIT_BULK_CREATE_BATCH_SIZE,
 )
 from .types import (
-    OcrBatchProgress,
     OcrBatchRow,
     OcrBatchStats,
     OcrBatchStatus,
     OcrDocumentResult,
     OcrFindingType,
-    OcrProgress,
     OcrUnitConfig,
     OcrUnitResult,
 )
@@ -117,113 +114,119 @@ def _build_ocr_finding(
     )
 
 
-def ocr_progress(operation: RdpOperation) -> OcrProgress | None:
-    """Return the OCR progress of the current attempt, if batches were planned."""
-    progress = operation.progress or {}
-    if not isinstance(progress.get("batches"), dict):
-        return None
-    return cast("OcrProgress", progress)
-
-
-def init_ocr_progress(
+def create_ocr_requests(
     *,
     operation: RdpOperation,
-    correlation_id: str,
-    batches: Sequence[tuple[str, Sequence[int]]],
-) -> bool:
-    """Persist planned OCR batches and assign their units before anything is published.
+    batches: Sequence[Sequence[int]],
+) -> list[RdpOperationRequest] | None:
+    """Create one request per planned batch and assign its units, before anything is published.
 
-    ``batches`` holds ``(batch_id, individual_ids)`` pairs in publish order.
+    ``batches`` holds the Individual IDs of each batch in publish order. Returns ``None`` when the
+    attempt is no longer current.
     """
-    batch_by_individual = {
-        individual_id: batch_id for batch_id, individual_ids in batches for individual_id in individual_ids
-    }
-    progress: OcrProgress = {
-        "attempt": operation.attempt,
-        "correlation_id": correlation_id,
-        "batch_total": len(batches),
-        "batches": {
-            batch_id: {
-                "index": index,
-                "size": len(individual_ids),
-                "published_at": None,
-                "publish_outcome": None,
-                "expired_at": None,
-            }
-            for index, (batch_id, individual_ids) in enumerate(batches, start=1)
-        },
-    }
-
     with transaction.atomic():
-        if (
-            current := lock_current_rdp_operation(operation_id=operation.id, expected_attempt=operation.attempt)
-        ) is None:
-            return False
+        if lock_current_rdp_operation(operation_id=operation.id, expected_attempt=operation.attempt) is None:
+            return None
 
+        requests = RdpOperationRequest.objects.bulk_create(
+            RdpOperationRequest(
+                operation_id=operation.id,
+                attempt=operation.attempt,
+                index=index,
+                size=len(individual_ids),
+            )
+            for index, individual_ids in enumerate(batches, start=1)
+        )
+        request_by_individual = {
+            individual_id: request.pk
+            for request, individual_ids in zip(requests, batches, strict=True)
+            for individual_id in individual_ids
+        }
         units = list(
             RdpOperationUnit.objects.filter(
                 operation_id=operation.id,
-                individual_id__in=batch_by_individual,
+                individual_id__in=request_by_individual,
                 status=RdpOperationUnit.Status.PENDING,
-            ).only("pk", "individual_id", "config")
+            ).only("pk", "individual_id")
         )
         for unit in units:
-            unit.config = {**unit.config, "batch_id": batch_by_individual[unit.individual_id]}
-        RdpOperationUnit.objects.bulk_update(units, ["config"], batch_size=OCR_UNIT_BULK_CREATE_BATCH_SIZE)
-
-        current.progress = dict(progress)
-        current.save(update_fields=["progress"])
-    operation.progress = current.progress
-    return True
+            unit.request_id = request_by_individual[unit.individual_id]
+        RdpOperationUnit.objects.bulk_update(units, ["request"], batch_size=OCR_UNIT_BULK_CREATE_BATCH_SIZE)
+    return requests
 
 
-def record_ocr_batches_published(
-    *,
-    operation: RdpOperation,
-    outcomes: Mapping[str, tuple[datetime, str]],
-) -> bool:
-    """Record when and how each OCR batch was published, in a single write."""
-    if not outcomes:
-        return True
-
-    with transaction.atomic():
-        current = lock_current_rdp_operation(operation_id=operation.id, expected_attempt=operation.attempt)
-        if current is None or (progress := ocr_progress(current)) is None:
-            return False
-
-        for batch_id, (published_at, outcome) in outcomes.items():
-            if batch := progress["batches"].get(batch_id):
-                batch["published_at"] = published_at.isoformat()
-                batch["publish_outcome"] = outcome
-        current.save(update_fields=["progress"])
-    operation.progress = current.progress
-    return True
+def record_ocr_request_published(*, request_id: UUID, outcome: str) -> None:
+    """Record when and how one OCR request was published."""
+    RdpOperationRequest.objects.filter(pk=request_id).update(
+        published_at=timezone.now(),
+        publish_outcome=outcome,
+        last_modified=timezone.now(),
+    )
 
 
-def _check_ocr_batch(
-    *,
-    progress: OcrProgress | None,
-    batch_id: str,
-    units: Mapping[int, RdpOperationUnit],
-) -> bool:
-    """Return whether results of a batch can be applied; raise for results that do not belong to it."""
-    if progress is None:
-        # Attempt started before batch tracking existed.
-        return True
+def _lock_ocr_request(*, operation: RdpOperation, batch_id: str) -> RdpOperationRequest | None:
+    """Return the locked request of the current attempt that a result belongs to.
 
-    if (batch := progress["batches"].get(batch_id)) is None:
+    Returns ``None`` for attempts started before requests were tracked; raises for unknown batches.
+    """
+    try:
+        request_id = UUID(batch_id)
+    except ValueError:
+        request_id = None
+
+    request = (
+        RdpOperationRequest.objects.select_for_update()
+        .filter(pk=request_id, operation_id=operation.id, attempt=operation.attempt)
+        .first()
+        if request_id
+        else None
+    )
+    if request is not None:
+        return request
+    if operation.requests.filter(attempt=operation.attempt).exists():
         raise ValueError(f"OCR result belongs to an unknown batch {batch_id}")
+    return None
 
-    if batch["expired_at"] is not None:
-        logger.warning("OCR result for expired batch %s ignored", batch_id)
+
+def _accept_ocr_request_delivery(*, request: RdpOperationRequest, units: dict[int, RdpOperationUnit]) -> bool:
+    """Return whether a result of the request can be applied; raise for foreign Individuals."""
+    if request.expired_at is not None:
+        logger.warning("OCR result for expired batch %s ignored", request.pk)
         return False
-
-    if foreign := sorted(
-        individual_id for individual_id, unit in units.items() if unit.config.get("batch_id") != batch_id
-    ):
+    if foreign := sorted(individual_id for individual_id, unit in units.items() if unit.request_id != request.pk):
         raise ValueError(
-            f"OCR result for batch {batch_id} contains Individuals from another batch: {', '.join(map(str, foreign))}"
+            f"OCR result for batch {request.pk} contains Individuals from another batch: {', '.join(map(str, foreign))}"
         )
+    return True
+
+
+def _record_ocr_unit_result(
+    *,
+    unit: RdpOperationUnit,
+    batch_id: str,
+    result: OcrDocumentResult,
+    now: datetime,
+) -> bool:
+    """Store a result on a pending unit. Return False for units that already have one."""
+    if unit.status == RdpOperationUnit.Status.SUCCESS:
+        return False
+    if unit.status != RdpOperationUnit.Status.PENDING:
+        raise ValueError(
+            f"OCR unit for Individual {unit.individual_id} can not accept a result in status={unit.status}"
+        )
+
+    unit_result: OcrUnitResult = {
+        "batch_id": batch_id,
+        "received_at": now.isoformat(),
+        "status": result["status"],
+        "found": result["found"],
+        "match": result["match"],
+        "error": result["error"],
+    }
+    unit.status = RdpOperationUnit.Status.SUCCESS
+    unit.error = {}
+    unit.result = dict(unit_result)
+    unit.last_modified = now
     return True
 
 
@@ -237,12 +240,13 @@ def apply_ocr_document_results(
     individual_ids = {result["individual_id"] for result in documents}
 
     with transaction.atomic():
+        request = _lock_ocr_request(operation=operation, batch_id=batch_id)
         units = lock_ocr_units_for_update(operation_id=operation.id, individual_ids=individual_ids)
 
         if missing := individual_ids.difference(units):
             raise ValueError(f"OCR result contains unknown Individual IDs: {', '.join(map(str, sorted(missing)))}")
 
-        if not _check_ocr_batch(progress=ocr_progress(operation), batch_id=batch_id, units=units):
+        if request is not None and not _accept_ocr_request_delivery(request=request, units=units):
             return
 
         now = timezone.now()
@@ -251,25 +255,8 @@ def apply_ocr_document_results(
 
         for result in documents:
             unit = units[result["individual_id"]]
-            if unit.status == RdpOperationUnit.Status.SUCCESS:
+            if not _record_ocr_unit_result(unit=unit, batch_id=batch_id, result=result, now=now):
                 continue
-            if unit.status != RdpOperationUnit.Status.PENDING:
-                raise ValueError(
-                    f"OCR unit for Individual {unit.individual_id} can not accept a result in status={unit.status}"
-                )
-
-            unit_result: OcrUnitResult = {
-                "batch_id": batch_id,
-                "received_at": now.isoformat(),
-                "status": result["status"],
-                "found": result["found"],
-                "match": result["match"],
-                "error": result["error"],
-            }
-            unit.status = RdpOperationUnit.Status.SUCCESS
-            unit.error = {}
-            unit.result = dict(unit_result)
-            unit.last_modified = now
             processed_units.append(unit)
             if finding := _build_ocr_finding(operation=operation, unit=unit, result=result):
                 findings.append(finding)
@@ -278,6 +265,9 @@ def apply_ocr_document_results(
             RdpOperationFinding.objects.bulk_create(findings)
         if processed_units:
             RdpOperationUnit.objects.bulk_update(processed_units, ["status", "error", "result", "last_modified"])
+        if request is not None and request.received_at is None:
+            request.received_at = now
+            request.save(update_fields=["received_at", "last_modified"])
 
 
 def qs_running_ocr_operations_started_before(*, deadline: datetime) -> list[RdpOperation]:
@@ -292,130 +282,93 @@ def qs_running_ocr_operations_started_before(*, deadline: datetime) -> list[RdpO
     )
 
 
-def _is_stale_batch(batch: OcrBatchProgress, *, started_at: datetime, deadline: datetime) -> bool:
-    if batch["expired_at"] is not None:
-        return False
-    published_at = datetime.fromisoformat(batch["published_at"]) if batch["published_at"] else started_at
-    return published_at < deadline
-
-
 def expire_stale_ocr_units(*, operation: RdpOperation, deadline: datetime) -> int:
     """Fail pending OCR units whose results did not arrive before the deadline.
 
-    A unit is stale when its batch was published before the deadline, or when it was never assigned
-    to a batch of the current attempt. Stale batches are marked expired so late results are ignored.
-    Returns the number of failed units.
+    A unit is stale when its request was published before the deadline (or never recorded as
+    published), or when it was not sent in any request of the current attempt. Stale requests are
+    marked expired so late results are ignored. Returns the number of failed units.
     """
     with transaction.atomic():
         current = lock_current_rdp_operation(operation_id=operation.id, expected_attempt=operation.attempt)
         if current is None or current.started_at is None or current.started_at >= deadline:
             return 0
 
-        progress = ocr_progress(current)
-        batches = progress["batches"] if progress else {}
-        stale_batch_ids = {
-            batch_id
-            for batch_id, batch in batches.items()
-            if _is_stale_batch(batch, started_at=current.started_at, deadline=deadline)
-        }
-
-        failed: dict[str | None, list[int]] = {}
-        for unit in RdpOperationUnit.objects.filter(
-            operation_id=current.id,
-            status=RdpOperationUnit.Status.PENDING,
-        ).only("pk", "config"):
-            batch_id = unit.config.get("batch_id")
-            if batch_id in stale_batch_ids:
-                failed.setdefault(batch_id, []).append(unit.pk)
-            elif batch_id not in batches:
-                failed.setdefault(None, []).append(unit.pk)
+        pending = RdpOperationUnit.objects.filter(operation_id=current.id, status=RdpOperationUnit.Status.PENDING)
+        stale_requests = list(
+            RdpOperationRequest.objects.select_for_update()
+            .filter(operation_id=current.id, attempt=current.attempt, expired_at=None)
+            .filter(Q(published_at__lt=deadline) | Q(published_at=None))
+            .filter(pk__in=pending.values("request_id"))
+            .order_by("index")
+        )
 
         now = timezone.now()
-        for batch_id, unit_ids in failed.items():
-            error = (
-                {"message": OCR_RESULT_NOT_RECEIVED_MESSAGE, "batch_id": batch_id}
-                if batch_id
-                else {"message": OCR_NOT_PUBLISHED_MESSAGE}
-            )
-            RdpOperationUnit.objects.filter(pk__in=unit_ids).update(
+        failed = 0
+        for request in stale_requests:
+            failed += pending.filter(request_id=request.pk).update(
                 status=RdpOperationUnit.Status.FAILURE,
-                error=error,
+                error={"message": OCR_RESULT_NOT_RECEIVED_MESSAGE, "batch_id": str(request.pk)},
                 last_modified=now,
             )
+        RdpOperationRequest.objects.filter(pk__in=[request.pk for request in stale_requests]).update(
+            expired_at=now,
+            last_modified=now,
+        )
 
-        if progress and (expired := stale_batch_ids.intersection(failed)):
-            for batch_id in expired:
-                progress["batches"][batch_id]["expired_at"] = now.isoformat()
-            current.save(update_fields=["progress"])
+        failed += pending.exclude(request__attempt=current.attempt).update(
+            status=RdpOperationUnit.Status.FAILURE,
+            error={"message": OCR_NOT_PUBLISHED_MESSAGE},
+            last_modified=now,
+        )
 
-    return sum(map(len, failed.values()))
-
-
-def _parse_datetime(value: str | None) -> datetime | None:
-    return datetime.fromisoformat(value) if value else None
+    return failed
 
 
-def _ocr_batch_status(batch: OcrBatchProgress, *, returned: int, pending: int) -> OcrBatchStatus:
-    if batch["expired_at"] is not None:
+def _ocr_batch_status(request: RdpOperationRequest, *, pending: int) -> OcrBatchStatus:
+    if request.expired_at is not None:
         return OcrBatchStatus.EXPIRED
-    if batch["publish_outcome"] == PublishOutcome.NOT_SENT:
+    if request.publish_outcome == PublishOutcome.NOT_SENT:
         return OcrBatchStatus.NOT_SENT
     if not pending:
         return OcrBatchStatus.RETURNED
-    if returned:
-        return OcrBatchStatus.PARTIAL
-    if batch["publish_outcome"] is None:
+    if request.publish_outcome is None:
         return OcrBatchStatus.NOT_PUBLISHED
     return OcrBatchStatus.AWAITING
 
 
 def ocr_batches(*, operation: RdpOperation) -> list[OcrBatchRow] | None:
-    """Return the batches of the current OCR attempt with unit counts, ordered by batch index.
-
-    Whether a batch has returned is derived from its units: a unit is assigned to a batch in
-    ``config.batch_id`` and becomes ``SUCCESS`` when its result arrives.
-    """
-    if (progress := ocr_progress(operation)) is None:
+    """Return the requests of the current OCR attempt with unit counts, ordered by index."""
+    requests = list(
+        operation.requests.filter(attempt=operation.attempt)
+        .annotate(
+            returned=Count("units", filter=Q(units__status=RdpOperationUnit.Status.SUCCESS)),
+            pending=Count("units", filter=Q(units__status=RdpOperationUnit.Status.PENDING)),
+            failed=Count("units", filter=Q(units__status=RdpOperationUnit.Status.FAILURE)),
+            last_result_at=Max(KeyTextTransform("received_at", "units__result")),
+        )
+        .order_by("index")
+    )
+    if not requests:
         return None
 
-    batches = progress["batches"]
-    counts = {
-        row["batch_key"]: row
-        for row in (
-            RdpOperationUnit.objects.filter(operation_id=operation.id)
-            .annotate(batch_key=KeyTextTransform("batch_id", "config"))
-            .filter(batch_key__in=list(batches))
-            .values("batch_key")
-            .annotate(
-                returned=Count("pk", filter=Q(status=RdpOperationUnit.Status.SUCCESS)),
-                pending=Count("pk", filter=Q(status=RdpOperationUnit.Status.PENDING)),
-                failed=Count("pk", filter=Q(status=RdpOperationUnit.Status.FAILURE)),
-                last_result_at=Max(KeyTextTransform("received_at", "result")),
-            )
-        )
-    }
-
-    rows: list[OcrBatchRow] = []
-    for batch_id, batch in batches.items():
-        unit_counts = counts.get(batch_id, {})
-        returned = unit_counts.get("returned", 0)
-        pending = unit_counts.get("pending", 0)
-        rows.append(
-            {
-                "batch_id": batch_id,
-                "index": batch["index"],
-                "size": batch["size"],
-                "returned": returned,
-                "pending": pending,
-                "failed": unit_counts.get("failed", 0),
-                "status": _ocr_batch_status(batch, returned=returned, pending=pending),
-                "publish_outcome": batch["publish_outcome"],
-                "published_at": _parse_datetime(batch["published_at"]),
-                "last_result_at": _parse_datetime(unit_counts.get("last_result_at")),
-                "expired_at": _parse_datetime(batch["expired_at"]),
-            }
-        )
-    return sorted(rows, key=lambda row: row["index"])
+    return [
+        {
+            "batch_id": str(request.pk),
+            "index": request.index,
+            "size": request.size,
+            "returned": request.returned,
+            "pending": request.pending,
+            "failed": request.failed,
+            "status": _ocr_batch_status(request, pending=request.pending),
+            "publish_outcome": request.publish_outcome,
+            "published_at": request.published_at,
+            "received_at": request.received_at,
+            "last_result_at": datetime.fromisoformat(request.last_result_at) if request.last_result_at else None,
+            "expired_at": request.expired_at,
+        }
+        for request in requests
+    ]
 
 
 def ocr_batch_stats(*, batches: list[OcrBatchRow]) -> OcrBatchStats:
