@@ -1,0 +1,265 @@
+import hashlib
+import json
+from copy import deepcopy
+from typing import TYPE_CHECKING, Any, TypedDict
+from uuid import uuid4
+
+from django.core.exceptions import ValidationError
+from django.core.serializers.json import DjangoJSONEncoder
+from django.utils.translation import gettext as _
+from hope_flex_fields.attributes.default import DefaultAttributeHandler  # type: ignore[import-untyped]
+from hope_flex_fields.models import DataChecker, DataCheckerFieldset, FieldDefinition, FlexField  # type: ignore[import-untyped]
+from hope_flex_fields.models.flexfield import _attrs_mapping  # type: ignore[import-untyped]
+from strategy_field.utils import fqn  # type: ignore[import-untyped]
+
+from country_workspace.models import Household, Individual
+from country_workspace.models.program import BeneficiaryScope
+
+if TYPE_CHECKING:
+    from django.db.models import Model
+
+    from country_workspace.models import Program
+
+
+type Members = list[tuple[DataCheckerFieldset, list[FlexField]]]
+SCOPES: dict[BeneficiaryScope, type[Household] | type[Individual]] = {
+    BeneficiaryScope.HOUSEHOLD: Household,
+    BeneficiaryScope.INDIVIDUAL: Individual,
+}
+
+
+class SettingsEdit(TypedDict, total=False):
+    beneficiary_validator: str | None
+    alien_validation_enabled: bool
+
+
+class FieldEdit(TypedDict, total=False):
+    label: str
+    required: bool
+
+
+class NewField(TypedDict):
+    definition_id: int
+    member_id: int | None  # None targets the new Custom fieldset.
+    label: str
+    required: bool
+
+
+class NewMember(TypedDict):
+    fieldset_id: int
+    prefix: str
+
+
+class BeneficiaryDraft(TypedDict, total=False):
+    checker_id: int
+    fields: dict[str, FieldEdit]
+    new_fields: dict[str, NewField]
+    added_fieldsets: list[NewMember]
+    removed_fieldsets: list[int]
+    columns: dict[str, bool]
+    set_defaults: dict[str, Any]
+    clear_defaults: list[str]
+    alien_fields: list[str]
+
+
+class ProgramConfigurationDraft(TypedDict):
+    version: str
+    checksums: dict[str, str]
+    settings: SettingsEdit
+    beneficiaries: dict[BeneficiaryScope, BeneficiaryDraft]
+
+
+def new_draft() -> ProgramConfigurationDraft:
+    return {"version": uuid4().hex, "checksums": {}, "settings": {}, "beneficiaries": {}}
+
+
+def edit_draft(draft: ProgramConfigurationDraft, version: str) -> ProgramConfigurationDraft:
+    """Edit a private candidate. Replace the session draft only after the step validates."""
+    if draft["version"] != version:
+        raise ValidationError(_("This form is out of date. Reopen the wizard."), code="stale_form")
+    candidate = deepcopy(draft)
+    candidate["version"] = uuid4().hex
+    return candidate
+
+
+def select_checker(
+    draft: ProgramConfigurationDraft,
+    scope: BeneficiaryScope,
+    initial_id: int,
+    selected_id: int,
+    *,
+    confirmed: bool = False,
+) -> None:
+    """initial_id is the current checker or its standard fallback if unassigned."""
+    step = draft["beneficiaries"].get(scope, {})
+    if step.get("checker_id", initial_id) == selected_id:
+        return
+    if not confirmed and any(value for key, value in step.items() if key not in {"checker_id", "alien_fields"}):
+        raise ValidationError(_("Confirm discarding the edits for this DataChecker."), code="confirm_checker")
+    replacement: BeneficiaryDraft = {}
+    if selected_id != initial_id:
+        replacement["checker_id"] = selected_id
+    if "alien_fields" in step:
+        replacement["alien_fields"] = step["alien_fields"]
+    if replacement:
+        draft["beneficiaries"][scope] = replacement
+    else:
+        draft["beneficiaries"].pop(scope, None)
+    for key in list(draft["checksums"]):
+        if key == scope or key.startswith(f"{scope}:"):
+            del draft["checksums"][key]
+
+
+def remove_fieldset(step: BeneficiaryDraft, member: DataCheckerFieldset, *, undo: bool = False) -> None:
+    if member.pk:
+        removed = step.setdefault("removed_fieldsets", [])
+        if undo:
+            removed.remove(member.pk)
+            if not removed:
+                del step["removed_fieldsets"]
+        elif member.pk not in removed:
+            removed.append(member.pk)
+        return
+
+    # Unsaved connections have no Undo. Discard only the settings of their own fields.
+    step["added_fieldsets"].remove({"fieldset_id": member.fieldset_id, "prefix": member.prefix})
+    if not step["added_fieldsets"]:
+        del step["added_fieldsets"]
+    for name in member.fieldset.get_prefixed_field_map(member.prefix).values():
+        step.get("columns", {}).pop(f"flex_fields__{name}", None)
+        set_default(step, {}, name, None)
+    if not step.get("columns"):
+        step.pop("columns", None)
+
+
+def field_edit(field: FlexField, values: FieldEdit) -> FieldEdit:
+    """Compare only editable attributes. Building a form field can trigger a remote lookup."""
+    definition = field.definition
+    attrs = definition.attrs if isinstance(definition.attributes_strategy, DefaultAttributeHandler) else {}
+    attrs = attrs | _attrs_mapping(field.attrs)
+    edit: FieldEdit = {}
+    if "label" in values and values["label"] != (str(attrs.get("label") or "").strip() or field.name):
+        edit["label"] = values["label"]
+    if "required" in values and values["required"] != attrs.get("required", True):
+        edit["required"] = values["required"]
+    return edit
+
+
+def set_default(step: BeneficiaryDraft, original: dict[str, Any], name: str, value: Any) -> None:
+    """None clears a default. Compare JSON so that false and 0 stay distinct."""
+    values = step.setdefault("set_defaults", {})
+    cleared = step.setdefault("clear_defaults", [])
+    values.pop(name, None)
+    if name in cleared:
+        cleared.remove(name)
+    if value is None:
+        if name in original:
+            cleared.append(name)
+    else:
+        encoded = _json(value)
+        if name not in original or encoded != _json(original[name]):
+            values[name] = json.loads(encoded)
+    if not values:
+        del step["set_defaults"]
+    if not cleared:
+        del step["clear_defaults"]
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, cls=DjangoJSONEncoder, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _snapshot(obj: "Model") -> dict[str, Any]:
+    data = {
+        field.attname: field.get_prep_value(field.value_from_object(obj))
+        for field in obj._meta.concrete_fields
+        if field.name not in {"last_modified", "validated", "description"}
+    }
+    if isinstance(data.get("attrs"), dict):
+        data["attrs"] = {k: v for k, v in data["attrs"].items() if k != "choices"}
+    return data
+
+
+def _check(draft: ProgramConfigurationDraft, step: str, data: Any) -> None:
+    checksum = hashlib.sha256(_json(data).encode()).hexdigest()
+    if draft["checksums"].setdefault(step, checksum) != checksum:
+        raise ValidationError(
+            _("Configuration changed on step %(step)s."), code="stale", params={"step": step.partition(":")[0]}
+        )
+
+
+def check_settings(program: "Program", draft: ProgramConfigurationDraft) -> SettingsEdit:
+    validator = fqn(program.beneficiary_validator) if program.beneficiary_validator else None
+    enabled = program.alien_validation_enabled
+    _check(
+        draft,
+        "settings",
+        (
+            program.pk,
+            program.is_social_worker_program,
+            program.household_checker_id,
+            program.individual_checker_id,
+            validator,
+            enabled,
+        ),
+    )
+    changes: SettingsEdit = {}
+    settings = draft["settings"]
+    if "beneficiary_validator" in settings and settings["beneficiary_validator"] != validator:
+        changes["beneficiary_validator"] = settings["beneficiary_validator"]
+    if "alien_validation_enabled" in settings and settings["alien_validation_enabled"] != enabled:
+        changes["alien_validation_enabled"] = settings["alien_validation_enabled"]
+    return changes
+
+
+def check_fields(
+    program: "Program",
+    draft: ProgramConfigurationDraft,
+    scope: BeneficiaryScope,
+    checker: DataChecker,
+    members: Members,
+) -> dict[int, FieldDefinition]:
+    step = draft["beneficiaries"].get(scope, {})
+    ids = {spec["definition_id"] for spec in step.get("new_fields", {}).values()}
+    definitions = FieldDefinition.objects.in_bulk(ids)
+    if ids - definitions.keys():
+        raise ValidationError(_("A selected field definition is unavailable."))
+    model = SCOPES[scope]
+    data = []
+    extras: dict[str, Any] = {f"{scope}:definition:{pk}": _snapshot(d) for pk, d in definitions.items()}
+    for member, fields in members:
+        state = (
+            _snapshot(member.fieldset),
+            [(_snapshot(f), _snapshot(f.definition)) for f in sorted(fields, key=lambda f: f.pk)],
+        )
+        if member.pk:
+            data.append((_snapshot(member), state))
+        else:
+            extras[f"{scope}:fieldset:{member.fieldset_id}"] = state
+    _check(
+        draft,
+        scope,
+        (
+            program.get_columns_for(model),
+            program.get_default_fields_for(model),
+            alien_fields(program, scope),
+            _snapshot(checker),
+            data,
+        ),
+    )
+    # New dependencies are pinned when first selected, without resetting the step's baseline.
+    for key, value in extras.items():
+        _check(draft, key, value)
+    for key in list(draft["checksums"]):
+        if key.startswith(f"{scope}:") and key not in extras:
+            del draft["checksums"][key]
+    return definitions
+
+
+def alien_fields(program: "Program", scope: BeneficiaryScope) -> list[str]:
+    raw = (
+        program.hh_alien_columns_to_ignore
+        if scope == BeneficiaryScope.HOUSEHOLD
+        else program.ind_alien_columns_to_ignore
+    )
+    return list(dict.fromkeys(line.strip() for line in (raw or "").splitlines() if line.strip()))
