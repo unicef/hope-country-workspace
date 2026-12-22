@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from .draft import Members, NewField
 
 
+STANDARD_CHECKERS = {constants.HOUSEHOLD_CHECKER_NAME, constants.INDIVIDUAL_CHECKER_NAME, constants.PEOPLE_CHECKER_NAME}
 GROUPS = {constants.DOCUMENT_FIELDSET_NAME, constants.ACCOUNT_FIELDSET_NAME}
 TEMPLATES = GROUPS | {
     constants.HOUSEHOLD_FIELDSET_NAME,
@@ -52,6 +53,7 @@ class FieldsetChange:
     action: Literal["remove", "reuse", "create", "update", "copy"]
     fields: dict[str, FieldEdit] = field(default_factory=dict)
     new_fields: list[FlexField] = field(default_factory=list)
+    source_fields: dict[str, FlexField] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -60,6 +62,7 @@ class BeneficiaryChanges:
     checker: DataChecker
     action: Literal["keep", "assign", "update", "copy"] = "keep"
     fieldsets: list[FieldsetChange] = field(default_factory=list)
+    reused_members: list[DataCheckerFieldset] = field(default_factory=list, repr=False)
     removed_fields: set[str] = field(default_factory=set)
     columns: list[str] | None = None
     set_defaults: dict[str, Any] = field(default_factory=dict)
@@ -92,11 +95,7 @@ class ProgramConfigurationChanges:
 
 
 def can_modify_checker_in_place(program: Program, checker: DataChecker) -> bool:
-    if checker.name in (
-        constants.HOUSEHOLD_CHECKER_NAME,
-        constants.INDIVIDUAL_CHECKER_NAME,
-        constants.PEOPLE_CHECKER_NAME,
-    ):
+    if checker.name in STANDARD_CHECKERS:
         return False
     if (program.household_checker_id, program.individual_checker_id).count(checker.pk) != 1:
         return False
@@ -207,7 +206,8 @@ def _plan_fields(
         if not member.pk:
             change.fieldsets.append(FieldsetChange(member, "reuse" if grouped else "create", new_fields=added))
         elif updates or added:
-            change.fieldsets.append(FieldsetChange(member, "copy" if inherited else "update", updates, added))
+            source = {names[f.name]: f for f in fields}
+            change.fieldsets.append(FieldsetChange(member, "copy" if inherited else "update", updates, added, source))
 
     if removed or edits:
         raise ValidationError(_("Unknown field or fieldset for this DataChecker."))
@@ -287,6 +287,9 @@ def _beneficiary_changes(
         change.removed_fields = {n for m, fs in original for n in field_names(m, fs).values()} - fields.keys()
     if change.fieldsets:
         change.action = "update" if can_modify_checker_in_place(program, checker) else "copy"
+        if change.action == "copy":
+            touched = {item.member.pk for item in change.fieldsets}
+            change.reused_members = [m for m, _fields in members if m.pk and m.pk not in touched]
         for item in change.fieldsets:
             if item.action == "update" and (change.action == "copy" or not can_modify_fieldset_in_place(item.member)):
                 item.action = "copy"

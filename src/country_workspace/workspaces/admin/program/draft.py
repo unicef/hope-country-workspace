@@ -1,7 +1,7 @@
 import hashlib
 import json
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 from uuid import uuid4
 
 from django.core.exceptions import ValidationError
@@ -62,7 +62,14 @@ class BeneficiaryDraft(TypedDict, total=False):
     alien_fields: list[str]
 
 
+class Review(TypedDict):
+    id: str
+    checksum: str
+    locks: dict[str, list[int]]
+
+
 class ProgramConfigurationDraft(TypedDict):
+    review: NotRequired[Review]
     version: str
     checksums: dict[str, str]
     settings: SettingsEdit
@@ -78,6 +85,7 @@ def edit_draft(draft: ProgramConfigurationDraft, version: str) -> ProgramConfigu
     if draft["version"] != version:
         raise ValidationError(_("This form is out of date. Reopen the wizard."), code="stale_form")
     candidate = deepcopy(draft)
+    candidate.pop("review", None)
     candidate["version"] = uuid4().hex
     return candidate
 
@@ -96,6 +104,7 @@ def select_checker(
         return
     if not confirmed and any(value for key, value in step.items() if key not in {"checker_id", "alien_fields"}):
         raise ValidationError(_("Confirm discarding the edits for this DataChecker."), code="confirm_checker")
+    draft.pop("review", None)
     replacement: BeneficiaryDraft = {}
     if selected_id != initial_id:
         replacement["checker_id"] = selected_id
@@ -180,8 +189,12 @@ def _snapshot(obj: "Model") -> dict[str, Any]:
     return data
 
 
+def configuration_checksum(data: Any) -> str:
+    return hashlib.sha256(_json(data).encode()).hexdigest()
+
+
 def _check(draft: ProgramConfigurationDraft, step: str, data: Any) -> None:
-    checksum = hashlib.sha256(_json(data).encode()).hexdigest()
+    checksum = configuration_checksum(data)
     if draft["checksums"].setdefault(step, checksum) != checksum:
         raise ValidationError(
             _("Configuration changed on step %(step)s."), code="stale", params={"step": step.partition(":")[0]}
