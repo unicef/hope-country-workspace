@@ -661,3 +661,65 @@ def test_migrate_flex_files_reverse_drops_rows_of_a_deleted_owner() -> None:
     call_command("migrate_flex_files", "--reverse", "--model", "individual", stdout=out)
     assert not FlexFieldFile.objects.filter(pk=orphan.pk).exists()
     assert "orphan row(s) dropped" in out.getvalue()
+
+
+@pytest.fixture
+def individual_edited_during_the_run(legacy_individual, other_legacy_individual, monkeypatch):
+    """The second individual, edited by someone else while the first one is being converted."""
+    import country_workspace.management.commands.migrate_flex_files as module
+    from country_workspace.models import Individual
+
+    original_write = module.write_flex_file
+
+    def write_during_edit(record, *args, **kwargs):
+        if record.pk == legacy_individual.pk:
+            edited = {**other_legacy_individual.flex_fields, "individual_id": "edited"}
+            Individual.objects.filter(pk=other_legacy_individual.pk).update(flex_fields=edited)
+        return original_write(record, *args, **kwargs)
+
+    monkeypatch.setattr(module, "write_flex_file", write_during_edit)
+    return other_legacy_individual
+
+
+def test_migrate_flex_files_keeps_an_edit_made_during_the_run(individual_edited_during_the_run) -> None:
+    call_command("migrate_flex_files", stdout=StringIO())
+
+    individual_edited_during_the_run.refresh_from_db()
+    assert individual_edited_during_the_run.flex_fields["individual_id"] == "edited"
+    assert FlexFieldFile.is_reference(individual_edited_during_the_run.flex_fields["photo"])
+
+
+def test_migrate_flex_files_does_not_retain_statements_in_debug(
+    legacy_individual, other_legacy_individual, settings: "LazySettings"
+) -> None:
+    from django.db import connection
+
+    settings.DEBUG = True
+
+    call_command("migrate_flex_files", stdout=StringIO())
+
+    inserts = [q for q in connection.queries if q["sql"].startswith('INSERT INTO "country_workspace_flexfieldfile"')]
+    assert FlexFieldFile.objects.count() == 2
+    assert len(inserts) <= 1
+
+
+@pytest.fixture
+def individual_without_files(legacy_individual):
+    """Sits between the two legacy individuals, so a batch of one holds nothing to convert."""
+    from testutils.factories import IndividualFactory
+
+    return IndividualFactory(flex_fields={"individual_id": "I-0"})
+
+
+def test_migrate_flex_files_goes_past_a_batch_without_files(
+    legacy_individual, individual_without_files, other_legacy_individual
+) -> None:
+    call_command("migrate_flex_files", "--batch-size", "1", stdout=StringIO())
+
+    assert legacy_individual.flex_field_files.count() == 1
+    assert other_legacy_individual.flex_field_files.count() == 1
+
+
+def test_migrate_flex_files_rejects_an_empty_batch_size() -> None:
+    with pytest.raises(CommandError, match="--batch-size must be at least 1"):
+        call_command("migrate_flex_files", "--batch-size", "0")

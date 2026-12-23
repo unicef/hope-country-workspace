@@ -3,7 +3,7 @@ from base64 import b64decode
 from binascii import Error as BinasciiError
 from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.management import BaseCommand, CommandError
-from django.db import transaction
-from django.db.models import BinaryField, Func, Q, TextField, Value
+from django.db import reset_queries, transaction
+from django.db.models import BinaryField, Exists, Func, OuterRef, Q, TextField, Value
 from django.db.models.functions import Cast
 from django.template.defaultfilters import filesizeformat
 from hope_flex_fields.references import DATA_URI_PREFIX, DEFAULT_MIMETYPE
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_BATCH_SIZE = 200
+MAX_REPORTED_FAILURES = 10
 DATA_URI_RE = re.compile(r"^data:(?P<mimetype>[^;,]*);base64,(?P<content>.*)$", re.DOTALL)
 LOCK_KEY = "lock:migrate_flex_files"
 LOCK_EXPIRE = 900
@@ -57,6 +58,8 @@ class Stats:
     dropped: int = 0
     failed: int = 0
     last_pk: int = 0
+    # only the first few, so that a run failing on every record does not pile up messages
+    failures: list[str] = field(default_factory=list)
 
 
 class Command(BaseCommand):
@@ -67,6 +70,9 @@ class Command(BaseCommand):
     transaction, so an interrupted run leaves no half converted record and
     rerunning picks up what is left: already converted records no longer hold
     inline values, and `write_flex_file` reuses a row of identical content.
+
+    Only primary keys are read in batches. Records are loaded one at a time, so
+    memory is bound by the largest record and not by the batch or table size.
     """
 
     help = "Move inline base64 flex field files into the FlexFieldFile table, or back with --reverse."
@@ -75,7 +81,13 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument("--model", choices=(*MODELS, "all"), default="all")
-        parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE, dest="batch_size")
+        parser.add_argument(
+            "--batch-size",
+            type=int,
+            default=DEFAULT_BATCH_SIZE,
+            dest="batch_size",
+            help="Records scanned per query, does not affect memory (default: %(default)s)",
+        )
         parser.add_argument(
             "--start-pk",
             type=int,
@@ -101,6 +113,8 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         if options["start_pk"] and options["model"] == "all":
             raise CommandError("--start-pk needs an explicit --model")
+        if options["batch_size"] < 1:
+            raise CommandError("--batch-size must be at least 1")
 
         self.reverse: bool = options["reverse"]
         self.dry_run: bool = options["dry_run"]
@@ -108,35 +122,41 @@ class Command(BaseCommand):
         self.verbosity: int = options["verbosity"]
         self.remaining: int | None = options["limit"] or None
         models = list(MODELS.values()) if options["model"] == "all" else [MODELS[options["model"]]]
+        failed = 0
         failures: list[str] = []
 
         with self._lock(no_lock=options["no_lock"]):
             for model in models:
                 stats = Stats(last_pk=options["start_pk"])
                 try:
-                    self._run(model, options["batch_size"], stats, failures)
+                    self._run(model, options["batch_size"], stats)
                 finally:
                     self._report(model, stats)
+                failed += stats.failed
+                failures += stats.failures
                 if self.remaining is not None and self.remaining <= 0:
                     self._resume_hint(model, stats.last_pk, "the limit was reached")
                     break
 
-        if failures:
-            raise CommandError("%d record(s) failed: %s" % (len(failures), "; ".join(failures[:10])))
+        if failed:
+            raise CommandError("%d record(s) failed: %s" % (failed, "; ".join(failures[:MAX_REPORTED_FAILURES])))
 
-    def _run(self, model: type[Validable], batch_size: int, stats: Stats, failures: list[str]) -> None:
-        for batch in self._batches(model, batch_size, stats.last_pk):
-            for record in batch:
+    def _run(self, model: type[Validable], batch_size: int, stats: Stats) -> None:
+        for window in self._pk_windows(model, batch_size, stats.last_pk):
+            for pk in self._candidate_pks(model, window):
+                # with DEBUG on, Django keeps the last 9000 statements, file contents included
+                reset_queries()
                 stats.scanned += 1
-                stats.last_pk = record.pk
+                stats.last_pk = pk
                 try:
-                    changed = self._apply(record, stats)
+                    changed = self._process(model, pk, stats)
                 except Exception as e:
                     stats.failed += 1
-                    failures.append("%s #%s: %s" % (model_name(model), record.pk, e))
-                    logger.exception("%s #%s could not be processed", model_name(model), record.pk)
+                    if len(stats.failures) < MAX_REPORTED_FAILURES:
+                        stats.failures.append("%s #%s: %s" % (model_name(model), pk, e))
+                    logger.exception("%s #%s could not be processed", model_name(model), pk)
                     if not self.continue_on_error:
-                        self._resume_hint(model, record.pk - 1, "#%s failed" % record.pk)
+                        self._resume_hint(model, pk - 1, "#%s failed" % pk)
                         raise
                     continue
                 if not changed:
@@ -146,6 +166,7 @@ class Command(BaseCommand):
                     self.remaining -= 1
                     if self.remaining <= 0:
                         return
+            stats.last_pk = window[-1]
             logger.info(
                 "%s: scanned %d, changed %d, files %d, at pk %d",
                 model_name(model),
@@ -161,49 +182,57 @@ class Command(BaseCommand):
     def _drop_orphan_rows(self, model: type[Validable], stats: Stats) -> None:
         """Rows left by a record deleted outside the cascade, which nothing can restore."""
         orphans = FlexFieldFile.objects.filter(content_type=content_type_of(model)).exclude(
-            object_id__in=model.objects.all().values("pk")
+            Exists(model.objects.filter(pk=OuterRef("object_id")))
         )
         if self.dry_run:
             stats.dropped += orphans.count()
             return
         stats.dropped += orphans.delete()[0]
 
-    def _batches(self, model: type[Validable], batch_size: int, start_pk: int) -> Generator[list[Validable]]:
-        last_pk = start_pk
-        while True:
-            batch = list(self._candidates(model, last_pk)[:batch_size])
-            if not batch:
-                return
-            last_pk = batch[-1].pk
-            yield batch
-
-    def _candidates(self, model: type[Validable], last_pk: int) -> "QuerySet[Validable]":
+    def _pk_windows(self, model: type[Validable], batch_size: int, last_pk: int) -> Generator[list[int]]:
+        """Yield consecutive runs of primary keys, read from an index alone."""
         if self.reverse:
             # owners come from the file table, so that every row is restored and the table ends up empty
-            owner_ids = (
-                FlexFieldFile.objects.filter(content_type=content_type_of(model), object_id__gt=last_pk)
+            pks = (
+                FlexFieldFile.objects.filter(content_type=content_type_of(model))
                 .order_by("object_id")
                 .values_list("object_id", flat=True)
                 .distinct()
             )
-            queryset = model.objects.all().filter(pk__in=owner_ids)
+            lookup = "object_id__gt"
         else:
-            # keeping the scan in the database avoids loading every record just to find the few with files
-            queryset = (
-                model.objects.all()
-                .annotate(flex_text=Cast("flex_fields", TextField()), raw_text=Cast("raw_data", TextField()))
-                .filter(Q(flex_text__contains=DATA_URI_PREFIX) | Q(raw_text__contains=DATA_URI_PREFIX))
-                .filter(pk__gt=last_pk)
-            )
-        return with_checksum_prefix(queryset).order_by("pk")
+            pks = model.objects.order_by("pk").values_list("pk", flat=True)
+            lookup = "pk__gt"
+        while window := list(pks.filter(**{lookup: last_pk})[:batch_size]):
+            last_pk = window[-1]
+            yield window
 
-    def _apply(self, record: Validable, stats: Stats) -> bool:
-        # get_obj_checksum() hashes only the first bytes of the deferred legacy column, so the
-        # prefix selected with the record stands in for it and no per record blob fetch happens
-        record.flex_files = record.flex_files_prefix
-        if self.reverse:
-            return self._restore_record(record, stats)
-        return self._convert_record(record, stats)
+    def _candidate_pks(self, model: type[Validable], window: list[int]) -> list[int]:
+        """Primary keys of the window worth loading.
+
+        The text search has no index and reads every payload it looks at, so it
+        must stay inside the window: ordering and limiting the search itself
+        makes Postgres read the whole table again for every batch.
+        """
+        queryset = model.objects.filter(pk__in=window)
+        if not self.reverse:
+            queryset = queryset.alias(
+                flex_text=Cast("flex_fields", TextField()), raw_text=Cast("raw_data", TextField())
+            ).filter(Q(flex_text__contains=DATA_URI_PREFIX) | Q(raw_text__contains=DATA_URI_PREFIX))
+        return list(queryset.order_by("pk").values_list("pk", flat=True))
+
+    def _process(self, model: type[Validable], pk: int, stats: Stats) -> bool:
+        queryset = with_checksum_prefix(model.objects.only("flex_fields", "raw_data", "removed", "checksum"))
+        with transaction.atomic():
+            if not self.dry_run:
+                # both payloads are written back whole, an edit made in between would be lost
+                queryset = queryset.select_for_update()
+            if (record := queryset.filter(pk=pk).first()) is None:
+                return False
+            # get_obj_checksum() hashes only the first bytes of the deferred legacy column, so the
+            # prefix selected with the record stands in for it and no per record blob fetch happens
+            record.flex_files = record.flex_files_prefix
+            return self._restore_record(record, stats) if self.reverse else self._convert_record(record, stats)
 
     def _convert_record(self, record: Validable, stats: Stats) -> bool:
         flex_fields = dict(record.flex_fields or {})
@@ -217,12 +246,11 @@ class Command(BaseCommand):
         if self.dry_run:
             return True
 
-        with transaction.atomic():
-            references = {
-                value: write_flex_file(record, field_name, content, mimetype)
-                for value, (field_name, mimetype, content) in inline.items()
-            }
-            self._save(record, substitute(flex_fields, references), substitute(raw_data, references))
+        references = {
+            value: write_flex_file(record, field_name, content, mimetype)
+            for value, (field_name, mimetype, content) in inline.items()
+        }
+        self._save(record, substitute(flex_fields, references), substitute(raw_data, references))
         return True
 
     def _restore_record(self, record: Validable, stats: Stats) -> bool:
@@ -259,10 +287,9 @@ class Command(BaseCommand):
         if self.dry_run:
             return True
 
-        with transaction.atomic():
-            self._save(record, substitute(flex_fields, data_uris), substitute(raw_data, data_uris))
-            # the only place rows are deleted on their own, so that the table can be dropped
-            FlexFieldFile.objects.filter(pk__in=list(rows)).delete()
+        self._save(record, substitute(flex_fields, data_uris), substitute(raw_data, data_uris))
+        # the only place rows are deleted on their own, so that the table can be dropped
+        FlexFieldFile.objects.filter(pk__in=list(rows)).delete()
         return True
 
     def _inline_values(
