@@ -31,11 +31,13 @@ sequenceDiagram
 
         Note over CW,DB: Retry preserves SUCCESS units<br/>and resets unresolved units to PENDING
 
-        loop Each non-empty batch
-            CW->>Blob: Upload document images
-            CW->>CW: Build batch request with blob names
+        CW->>Blob: Upload document images
+        CW->>CW: Split available documents into batches
+        CW->>DB: Create one RdpOperationRequest per batch<br/>and link each unit to its request
+        loop Each batch
             Note right of CW: Same correlation_id for the attempt<br/>New batch_id for each batch
             CW->>MQ: hd.ocr.request
+            CW->>DB: Record publish outcome on the request
             MQ->>HD: Deliver request
             HD->>Blob: Read document images
             HD->>HD: Validate and process every document
@@ -46,10 +48,11 @@ sequenceDiagram
             MQ->>CW: hcw.ocr.result
             CW->>CW: Validate result
 
-            alt Stale attempt / wrong correlation_id
+            alt Stale attempt / wrong correlation_id / expired batch
                 CW->>CW: Ignore result
             else Current RUNNING attempt
-                CW->>DB: Apply entries by individual_id
+                CW->>DB: Lock the request for batch_id, check its Individuals
+                CW->>DB: Store result on each unit and apply findings
                 CW->>DB: Derive outcome from all units
 
                 alt Any PENDING
@@ -71,6 +74,8 @@ Key rules:
 - batches are independent and results may arrive out of order;
 - CW applies results by `individual_id`, not batch order;
 - `batch_index` and `batch_total` are not used for completion;
+- every result is stored on its unit in `RdpOperationUnit.result`, including successful matches;
+- a batch whose results do not arrive in time expires and its pending units fail (see **[Result timeout](#result-timeout)**);
 - no eligible OCR documents is a successful no-op;
 - an HD document result with `status="error"` creates an OCR finding, but its unit still becomes `SUCCESS`.
 
@@ -82,13 +87,13 @@ Key rules:
 flowchart TB
 
     A["Load PENDING units"]
-    B["Split into batches<br/>max OCR_BATCH_SIZE"]
     C["Prepare each unit"]
     D{"Document available?"}
     E["Unit -> FAILURE"]
-    F["Add document to request"]
-    G{"Prepared batch empty?"}
-    H["Skip batch"]
+    F["Add document"]
+    G{"Any documents?"}
+    H["Finalize from units"]
+    B["Split documents into batches<br/>max OCR_BATCH_SIZE<br/>one RdpOperationRequest each"]
     I["Publish hd.ocr.request"]
     P{"Definitely not sent?"}
     Q["Unit -> FAILURE"]
@@ -99,11 +104,11 @@ flowchart TB
     N["Operation -> FAILURE"]
     O["Operation -> SUCCESS"]
 
-    A --> B --> C --> D
+    A --> C --> D
     D -->|No| E --> G
     D -->|Yes| F --> G
-    G -->|Yes| H
-    G -->|No| I --> P
+    G -->|No| H
+    G -->|Yes| B --> I --> P
     P -->|Yes| Q --> L
     P -->|No / unknown| J --> K --> L
     L -->|Yes| J
@@ -117,10 +122,44 @@ Unit semantics:
 ```text
 PENDING  - result may still arrive
 SUCCESS  - processing completed; duplicate results are ignored
-FAILURE  - local unit work could not proceed
+FAILURE  - local unit work could not proceed, or its result did not arrive in time
 ```
 
-On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDING`.
+On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDING`, with their `result` cleared.
+
+---
+
+## Stored state
+
+| Where | Field | Content |
+| --- | --- | --- |
+| `RdpOperationRequest` | one row per batch | Batch of an attempt: `attempt`, `index`, `size`, `publish_outcome`, `published_at`, `received_at`, `expired_at`. Its `id` is the `batch_id` sent to HD. |
+| `RdpOperationUnit` | `request` | Request the unit was last sent in. Cleared when the unit is reset for a retry. |
+| `RdpOperationUnit` | `result` | Result received from HD for the unit. |
+
+Request rows are kept per attempt, so earlier attempts' batches stay in the database after a retry.
+
+- Before the first publish, CW creates the requests of the attempt and links each unit to its request.
+- Each request is updated right after it is published (`published_at`, `publish_outcome`).
+- Each result message locks only its request. `received_at` is set when the first result for it arrives. HD sends one result message per batch; a repeated message (for example, after HD retries a publish) changes nothing, because its units already have a result.
+
+The **Operations** section of the RDP lists the requests of the latest attempt under **Show batches**, with a status derived from the request and its units:
+
+| Status | Rule |
+| --- | --- |
+| `Expired` | `expired_at` is set. |
+| `Not sent` | `publish_outcome` is `not_sent`. |
+| `Returned` | No unit of the batch is `PENDING`. |
+| `Not published yet` | The publish outcome is not recorded yet. |
+| `Awaiting results` | Published, and some units are still `PENDING`. |
+
+`result` for a unit:
+
+```json
+{"batch_id": "9b1d…", "received_at": "…", "status": "ok", "found": true, "match": ["AB123456", 0.0], "error": null}
+```
+
+When a result arrives, CW checks that its `batch_id` is a request of the current attempt and that every `individual_id` in it was sent in that request. Otherwise the result is rejected. Results for an expired request are ignored. Attempts started before requests were tracked have no requests and skip these checks.
 
 ---
 
@@ -131,10 +170,10 @@ On retry, `SUCCESS` units are preserved and unresolved units are reset to `PENDI
 | `correlation_id` | One ID per OCR attempt, derived from `operation.id` and `attempt`. |
 | `batch_id` | New UUID per transport batch. |
 | `batch_index` | Informational batch number. |
-| `batch_total` | Calculated before document preparation. |
+| `batch_total` | Number of batches planned for the attempt, after unavailable documents are removed. |
 | `individual_id` | Stable request/result identity. |
 
-`batch_total` may be larger than the number of published batches because unavailable documents can make a prepared batch empty. This does not affect completion.
+All documents are prepared before the first publish, so `batch_total` matches the number of batches CW publishes.
 
 ---
 
@@ -153,6 +192,22 @@ Because publisher confirms are not used, an `UNKNOWN` outcome cannot determine w
 If a publish failure leaves `PENDING` units, the operation remains `RUNNING` and may still receive results. If no `PENDING` units remain, the operation fails.
 
 Retrying the same event can also produce duplicate delivery; duplicate results are safe because already-`SUCCESS` units are ignored.
+
+---
+
+## Result timeout
+
+The `expire_stale_ocr_results` Celery task fails OCR work whose results did not arrive in time. Schedule it as a periodic task in Django Admin (**Periodic tasks**), for example every 5 minutes. The timeout is the `OCR_RESULT_TIMEOUT_MINUTES` Constance setting (default `60`, `0` disables it).
+
+For each `RUNNING` OCR operation whose attempt started before the deadline:
+
+- `PENDING` units of a request published before the deadline fail with `OCR result not received.` and the request's `batch_id`, and the request is marked expired;
+- if the publisher has stalled, `PENDING` units of a request that was never published fail with `OCR request was not published.` and the request's `batch_id`, and the request is marked expired. Units not linked to any request of the attempt fail with `OCR request was not published.`;
+- the operation is finalized from its units, so it fails once nothing is pending.
+
+The publisher counts as stalled when neither the attempt start nor its last heartbeat (`RdpOperation.heartbeat_at`) is after the deadline. The worker records a heartbeat before preparing each chunk of documents and before publishing each batch, so a long preparation (uploading images to HOPE storage) does not expire batches that are still to be sent. Before each chunk and each publish the worker also checks that its attempt is still current, so a manual restart stops the old worker, and it skips a batch that has already expired.
+
+The failed operation can then be retried; only the failed units are sent again.
 
 ---
 

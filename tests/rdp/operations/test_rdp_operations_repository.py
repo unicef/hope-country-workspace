@@ -437,11 +437,16 @@ def test_prepare_rdp_operation_units_for_retry(
 ) -> None:
     from testutils.factories import OcrRdpOperationUnitFactory
 
-    success = OcrRdpOperationUnitFactory(operation=running_ocr_operation, status=RdpOperationUnit.Status.SUCCESS)
+    success = OcrRdpOperationUnitFactory(
+        operation=running_ocr_operation,
+        status=RdpOperationUnit.Status.SUCCESS,
+        result={"found": True},
+    )
     retry = OcrRdpOperationUnitFactory(
         operation=running_ocr_operation,
         status=RdpOperationUnit.Status.FAILURE,
         error={"message": "old"},
+        result={"found": False},
     )
     original_config = retry.config.copy()
 
@@ -458,6 +463,8 @@ def test_prepare_rdp_operation_units_for_retry(
     assert success.status == RdpOperationUnit.Status.SUCCESS
     assert retry.status == retry_status
     assert retry.error == ({} if expected else {"message": "old"})
+    assert retry.result == ({} if expected else {"found": False})
+    assert success.result == {"found": True}
     assert retry.config == original_config
 
 

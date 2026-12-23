@@ -13,6 +13,7 @@ from .rdi import Rdi
 from .rdp import Rdp
 from .rdp_operation import RdpOperation
 from .rdp_operation_finding import RdpOperationFinding
+from .rdp_operation_request import RdpOperationRequest
 from .rdp_operation_unit import RdpOperationUnit
 from .role import UserRole
 from .sync import SyncLog
@@ -37,6 +38,7 @@ __all__ = [
     "Rdp",
     "RdpOperation",
     "RdpOperationFinding",
+    "RdpOperationRequest",
     "RdpOperationUnit",
     "SyncLog",
     "Transformer",
