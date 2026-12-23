@@ -201,9 +201,11 @@ The `expire_stale_ocr_results` Celery task fails OCR work whose results did not 
 
 For each `RUNNING` OCR operation whose attempt started before the deadline:
 
-- `PENDING` units of a request published before the deadline, or never recorded as published, fail with `OCR result not received.` and the request's `batch_id`, and the request is marked expired;
-- `PENDING` units not linked to a request of the attempt fail with `OCR request was not published.`;
+- `PENDING` units of a request published before the deadline fail with `OCR result not received.` and the request's `batch_id`, and the request is marked expired;
+- if the publisher has stalled, `PENDING` units of a request that was never published fail with `OCR request was not published.` and the request's `batch_id`, and the request is marked expired. Units not linked to any request of the attempt fail with `OCR request was not published.`;
 - the operation is finalized from its units, so it fails once nothing is pending.
+
+The publisher counts as stalled when neither the attempt start nor its last heartbeat (`RdpOperation.heartbeat_at`) is after the deadline. The worker records a heartbeat before preparing each chunk of documents and before publishing each batch, so a long preparation (uploading images to HOPE storage) does not expire batches that are still to be sent. Before each chunk and each publish the worker also checks that its attempt is still current, so a manual restart stops the old worker, and it skips a batch that has already expired.
 
 The failed operation can then be retried; only the failed units are sent again.
 

@@ -5,12 +5,13 @@ from itertools import batched
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Count, Max, Q
+from django.db.models import CharField, Count, Max, Q, Value
 from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast, JSONObject
 from django.utils import timezone
 
 from country_workspace.models import Rdp, RdpOperation, RdpOperationFinding, RdpOperationRequest, RdpOperationUnit
-from country_workspace.rdp.operations.repository import lock_current_rdp_operation
+from country_workspace.rdp.operations.repository import lock_current_rdp_operation, record_rdp_operation_heartbeat
 from country_workspace.stream import PublishOutcome
 
 from .constants import (
@@ -155,6 +156,18 @@ def create_ocr_requests(
     return requests
 
 
+def claim_ocr_request_for_publish(*, operation: RdpOperation, request_id: UUID) -> bool | None:
+    """Record a publisher heartbeat and return whether the request may still be published.
+
+    Returns ``None`` when the attempt is no longer current and ``False`` when the request already
+    expired, so its result would be ignored.
+    """
+    with transaction.atomic():
+        if record_rdp_operation_heartbeat(operation_id=operation.id, expected_attempt=operation.attempt) is None:
+            return None
+        return not RdpOperationRequest.objects.filter(pk=request_id, expired_at__isnull=False).exists()
+
+
 def record_ocr_request_published(*, request_id: UUID, outcome: str) -> None:
     """Record when and how one OCR request was published."""
     RdpOperationRequest.objects.filter(pk=request_id).update(
@@ -282,45 +295,58 @@ def qs_running_ocr_operations_started_before(*, deadline: datetime) -> list[RdpO
     )
 
 
+def _request_error(message: str) -> JSONObject:
+    """Build each unit's error with the ID of its own request, for use in a bulk update."""
+    return JSONObject(message=Value(message), batch_id=Cast("request_id", output_field=CharField()))
+
+
 def expire_stale_ocr_units(*, operation: RdpOperation, deadline: datetime) -> int:
     """Fail pending OCR units whose results did not arrive before the deadline.
 
-    A unit is stale when its request was published before the deadline (or never recorded as
-    published), or when it was not sent in any request of the current attempt. Stale requests are
-    marked expired so late results are ignored. Returns the number of failed units.
+    Pending units of a request published before the deadline fail as not received. Units whose
+    request was not published, or that are in no request of the current attempt, fail as not
+    published, but only once the publisher has stalled: neither the attempt start nor the last
+    publisher heartbeat is after the deadline. Stale requests are marked expired so late results are
+    ignored and the publisher skips them. Returns the number of failed units.
     """
     with transaction.atomic():
         current = lock_current_rdp_operation(operation_id=operation.id, expected_attempt=operation.attempt)
         if current is None or current.started_at is None or current.started_at >= deadline:
             return 0
+        last_progress = max(filter(None, (current.started_at, current.heartbeat_at)))
+        publisher_stalled = last_progress < deadline
 
         pending = RdpOperationUnit.objects.filter(operation_id=current.id, status=RdpOperationUnit.Status.PENDING)
-        stale_requests = list(
+        stale = Q(published_at__lt=deadline)
+        if publisher_stalled:
+            stale |= Q(published_at=None)
+        stale_request_ids = list(
             RdpOperationRequest.objects.select_for_update()
             .filter(operation_id=current.id, attempt=current.attempt, expired_at=None)
-            .filter(Q(published_at__lt=deadline) | Q(published_at=None))
-            .filter(pk__in=pending.values("request_id"))
-            .order_by("index")
+            .filter(stale, pk__in=pending.values("request_id"))
+            .values_list("pk", flat=True)
         )
 
         now = timezone.now()
-        failed = 0
-        for request in stale_requests:
-            failed += pending.filter(request_id=request.pk).update(
+        stale_units = pending.filter(request_id__in=stale_request_ids)
+        failed = stale_units.filter(request__published_at__isnull=False).update(
+            status=RdpOperationUnit.Status.FAILURE,
+            error=_request_error(OCR_RESULT_NOT_RECEIVED_MESSAGE),
+            last_modified=now,
+        )
+        failed += stale_units.filter(request__published_at=None).update(
+            status=RdpOperationUnit.Status.FAILURE,
+            error=_request_error(OCR_NOT_PUBLISHED_MESSAGE),
+            last_modified=now,
+        )
+        RdpOperationRequest.objects.filter(pk__in=stale_request_ids).update(expired_at=now, last_modified=now)
+
+        if publisher_stalled:
+            failed += pending.exclude(request__attempt=current.attempt).update(
                 status=RdpOperationUnit.Status.FAILURE,
-                error={"message": OCR_RESULT_NOT_RECEIVED_MESSAGE, "batch_id": str(request.pk)},
+                error={"message": OCR_NOT_PUBLISHED_MESSAGE},
                 last_modified=now,
             )
-        RdpOperationRequest.objects.filter(pk__in=[request.pk for request in stale_requests]).update(
-            expired_at=now,
-            last_modified=now,
-        )
-
-        failed += pending.exclude(request__attempt=current.attempt).update(
-            status=RdpOperationUnit.Status.FAILURE,
-            error={"message": OCR_NOT_PUBLISHED_MESSAGE},
-            last_modified=now,
-        )
 
     return failed
 
