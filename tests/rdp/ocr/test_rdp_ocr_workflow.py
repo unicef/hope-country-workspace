@@ -184,7 +184,6 @@ def test_run_ocr_batches_and_publishes(
             [{"individual_id": 3, "filename": "C.png", "pattern": "P3"}],
         ],
     )
-    mocker.patch.object(workflow, "lock_current_rdp_operation", return_value=running_ocr_operation)
     publish = mocker.patch.object(workflow, "publish", return_value=PublishOutcome.SUCCESS)
     finalize = mocker.patch.object(workflow, "finalize_rdp_operation_from_units")
 
@@ -231,7 +230,6 @@ def test_run_ocr_continues_after_unknown_publish_outcome(
             [{"individual_id": 2, "filename": "B.png", "pattern": "P2"}],
         ],
     )
-    mocker.patch.object(workflow, "lock_current_rdp_operation", return_value=running_ocr_operation)
     publish = mocker.patch.object(
         workflow,
         "publish",
@@ -264,7 +262,6 @@ def test_run_ocr_marks_not_sent_batch_failed(
         "_prepare_ocr_batch",
         return_value=[{"individual_id": 1, "filename": "A.png", "pattern": "P1"}],
     )
-    mocker.patch.object(workflow, "lock_current_rdp_operation", return_value=running_ocr_operation)
     mocker.patch.object(workflow, "publish", return_value=PublishOutcome.NOT_SENT)
     fail = mocker.patch.object(workflow, "fail_rdp_operation_units")
 
@@ -321,7 +318,7 @@ def test_run_ocr_stops_when_attempt_is_no_longer_current(
         "_prepare_ocr_batch",
         return_value=[{"individual_id": 1, "filename": "A.png", "pattern": "P1"}],
     )
-    mocker.patch.object(workflow, "lock_current_rdp_operation", return_value=None)
+    mocker.patch.object(workflow, "claim_ocr_request_for_publish", return_value=None)
     publish = mocker.patch.object(workflow, "publish")
     finalize = mocker.patch.object(workflow, "finalize_rdp_operation_from_units")
 

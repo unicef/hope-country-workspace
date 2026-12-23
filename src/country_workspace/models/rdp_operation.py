@@ -87,6 +87,12 @@ class RdpOperation(BaseModel):
         editable=False,
         help_text=_("Date and time when the current execution attempt finished."),
     )
+    heartbeat_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=_("Date and time when the worker last reported progress on the current execution attempt."),
+    )
 
     class Meta:
         constraints = [

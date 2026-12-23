@@ -353,6 +353,22 @@ def lock_current_rdp_operation(*, operation_id: UUID, expected_attempt: int) -> 
     return operation
 
 
+def record_rdp_operation_heartbeat(*, operation_id: UUID, expected_attempt: int) -> RdpOperation | None:
+    """Lock the operation, record that its worker is making progress, and return it.
+
+    Returns ``None`` without recording anything when the attempt is no longer current. Call it
+    inside a transaction to keep the operation locked for the work that follows.
+    """
+    with transaction.atomic():
+        if (
+            operation := lock_current_rdp_operation(operation_id=operation_id, expected_attempt=expected_attempt)
+        ) is None:
+            return None
+        operation.heartbeat_at = timezone.now()
+        RdpOperation.objects.filter(pk=operation.pk).update(heartbeat_at=operation.heartbeat_at)
+    return operation
+
+
 def pending_rdp_operation_units(*, operation_id: UUID) -> QuerySet[RdpOperationUnit]:
     """Return pending operation units with their individuals."""
     return (

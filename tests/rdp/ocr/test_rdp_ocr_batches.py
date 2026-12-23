@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from pytest_mock import MockerFixture
 
@@ -207,7 +209,7 @@ def test_expire_stale_ocr_units(started_ocr_operation: RdpOperation) -> None:
     assert stale.error == {"message": OCR_RESULT_NOT_RECEIVED_MESSAGE, "batch_id": str(requests["stale"].pk)}
     assert stale_done.status == RdpOperationUnit.Status.SUCCESS
     assert unpublished.error == {
-        "message": OCR_RESULT_NOT_RECEIVED_MESSAGE,
+        "message": OCR_NOT_PUBLISHED_MESSAGE,
         "batch_id": str(requests["unpublished"].pk),
     }
     assert fresh.status == RdpOperationUnit.Status.PENDING
@@ -219,6 +221,55 @@ def test_expire_stale_ocr_units(started_ocr_operation: RdpOperation) -> None:
     assert requests["stale"].expired_at is not None
     assert requests["unpublished"].expired_at is not None
     assert requests["fresh"].expired_at is None
+
+
+def test_expire_stale_ocr_units_waits_for_active_publisher(started_ocr_operation: RdpOperation) -> None:
+    stale, unpublished, unassigned = _units(started_ocr_operation, 3)
+    requests = _plan(started_ocr_operation, {"stale": [stale], "unpublished": [unpublished]})
+    now = timezone.now()
+    _publish(requests, {"stale": (now - timedelta(hours=1), PublishOutcome.SUCCESS)})
+    RdpOperation.objects.filter(pk=started_ocr_operation.pk).update(heartbeat_at=now)
+
+    assert repository.expire_stale_ocr_units(operation=started_ocr_operation, deadline=now - timedelta(minutes=30)) == 1
+
+    for unit in (stale, unpublished, unassigned):
+        unit.refresh_from_db()
+    assert stale.status == RdpOperationUnit.Status.FAILURE
+    assert unpublished.status == RdpOperationUnit.Status.PENDING
+    assert unassigned.status == RdpOperationUnit.Status.PENDING
+    requests["unpublished"].refresh_from_db()
+    assert requests["unpublished"].expired_at is None
+
+
+def test_expire_stale_ocr_units_ignores_heartbeat_of_previous_attempt(started_ocr_operation: RdpOperation) -> None:
+    (unassigned,) = _units(started_ocr_operation, 1)
+    RdpOperation.objects.filter(pk=started_ocr_operation.pk).update(
+        heartbeat_at=started_ocr_operation.started_at - timedelta(hours=1)
+    )
+
+    deadline = timezone.now() - timedelta(minutes=30)
+    assert repository.expire_stale_ocr_units(operation=started_ocr_operation, deadline=deadline) == 1
+
+    unassigned.refresh_from_db()
+    assert unassigned.error == {"message": OCR_NOT_PUBLISHED_MESSAGE}
+
+
+def test_expire_stale_ocr_units_updates_units_in_bulk(started_ocr_operation: RdpOperation) -> None:
+    units = _units(started_ocr_operation, 6)
+    requests = _plan(started_ocr_operation, {str(index): [unit] for index, unit in enumerate(units)})
+    published_at = timezone.now() - timedelta(hours=1)
+    _publish(requests, dict.fromkeys(list(requests)[:4], (published_at, PublishOutcome.SUCCESS)))
+
+    with CaptureQueriesContext(connection) as queries:
+        failed = repository.expire_stale_ocr_units(operation=started_ocr_operation, deadline=timezone.now())
+
+    assert failed == 6
+    unit_table = RdpOperationUnit._meta.db_table
+    unit_updates = [query for query in queries if query["sql"].startswith(f'UPDATE "{unit_table}"')]
+    assert len(unit_updates) == 3  # not received, not published, and units in no request
+    for name, unit in zip(requests, units, strict=True):
+        unit.refresh_from_db()
+        assert unit.error["batch_id"] == str(requests[name].pk)
 
 
 def test_expire_stale_ocr_units_fails_units_of_previous_attempt(started_ocr_operation: RdpOperation) -> None:
@@ -394,6 +445,62 @@ def test_run_ocr_records_each_publish_before_the_next(
     with pytest.raises(RuntimeError, match="boom"):
         workflow.run_ocr(running_ocr_operation)
 
+    assert list(running_ocr_operation.requests.order_by("index").values_list("index", "publish_outcome")) == [
+        (1, PublishOutcome.SUCCESS.value),
+        (2, None),
+    ]
+
+
+def _build_document(unit: RdpOperationUnit) -> dict[str, object]:
+    return {"individual_id": unit.individual_id, "filename": "A.png", "pattern": "P"}
+
+
+def test_run_ocr_records_heartbeat(running_ocr_operation: RdpOperation, mocker: MockerFixture) -> None:
+    _units(running_ocr_operation, 1)
+    mocker.patch.object(workflow, "build_ocr_document_request", side_effect=_build_document)
+    mocker.patch.object(workflow, "publish", return_value=PublishOutcome.SUCCESS)
+
+    workflow.run_ocr(running_ocr_operation)
+
+    running_ocr_operation.refresh_from_db()
+    assert running_ocr_operation.heartbeat_at is not None
+
+
+def test_run_ocr_stops_preparing_when_attempt_is_restarted(
+    running_ocr_operation: RdpOperation,
+    mocker: MockerFixture,
+) -> None:
+    _units(running_ocr_operation, 3)
+    mocker.patch.object(workflow, "OCR_BATCH_SIZE", 1)
+
+    def build_and_restart(unit: RdpOperationUnit) -> dict[str, object]:
+        RdpOperation.objects.filter(pk=running_ocr_operation.pk).update(attempt=running_ocr_operation.attempt + 1)
+        return _build_document(unit)
+
+    build = mocker.patch.object(workflow, "build_ocr_document_request", side_effect=build_and_restart)
+    publish = mocker.patch.object(workflow, "publish")
+
+    workflow.run_ocr(running_ocr_operation)
+
+    build.assert_called_once()
+    publish.assert_not_called()
+    assert not running_ocr_operation.requests.exists()
+
+
+def test_run_ocr_skips_expired_batch(running_ocr_operation: RdpOperation, mocker: MockerFixture) -> None:
+    _units(running_ocr_operation, 2)
+    mocker.patch.object(workflow, "OCR_BATCH_SIZE", 1)
+    mocker.patch.object(workflow, "build_ocr_document_request", side_effect=_build_document)
+
+    def publish_and_expire_next(_routing_key: str, payload: dict[str, object]) -> PublishOutcome:
+        running_ocr_operation.requests.exclude(pk=payload["batch_id"]).update(expired_at=timezone.now())
+        return PublishOutcome.SUCCESS
+
+    publish = mocker.patch.object(workflow, "publish", side_effect=publish_and_expire_next)
+
+    workflow.run_ocr(running_ocr_operation)
+
+    publish.assert_called_once()
     assert list(running_ocr_operation.requests.order_by("index").values_list("index", "publish_outcome")) == [
         (1, PublishOutcome.SUCCESS.value),
         (2, None),
