@@ -81,7 +81,9 @@ class AdminLevelChoice(ChildFieldMixin, forms.ChoiceField):
             raise ValidationError("Not valid child for selected parent")
 
     def validate(self, value: Any) -> None:
-        super().validate(value)
+        # Call ChoiceField.validate explicitly: super() resolves to the abstract
+        # ChildFieldMixin.validate (a no-op), which would skip the required and choices checks.
+        forms.ChoiceField.validate(self, value)
 
     def get_choices_for_parent_value(
         self, parent_value: int | None, only_codes: bool = False

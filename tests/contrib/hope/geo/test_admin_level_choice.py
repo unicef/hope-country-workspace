@@ -8,7 +8,16 @@ from country_workspace.cache.manager import cache_manager
 from country_workspace.contrib.hope.geo import Admin1Choice, Admin2Choice
 from country_workspace.models import Country, Office, Area
 
-from tests.extras.testutils.factories import CountryFactory, AreaTypeFactory, AreaFactory, OfficeFactory
+from tests.extras.testutils.factories import (
+    AreaFactory,
+    AreaTypeFactory,
+    CountryFactory,
+    DataCheckerFactory,
+    FieldDefinitionFactory,
+    FieldsetFactory,
+    FlexFieldFactory,
+    OfficeFactory,
+)
 
 
 @pytest.fixture
@@ -47,8 +56,8 @@ def areas(office: Office) -> None:
 
 
 def test_admin_level_choice_validate_with_parent_ok_and_bad(office: Office, areas: list[Area]) -> None:
-    f1 = Admin1Choice()
-    f2 = Admin2Choice()
+    f1 = Admin1Choice(required=False)
+    f2 = Admin2Choice(required=False)
 
     # valid
     f1.validate_with_parent(office.pk, "AAA11")
@@ -109,3 +118,45 @@ def test_admin_level_choice_cache_hit_level1(office: Office, mocker: MockerFixtu
     f1 = Admin1Choice()
     assert f1.get_choices_for_parent_value(office.pk, only_codes=True) == ["AAA11", "BBB12"]
     spy_store.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("field_class", "valid_code", "invalid_codes"),
+    [
+        (Admin1Choice, "AAA11", ["BAD", "AAA21"]),
+        (Admin2Choice, "AAA21", ["BAD", "AAA11", "BBB12"]),
+    ],
+)
+def test_admin_level_choice_validate_rejects_codes_not_in_choices(
+    office: Office, areas: list[Area], field_class: type[Admin1Choice], valid_code: str, invalid_codes: list[str]
+) -> None:
+    field = field_class(required=False)
+
+    field.validate(valid_code)
+    field.validate("")
+    for code in invalid_codes:
+        with pytest.raises(ValidationError, match="Select a valid choice"):
+            field.validate(code)
+
+
+def test_admin_level_choice_validate_required(office: Office, areas: list[Area]) -> None:
+    field = Admin2Choice(required=True)
+
+    with pytest.raises(ValidationError, match="required"):
+        field.validate("")
+
+
+def test_admin_level_choice_datachecker_reports_invalid_code(office: Office, areas: list[Area]) -> None:
+    fs = FieldsetFactory()
+    for name, field_type in (("admin1", Admin1Choice), ("admin2", Admin2Choice)):
+        FlexFieldFactory(
+            fieldset=fs,
+            name=name,
+            definition=FieldDefinitionFactory(name=f"issue566-{name}", field_type=field_type),
+        )
+    dc = DataCheckerFactory()
+    dc.fieldsets.add(fs)
+
+    assert dc.validate([{"admin1": "AAA11", "admin2": "AAA21"}]) == {}
+    errors = dc.validate([{"admin1": "AAA11", "admin2": "HT0110"}])
+    assert list(errors[1]) == ["admin2"]
