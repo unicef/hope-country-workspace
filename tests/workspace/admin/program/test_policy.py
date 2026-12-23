@@ -23,21 +23,22 @@ def test_cleanup_blocks_even_columns() -> None:
     assert "cleanup" in (check.reason or "")
 
 
-@pytest.mark.parametrize("action", [import_from_rdi, reprocess_batch])
-def test_import_blocks_defaults_and_validation_but_allows_columns(action, django_assert_num_queries) -> None:
+@pytest.mark.parametrize("action", [import_from_rdi, reprocess_batch, export_bulk_update_template])
+def test_pending_job_allows_only_columns(action, django_assert_num_queries) -> None:
     job = AsyncJobFactory(action=fqn(action), curr_async_result_id="queued")
     policy = ProgramConfigurationPolicy(job.program)
 
     with django_assert_num_queries(0):
         assert policy.check({ChangeKind.COLUMNS}).allowed
     with django_assert_num_queries(1):
-        check = policy.check({ChangeKind.COLUMNS, ChangeKind.DEFAULTS})
+        check = policy.check({ChangeKind.COLUMNS, ChangeKind.FIELD_SETTINGS})
     assert not check.allowed
     assert check.blocking_job_id == job.pk
+    assert not policy.check({ChangeKind.FIELD_SETTINGS}).allowed
     assert not policy.check({ChangeKind.VALIDATION}).allowed
 
 
-def test_validation_job_only_blocks_validation_for_the_current_run() -> None:
+def test_only_the_current_job_run_blocks_changes() -> None:
     job = AsyncJobFactory(action=fqn(validate_queryset), curr_async_result_id="first")
     policy = ProgramConfigurationPolicy(job.program)
     TaskResult.objects.create(task_id="first", status="SUCCESS")
@@ -46,20 +47,20 @@ def test_validation_job_only_blocks_validation_for_the_current_run() -> None:
     job.curr_async_result_id = "second"
     job.save(update_fields=["curr_async_result_id"])
 
-    assert policy.check({ChangeKind.DEFAULTS}).allowed
+    assert not policy.check({ChangeKind.FIELD_SETTINGS}).allowed
     assert not policy.check({ChangeKind.VALIDATION}).allowed
 
 
 def test_rdp_creation_and_unfinished_rdp_block_mixed_changes() -> None:
     job = AsyncJobFactory(action=fqn(create_rdp_core), curr_async_result_id="creating")
     policy = ProgramConfigurationPolicy(job.program)
-    kinds = {ChangeKind.DEFAULTS, ChangeKind.VALIDATION}
+    kinds = {ChangeKind.FIELD_SETTINGS, ChangeKind.VALIDATION}
     assert policy.check(kinds).blocking_job_id == job.pk
 
     rdp = RdpFactory(program=job.program, status=Rdp.PushStatus.FAILURE)
     TaskResult.objects.create(task_id=job.curr_async_result_id, status="SUCCESS")
 
-    assert policy.check({ChangeKind.COLUMNS, ChangeKind.DEFAULTS}).allowed
+    assert policy.check({ChangeKind.COLUMNS, ChangeKind.FIELD_SETTINGS}).allowed
     check = policy.check(kinds)
     assert not check.allowed
     assert "RDP" in (check.reason or "")
@@ -69,8 +70,8 @@ def test_rdp_creation_and_unfinished_rdp_block_mixed_changes() -> None:
     assert policy.check(kinds).allowed
 
 
-def test_unrelated_jobs_do_not_block_changes() -> None:
-    export = AsyncJobFactory(action=fqn(export_bulk_update_template), curr_async_result_id="export")
-    AsyncJobFactory(action=fqn(import_from_rdi), curr_async_result_id="other-program")
+def test_job_in_another_programme_does_not_block_changes() -> None:
+    program = ProgramFactory()
+    AsyncJobFactory(program__country_office=program.country_office, curr_async_result_id="other-program")
 
-    assert ProgramConfigurationPolicy(export.program).check(set(ChangeKind)).allowed
+    assert ProgramConfigurationPolicy(program).check(set(ChangeKind)).allowed

@@ -1,0 +1,34 @@
+{% load i18n %}
+{% if name == form.default_input.name %}
+    {{ form.default_input.errors }}
+    <label class="sr-only" for="{{ form.default_input.id_for_label }}">
+        {% blocktranslate %}Default for {{ name }}{% endblocktranslate %}
+    </label>
+    {{ form.default_input }}
+    <button type="submit" name="action" value="apply_defaults" class="btn-text btn-small">
+        {% translate "Apply" %}
+    </button>
+    <button type="submit" name="action" value="cancel_defaults" class="btn-text btn-small px-1">
+        {% translate "Cancel edit" %}
+    </button>
+{% elif name in form.table.defaults %}
+    {% if field.can_default and not form.editor %}
+        <button type="submit" name="action" value="edit_default:{{ name }}" class="font-medium text-[var(--link-fg)] hover:underline">
+            <span class="sr-only">{% blocktranslate %}Edit default for {{ name }}{% endblocktranslate %}</span>
+            {{ field.default_display }}
+        </button>
+    {% else %}
+        {{ field.default_display }}
+    {% endif %}
+    {% if not form.editor %}
+        <button type="submit" name="action" value="clear_default:{{ name }}" class="btn-text btn-small">
+            {% translate "Clear" %}<span class="sr-only"> {{ name }}</span>
+        </button>
+    {% endif %}
+{% elif field.can_default and not form.editor %}
+    <button type="submit" name="action" value="edit_default:{{ name }}" class="btn-text btn-small">
+        {% translate "Set" %}<span class="sr-only"> {{ name }}</span>
+    </button>
+{% else %}
+    —
+{% endif %}

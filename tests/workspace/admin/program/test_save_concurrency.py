@@ -9,7 +9,7 @@ from testutils.factories import DataCheckerFactory, ProgramFactory
 
 from country_workspace.models.program import BeneficiaryScope
 from country_workspace.workspaces.admin.program.draft import new_draft
-from country_workspace.workspaces.admin.program.save import prepare_review, save_configuration, suggested_names
+from country_workspace.workspaces.admin.program.save import prepare_review, save_configuration
 
 
 @pytest.mark.django_db(transaction=True)
@@ -22,8 +22,7 @@ def test_shared_checker_requires_new_review_after_concurrent_copy() -> None:
         draft["beneficiaries"][BeneficiaryScope.INDIVIDUAL] = {"fields": {"email": {"label": program.name}}}
         changes = prepare_review(program, draft)
         assert changes.beneficiaries[BeneficiaryScope.INDIVIDUAL].action == "copy"
-        names = suggested_names(program, changes)
-        return program, draft, draft["review"]["id"], {k: f"{v} {program.pk}" for k, v in names.items()}
+        return program, draft, draft["review"]["id"]
 
     first_args, second_args = review(first), review(second)
 

@@ -27,18 +27,22 @@ from .draft import (
     alien_fields,
     check_fields,
     check_settings,
+    custom_fieldsets,
     field_edit,
     normalize_alien_fields,
-    set_default,
 )
-from .policy import ChangeKind
-from .validation import field_names, validate_defaults, validate_structure
+from .labels import beneficiary_label
+from .policy import ChangeKind, settings_change_kinds
+from .validation import field_names, supports_default, validate_defaults, validate_structure
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from .draft import Members, NewField
+    from .policy import ConfigurationCheck
 
 
-STANDARD_CHECKERS = {constants.HOUSEHOLD_CHECKER_NAME, constants.INDIVIDUAL_CHECKER_NAME, constants.PEOPLE_CHECKER_NAME}
+BUILTIN_CHECKER_NAMES = {name for _, name in constants.CHECKER_DEFAULTS.values()}
 GROUPS = {constants.DOCUMENT_FIELDSET_NAME, constants.ACCOUNT_FIELDSET_NAME}
 TEMPLATES = GROUPS | {
     constants.HOUSEHOLD_FIELDSET_NAME,
@@ -56,13 +60,17 @@ class FieldsetChange:
     fields: dict[str, FieldEdit] = field(default_factory=dict)
     new_fields: list[FlexField] = field(default_factory=list)
     source_fields: dict[str, FlexField] = field(default_factory=dict, repr=False)
+    new_name: str = ""
 
 
 @dataclass
 class BeneficiaryChanges:
     current: DataChecker | None
     checker: DataChecker
+    is_standard: bool = False
     action: Literal["keep", "assign", "update", "copy"] = "keep"
+    new_checker_name: str = ""
+    custom_member: DataCheckerFieldset | None = None
     fieldsets: list[FieldsetChange] = field(default_factory=list)
     reused_members: list[DataCheckerFieldset] = field(default_factory=list, repr=False)
     removed_fields: set[str] = field(default_factory=set)
@@ -74,17 +82,18 @@ class BeneficiaryChanges:
     columns: list[str] | None = None
     set_defaults: dict[str, Any] = field(default_factory=dict)
     clear_defaults: set[str] = field(default_factory=set)
+    default_errors: dict[str, list[str]] = field(default_factory=dict)
     alien_fields: list[str] | None = None
 
     @property
     def kinds(self) -> set[ChangeKind]:
         kinds = set()
-        if self.action != "keep" or self.alien_fields is not None:
+        if self.action != "keep":
             kinds.add(ChangeKind.VALIDATION)
         if self.columns is not None:
             kinds.add(ChangeKind.COLUMNS)
-        if self.set_defaults or self.clear_defaults:
-            kinds.add(ChangeKind.DEFAULTS)
+        if self.set_defaults or self.clear_defaults or self.alien_fields is not None:
+            kinds.add(ChangeKind.FIELD_SETTINGS)
         return kinds
 
 
@@ -93,18 +102,24 @@ class ProgramConfigurationChanges:
     settings: SettingsEdit
     beneficiaries: dict[BeneficiaryScope, BeneficiaryChanges] = field(default_factory=dict)
     risks: dict[str, bool] = field(default_factory=dict)
+    blocker: "ConfigurationCheck | None" = None
+
+    @property
+    def has_default_errors(self) -> bool:
+        return any(change.default_errors for change in self.beneficiaries.values())
 
     @property
     def kinds(self) -> set[ChangeKind]:
-        kinds = {ChangeKind.VALIDATION} if self.settings else set()
+        kinds = settings_change_kinds(self.settings)
         for change in self.beneficiaries.values():
             kinds.update(change.kinds)
         return kinds
 
 
-def can_modify_checker_in_place(program: Program, checker: DataChecker) -> bool:
-    if checker.name in STANDARD_CHECKERS:
+def can_modify_checker_in_place(program: Program, change: BeneficiaryChanges) -> bool:
+    if change.is_standard:
         return False
+    checker = change.checker
     if (program.household_checker_id, program.individual_checker_id).count(checker.pk) != 1:
         return False
     return (
@@ -142,11 +157,7 @@ def _members(checker: DataChecker, step: BeneficiaryDraft) -> "Members":
         order = members[-1].order + 1 if members else 0
         for i, item in enumerate(added):
             if item["fieldset_id"] not in templates:
-                raise ValidationError(
-                    _("The selected document or account fieldset is unavailable."),
-                    code="stale",
-                    params={"step": BeneficiaryScope.INDIVIDUAL},
-                )
+                raise ValidationError(_("The selected document or account fieldset is unavailable."), code="stale")
             members.append(
                 DataCheckerFieldset(
                     checker=checker,
@@ -163,30 +174,13 @@ def _members(checker: DataChecker, step: BeneficiaryDraft) -> "Members":
     return [(m, fields[m.fieldset_id]) for m in members]
 
 
-def field_targets(members: "Members") -> dict[int | None, DataCheckerFieldset]:
-    return {m.pk: m for m, _fields in members if m.pk and not m.prefix and m.fieldset.name not in GROUPS}
-
-
-def _add_fields(
-    checker: DataChecker,
-    step: BeneficiaryDraft,
-    members: "Members",
-    definitions: dict[int, FieldDefinition],
-) -> dict[int | None, list[FlexField]]:
-    targets = field_targets(members)
-    additions: dict[int | None, list[FlexField]] = {}
-    for name, spec in step.get("new_fields", {}).items():
-        pk = spec["member_id"]
-        if pk is None and pk not in targets:
-            targets[pk] = DataCheckerFieldset(
-                checker=checker, fieldset=Fieldset(), order=members[-1][0].order + 1 if members else 0
-            )
-            members.append((targets[pk], []))
-        if pk not in targets:
-            raise ValidationError(_("This fieldset cannot accept new fields."))
-        new = _new_field(name, spec, definitions[spec["definition_id"]], targets[pk].fieldset)
-        additions.setdefault(pk, []).append(new)
-    return additions
+def _custom_member(members: "Members", fieldset_id: int | None) -> DataCheckerFieldset | None:
+    if type(fieldset_id) is not int:
+        return None
+    for member, _fields in members:
+        if member.fieldset_id == fieldset_id and not member.prefix and member.fieldset.name not in TEMPLATES:
+            return member
+    return None
 
 
 def _plan_fields(
@@ -199,7 +193,6 @@ def _plan_fields(
     edits = step.get("fields", {}).copy()
     active = []
     reserved: set[str] = set()
-    additions = _add_fields(change.checker, step, members, definitions)
     for member, fields in members:
         names = field_names(member, fields)
         source = {names[f.name]: f for f in fields}
@@ -217,7 +210,12 @@ def _plan_fields(
                     raise ValidationError(_("Document and account fields cannot be modified."))
                 updates[name] = edit
                 inherited |= f.fieldset_id != member.fieldset_id
-        added = additions.get(member.pk, []) if not grouped else []
+        added = []
+        if change.custom_member is not None and member is change.custom_member:
+            added = [
+                _new_field(name, spec, definitions[spec["definition_id"]], member.fieldset)
+                for name, spec in step.get("new_fields", {}).items()
+            ]
         active.append((member, fields + added))
         if not member.pk:
             change.fieldsets.append(
@@ -237,22 +235,37 @@ def _defaults(
     step: BeneficiaryDraft,
     fields: dict[str, FlexField],
     original: dict[str, Any],
+    office_id: int,
 ) -> None:
-    changes: BeneficiaryDraft = {}
-    for name, value in step.get("set_defaults", {}).items():
-        if name in fields:
-            set_default(changes, original, name, value)
-    change.set_defaults = changes.get("set_defaults", {})
-    cleared = set(step.get("clear_defaults", [])) | set(changes.get("clear_defaults", []))
+    change.set_defaults = {name: value for name, value in step.get("set_defaults", {}).items() if name in fields}
+    cleared = set(step.get("clear_defaults", []))
     change.clear_defaults = original.keys() & (change.removed_fields | (cleared & fields.keys()))
-    affected = {name for item in change.fieldsets for name in item.fields}
-    affected.update(field.name for item in change.fieldsets for field in item.new_fields)
-    affected.update(name for item in change.fieldsets if item.action == "reuse" for name in item.source_fields)
+
+    required_overrides = {
+        name: edit["required"] for item in change.fieldsets for name, edit in item.fields.items() if "required" in edit
+    }
     if change.current != change.checker:
-        affected = original.keys() & fields.keys()
-    carried = {n: original[n] for n in (affected & original.keys()) - change.clear_defaults}
-    validate_defaults(fields, carried | change.set_defaults, set(change.set_defaults))
-    change.default_fields = {n: fields[n] for n in (original.keys() | change.set_defaults.keys()) & fields.keys()}
+        incoming = set(fields)
+    else:
+        incoming = {field.name for item in change.fieldsets for field in item.new_fields}
+        incoming.update(name for item in change.fieldsets if item.action == "reuse" for name in item.source_fields)
+
+    carried = {}
+    affected = original.keys() & (incoming | required_overrides.keys())
+    for name in affected - change.clear_defaults:
+        field = fields[name]
+        if supports_default(field):
+            carried[name] = original[name]
+        elif name in incoming:
+            previous = change.previous_fields.get(name)
+            if previous is None or previous.definition.field_type != field.definition.field_type:
+                change.clear_defaults.add(name)
+                change.default_fields[name] = field
+    change.default_errors = validate_defaults(
+        fields, carried | change.set_defaults, required_overrides, office_id, incoming=incoming
+    )
+    for name in change.set_defaults:
+        change.default_fields[name] = fields[name]
 
 
 def standard_columns(program: Program, scope: BeneficiaryScope, original: list[str]) -> list[str]:
@@ -277,11 +290,13 @@ def _dependent_settings(
     columns = [c for c in original if c not in removed and selected.get(c, True)]
     columns += [c for c in available if c not in original and selected.get(c)]
     if not set(columns).intersection(available):
-        raise ValidationError(_("Select at least one column for %(scope)s."), params={"scope": scope})
+        raise ValidationError(
+            _("Select at least one column for %(scope)s."), params={"scope": beneficiary_label(program, scope)}
+        )
     if columns != original:
         change.columns = columns
 
-    _defaults(change, step, fields, program.get_default_fields_for(model))
+    _defaults(change, step, fields, program.get_default_fields_for(model), program.country_office_id)
     original_aliens = alien_fields(program, scope)
     names = normalize_alien_fields(step.get("alien_fields", original_aliens))
     if names != original_aliens:
@@ -299,37 +314,54 @@ def prepare_fields(
     if "checker_id" in step:
         checker = next((c for c in (current, standard) if c and c.pk == step["checker_id"]), None)
     if checker is None:
-        raise ValidationError(_("No available DataChecker for %(scope)s."), params={"scope": scope})
+        raise ValidationError(
+            _("No available DataChecker for %(scope)s."), params={"scope": beneficiary_label(program, scope)}
+        )
     if scope == BeneficiaryScope.HOUSEHOLD and (step.get("added_fieldsets") or step.get("removed_fieldsets")):
-        raise ValidationError(_("Documents and accounts are only available for individuals and people."))
+        raise ValidationError(
+            _("Documents and accounts are only available on the %(step)s step."),
+            params={"step": beneficiary_label(program, BeneficiaryScope.INDIVIDUAL)},
+        )
 
     members = _members(checker, step)
     definitions = check_fields(program, draft, scope, checker, members)
-    change = BeneficiaryChanges(current, checker)
+    custom = _custom_member(members, custom_fieldsets(program).get(scope))
+    if custom is None and step.get("new_fields"):
+        order = members[-1][0].order + 1 if members else 0
+        custom = DataCheckerFieldset(checker=checker, fieldset=Fieldset(), order=order)
+        members.append((custom, []))
+    change = BeneficiaryChanges(current, checker, custom_member=custom)
     return change, _plan_fields(change, step, members, definitions)
 
 
 def _beneficiary_changes(
-    program: Program, draft: ProgramConfigurationDraft, scope: BeneficiaryScope, standard: DataChecker | None
+    program: Program,
+    draft: ProgramConfigurationDraft,
+    scope: BeneficiaryScope,
+    standard: DataChecker | None,
+    default_ids: set[int],
 ) -> BeneficiaryChanges:
     change, members = prepare_fields(program, draft, scope, standard)
     fields = validate_structure(members, change.removed_fields)
     current, checker = change.current, change.checker
+    change.is_standard = checker.name in BUILTIN_CHECKER_NAMES or checker.pk in default_ids
     change.removed_from_base = change.removed_fields
-    removed = {n: f for item in change.fieldsets if item.action == "remove" for n, f in item.source_fields.items()}
     if current != checker:
         change.action = "assign"
         original = _members(current, {}) if current else []
-        edited = {name for item in change.fieldsets for name in item.fields}
-        removed = {}
+        previous = {}
         for member, source in original:
             names = field_names(member, source)
-            removed.update({names[f.name]: f for f in source if names[f.name] not in fields})
-            change.previous_fields.update({names[f.name]: f for f in source if names[f.name] in edited})
-        change.removed_fields = set(removed)
-    change.removed_images = {name for name, f in removed.items() if f.is_file}
+            previous.update({names[f.name]: f for f in source})
+        change.removed_fields = previous.keys() - fields.keys()
+        change.previous_fields = previous
+    else:
+        previous = {n: f for item in change.fieldsets if item.action == "remove" for n, f in item.source_fields.items()}
+    change.removed_images = {
+        name for name, f in previous.items() if f.is_file and (name not in fields or not fields[name].is_file)
+    }
     if change.fieldsets:
-        change.action = "update" if can_modify_checker_in_place(program, checker) else "copy"
+        change.action = "update" if can_modify_checker_in_place(program, change) else "copy"
         if change.action == "copy":
             touched = {item.member.pk for item in change.fieldsets}
             change.reused_members = [m for m, _fields in members if m.pk and m.pk not in touched]
@@ -337,11 +369,16 @@ def _beneficiary_changes(
             if item.action == "update" and (change.action == "copy" or not can_modify_fieldset_in_place(item.member)):
                 item.action = "copy"
     _dependent_settings(program, scope, draft["beneficiaries"].get(scope, {}), change, fields)
+    if current == checker:
+        change.previous_fields = {name: fields.get(name) or previous[name] for name in change.clear_defaults}
     return change
 
 
-def standard_checkers_for(program: Program) -> dict[BeneficiaryScope, DataChecker | None]:
-    standards = get_default_checkers()
+def standard_checkers_for(
+    program: Program, standards: "Mapping[str, DataChecker | None] | None" = None
+) -> dict[BeneficiaryScope, DataChecker | None]:
+    if standards is None:
+        standards = get_default_checkers()
     if program.is_social_worker_program:
         return {BeneficiaryScope.INDIVIDUAL: standards["ppl"]}
     return {BeneficiaryScope.HOUSEHOLD: standards["hh"], BeneficiaryScope.INDIVIDUAL: standards["ind"]}
@@ -350,11 +387,14 @@ def standard_checkers_for(program: Program) -> dict[BeneficiaryScope, DataChecke
 def build_configuration_changes(program: Program, draft: ProgramConfigurationDraft) -> ProgramConfigurationChanges:
     """Calculate the Review and Save decisions on fresh objects, without writing to the database."""
     result = ProgramConfigurationChanges(check_settings(program, draft))
-    standards = standard_checkers_for(program)
+    defaults = get_default_checkers()
+    # A default is protected even if the programme uses it in a different role.
+    default_ids = {checker.pk for checker in defaults.values() if checker}
+    standards = standard_checkers_for(program, defaults)
     if draft["beneficiaries"].keys() - standards.keys():
         raise ValidationError(_("The selected beneficiary type is unavailable."))
     for scope, standard in standards.items():
-        change = _beneficiary_changes(program, draft, scope, standard)
+        change = _beneficiary_changes(program, draft, scope, standard, default_ids)
         if change.kinds:
             result.beneficiaries[scope] = change
     return result

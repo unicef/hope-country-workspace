@@ -15,6 +15,8 @@ from strategy_field.utils import fqn  # type: ignore[import-untyped]
 from country_workspace.models import Household, Individual
 from country_workspace.models.program import BeneficiaryScope
 
+from .labels import beneficiary_label
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -42,7 +44,6 @@ class FieldEdit(TypedDict, total=False):
 
 class NewField(TypedDict):
     definition_id: int
-    member_id: int | None  # None targets the new Custom fieldset.
     label: str
     required: bool
 
@@ -69,12 +70,10 @@ class Review(TypedDict):
     checksum: str
     locks: dict[str, list[int]]
     mappings: NotRequired[dict[str, str]]
-    names: NotRequired[list[str]]
 
 
 class ProgramConfigurationDraft(TypedDict):
     review: NotRequired[Review]
-    names: NotRequired[dict[str, str]]
     copies: NotRequired[dict[str, str]]
     version: str
     checksums: dict[str, str]
@@ -102,47 +101,51 @@ def select_checker(
     initial_id: int,
     selected_id: int,
     *,
-    confirmed: bool = False,
-) -> None:
-    """initial_id is the current checker or its standard fallback if unassigned."""
+    defaults: dict[str, Any] | None = None,
+) -> list[str]:
+    """Switch the candidate draft and report edits that need confirmation before committing it to the session."""
     step = draft["beneficiaries"].get(scope, {})
     if step.get("checker_id", initial_id) == selected_id:
-        return
-    if not confirmed and any(value for key, value in step.items() if key not in {"checker_id", "alien_fields"}):
-        raise ValidationError(_("Confirm discarding the edits for this DataChecker."), code="confirm_checker")
-    replacement: BeneficiaryDraft = {}
-    if selected_id != initial_id:
+        return []
+
+    replacement = step.copy()
+    if selected_id == initial_id:
+        replacement.pop("checker_id", None)
+    else:
         replacement["checker_id"] = selected_id
-    if "alien_fields" in step:
-        replacement["alien_fields"] = step["alien_fields"]
-    _replace_step(draft, scope, replacement)
+    fields = replacement.pop("fields", None)
+    new_fields = replacement.pop("new_fields", None)
+    added = replacement.pop("added_fieldsets", None)
+    removed = replacement.pop("removed_fieldsets", None)
+    dropped = replacement.pop("set_defaults", {}).keys() - (defaults or {}).keys()
+    if defaults:
+        replacement["set_defaults"] = defaults
 
+    copies = draft.get("copies", {})
+    selected = [key for key in copies if key.startswith(f"{scope}:")]
+    for key in selected:
+        del copies[key]
 
-def reset_step(draft: ProgramConfigurationDraft, scope: BeneficiaryScope, version: str) -> ProgramConfigurationDraft:
-    """Keep the checker selected on Programme Settings when discarding edits to its fields."""
-    candidate = edit_draft(draft, version)
-    step = candidate["beneficiaries"].get(scope, {})
-    _replace_step(candidate, scope, {"checker_id": step["checker_id"]} if "checker_id" in step else {})
-    return candidate
-
-
-def _replace_step(draft: ProgramConfigurationDraft, scope: BeneficiaryScope, replacement: BeneficiaryDraft) -> None:
     draft.pop("review", None)
-    for key in list(draft.get("names", {})):
-        if key.startswith(f"{scope}_"):
-            del draft["names"][key]
-    for key in list(draft.get("copies", {})):
-        if key.startswith(f"{scope}:"):
-            del draft["copies"][key]
     if replacement:
         draft["beneficiaries"][scope] = replacement
     else:
         draft["beneficiaries"].pop(scope, None)
-    for key in list(draft["checksums"]):
-        if key == f"{scope}:alien_fields" and "alien_fields" in replacement:
-            continue
+    # Keep the original baseline only for settings carried to the new checker.
+    keep = {f"{scope}:{key}" for key in ("columns", "alien_fields") if key in replacement}
+    if "set_defaults" in replacement or "clear_defaults" in replacement:
+        keep.add(f"{scope}:defaults")
+    for key in draft["checksums"].keys() - keep:
         if key == scope or key.startswith(f"{scope}:"):
             del draft["checksums"][key]
+    discarded = (
+        (_("Fields"), fields),
+        (_("New fields"), new_fields),
+        (_("Documents and Accounts"), added or removed),
+        (_("Defaults"), dropped),
+        (_("Mapping Importers"), selected),
+    )
+    return [label for label, edits in discarded if edits]
 
 
 def remove_fieldset(step: BeneficiaryDraft, member: DataCheckerFieldset, *, undo: bool = False) -> None:
@@ -203,8 +206,8 @@ def set_default(step: BeneficiaryDraft, original: dict[str, Any], name: str, val
         if name in original:
             cleared.append(name)
     else:
-        encoded = _json(value)
-        if name not in original or encoded != _json(original[name]):
+        encoded = configuration_json(value)
+        if name not in original or encoded != configuration_json(original[name]):
             values[name] = json.loads(encoded)
     if not values:
         del step["set_defaults"]
@@ -212,7 +215,7 @@ def set_default(step: BeneficiaryDraft, original: dict[str, Any], name: str, val
         del step["clear_defaults"]
 
 
-def _json(value: Any) -> str:
+def configuration_json(value: Any) -> str:
     return json.dumps(value, cls=DjangoJSONEncoder, sort_keys=True, allow_nan=False, separators=(",", ":"))
 
 
@@ -228,21 +231,22 @@ def _snapshot(obj: "Model") -> dict[str, Any]:
 
 
 def configuration_checksum(data: Any) -> str:
-    return hashlib.sha256(_json(data).encode()).hexdigest()
+    return hashlib.sha256(configuration_json(data).encode()).hexdigest()
 
 
-def _check(draft: ProgramConfigurationDraft, step: str, data: Any) -> None:
+def _check(program: "Program", draft: ProgramConfigurationDraft, step: str, data: Any) -> None:
     checksum = configuration_checksum(data)
     if draft["checksums"].setdefault(step, checksum) != checksum:
-        raise ValidationError(
-            _("Configuration changed on step %(step)s."), code="stale", params={"step": step.partition(":")[0]}
-        )
+        scope = step.partition(":")[0]
+        label = scope if scope == "settings" else beneficiary_label(program, scope)
+        raise ValidationError(_("Configuration changed on step %(label)s."), code="stale", params={"label": label})
 
 
 def check_settings(program: "Program", draft: ProgramConfigurationDraft) -> SettingsEdit:
     validator = fqn(program.beneficiary_validator) if program.beneficiary_validator else None
     enabled = program.alien_validation_enabled
     _check(
+        program,
         draft,
         "settings",
         (
@@ -263,6 +267,11 @@ def check_settings(program: "Program", draft: ProgramConfigurationDraft) -> Sett
     return changes
 
 
+def custom_fieldsets(program: "Program") -> dict[str, int]:
+    ids = program.system_fields.get("custom_fieldsets")
+    return ids if isinstance(ids, dict) else {}
+
+
 def check_fields(
     program: "Program",
     draft: ProgramConfigurationDraft,
@@ -274,11 +283,13 @@ def check_fields(
     ids = {spec["definition_id"] for spec in step.get("new_fields", {}).values()}
     definitions = FieldDefinition.objects.in_bulk(ids)
     if ids - definitions.keys():
-        raise ValidationError(_("A selected field definition is unavailable."), code="stale", params={"step": scope})
+        raise ValidationError(_("A selected field definition is unavailable."), code="stale")
     model = SCOPES[scope]
     data = []
     extras: dict[str, Any] = {f"{scope}:definition:{pk}": _snapshot(d) for pk, d in definitions.items()}
-    # Alien field edits survive a checker switch, so their baseline must survive it too.
+    extras[f"{scope}:custom_fieldset"] = custom_fieldsets(program).get(scope)
+    extras[f"{scope}:columns"] = program.get_columns_for(model)
+    extras[f"{scope}:defaults"] = program.get_default_fields_for(model)
     extras[f"{scope}:alien_fields"] = alien_fields(program, scope)
     for member, fields in members:
         state = (
@@ -289,19 +300,10 @@ def check_fields(
             data.append((_snapshot(member), state))
         else:
             extras[f"{scope}:fieldset:{member.fieldset_id}"] = state
-    _check(
-        draft,
-        scope,
-        (
-            program.get_columns_for(model),
-            program.get_default_fields_for(model),
-            _snapshot(checker),
-            data,
-        ),
-    )
+    _check(program, draft, scope, (_snapshot(checker), data))
     # New dependencies are pinned when first selected, without resetting the step's baseline.
     for key, value in extras.items():
-        _check(draft, key, value)
+        _check(program, draft, key, value)
     for key in list(draft["checksums"]):
         if key.startswith(f"{scope}:") and key not in extras:
             del draft["checksums"][key]

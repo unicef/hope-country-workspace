@@ -1,12 +1,12 @@
 import re
 from typing import TYPE_CHECKING, cast
 
-from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError
 from django.utils.translation import gettext as _
 
 from country_workspace.models import MappingImporter
+from country_workspace.utils.import_flow.account_columns import expand_account_columns
 
 from .draft import SCOPES, configuration_checksum
 from .policy import has_active_role
@@ -30,26 +30,52 @@ def mapping_checksum(mapping: MappingImporter) -> str:
 
 
 def _sources(change: "BeneficiaryChanges") -> dict[int, set[str]]:
-    sources = {change.checker.pk: change.removed_from_base}
+    sources = {} if change.action == "assign" else {change.checker.pk: change.removed_from_base}
     if change.current:
         sources[change.current.pk] = change.removed_fields
     return sources
 
 
+def _missing_rules(mapping: MappingImporter, removed: set[str]) -> list[str]:
+    if not removed:
+        return []
+    try:
+        rules = mapping.rules_as_dict
+    except ValueError:
+        return []
+
+    missing = []
+    pending = set(rules)
+    for source, target in rules.items():
+        pending.remove(source)
+        if target in pending:  # A later rule renames this column before account expansion.
+            continue
+        try:
+            # Use a non-empty value because import skips empty account columns.
+            columns = expand_account_columns({target: True})
+        except ValueError:
+            continue
+        if not removed.isdisjoint(columns):
+            missing.append(f"{source}={target}")
+    return missing
+
+
 def review_mappings(
     program: "Program", changes: "ProgramConfigurationChanges", user: "User"
 ) -> dict["BeneficiaryScope", list[tuple[str, MappingImporter, list[str]]]]:
-    if not changes.beneficiaries or not can_access_mappings(user, program, "view"):
+    affected = {
+        scope: change
+        for scope, change in changes.beneficiaries.items()
+        if change.action in {"copy", "assign"} or change.removed_fields
+    }
+    if not affected or not can_access_mappings(user, program, "view"):
         return {}
     result: dict[BeneficiaryScope, list[tuple[str, MappingImporter, list[str]]]] = {}
-    for scope, change in changes.beneficiaries.items():
+    for scope, change in affected.items():
         switching = change.action in {"copy", "assign"}
-        if not switching and not change.removed_fields:
-            continue
         sources = _sources(change)
         for mapping in program.country_office.mapping_importers.filter(data_checker_id__in=sources).order_by("name"):
-            removed = sources[mapping.data_checker_id]
-            missing = [line for line in mapping.rules.splitlines() if line.partition("=")[2].strip() in removed]
+            missing = _missing_rules(mapping, sources[mapping.data_checker_id])
             if switching or missing:
                 result.setdefault(scope, []).append((f"{scope}:{mapping.pk}", mapping, missing))
     return result
@@ -107,5 +133,3 @@ def copy_mappings(
             raise ValidationError(
                 _("A mapping name was taken. Review the configuration again."), code="review_changed"
             ) from exc
-    if selected:
-        transaction.on_commit(lambda: cache.delete(f"mapping_importer_list:{program.country_office_id}"))

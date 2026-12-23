@@ -235,7 +235,7 @@ class Program(BaseModel):
         system_fields["default_fields"] = default_fields
 
         self.system_fields = system_fields
-        self.save(update_fields=["system_fields"])
+        self.save(update_fields=["system_fields", "version", "last_modified"])
 
     def apply_default_fields(self, m: type[Validable] | Validable, data: dict[str, Any]) -> dict[str, Any]:
         """Apply default fields for the given model to the provided data dict."""

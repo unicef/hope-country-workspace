@@ -1,34 +1,33 @@
 {% extends "workspace/program/wizard/base.html" %}
-{% load i18n %}
-{% block step_title %}
-    {% translate "Programme Settings" %}
-{% endblock %}
+{% load i18n workspace_collections %}
 {% block step_content %}
-    {% if draft.settings or draft.beneficiaries %}
-        <p>
-            {% translate "You have unsaved changes in this wizard." %}
-        </p>
-    {% endif %}
-    <p>
-        {% if original.is_social_worker_program %}
-            {% translate "Social Worker Programme" %}
-        {% else %}
-            {% translate "Household Programme" %}
-        {% endif %}
-    </p>
     <fieldset class="module aligned">
         {% for field in form.visible_fields %}
             <div class="form-row">
-                {{ field.errors }}
                 <div class="flex-container">
                     {{ field.label_tag }} {{ field }}
                 </div>
-                {% if field.name in form.confirmations %}
-                    <label>
-                        <input type="checkbox" name="confirm_{{ field.name }}" value="{{ field.value }}" {% if not field.errors %}checked{% endif %} />
-                        {% translate "Discard my edits for the previous DataChecker" %}
-                    </label>
-                {% endif %}
+                {% with confirmation=form.confirmations|get_item:field.name %}
+                    {% if confirmation %}
+                        <div class="wizard-warning" role="alert">
+                            {% translate "Switching DataCheckers will discard the following unsaved changes." %}
+                            <strong class="block">{{ confirmation.categories|join:" · " }}</strong>
+                            <div class="flex-container checkbox-row">
+                                <label>
+                                    <input type="checkbox"
+                                           name="confirm_{{ field.name }}"
+                                           value="{{ confirmation.value }}"
+                                           {% if not field.errors %}checked{% endif %} />
+                                    {% translate "Discard these changes" %}
+                                </label>
+                            </div>
+                        </div>
+                    {% elif field.errors %}
+                        <div class="errors my-2" role="alert">
+                            {{ field.errors }}
+                        </div>
+                    {% endif %}
+                {% endwith %}
             </div>
         {% endfor %}
     </fieldset>

@@ -48,23 +48,55 @@ def _form(response):
 
 def _data(form):
     data = {s["name"]: s.select_one("option[selected]")["value"] for s in form.select("select")}
-    data.update({c["name"]: c.get("value", "on") for c in form.select("input[checked]")})
+    data.update({c["name"]: c.get("value", "on") for c in form.select("input[name][checked]")})
+    if form.select_one("[name=columns]"):
+        for key in ("columns", "alien_fields"):
+            data[key] = [c["value"] for c in form.select(f"[name={key}][checked]")]
+        data.update({i["name"]: i["value"] for i in form.select("#fields input[type=text][value]")})
     data["version"] = form.select_one('[name="version"]')["value"]
     return data
 
 
+@pytest.mark.parametrize("social", [False, True])
+def test_step_titles_and_navigation(wizard_page, social):
+    program = CountryProgramFactory(
+        is_social_worker_program=social,
+        beneficiary_group__group_label="School",
+        beneficiary_group__member_label="Student",
+    )
+    steps = [("", "Programme Settings", ["next", "review", "cancel"])]
+    if not social:
+        steps.append(("household", "School", ["back", "next", "review", "cancel"]))
+    steps.append(("individual", "Student", ["back", "review", "cancel"]))
+    steps.append(("review", "Review & Save", ["save", "cancel"]))
+    for number, (step, title, actions) in enumerate(steps, 1):
+        page = BeautifulSoup(wizard_page(program, step=step).content, "html.parser")
+        heading = page.select_one(".page-title-row h2").get_text(" ", strip=True)
+        assert " ".join(heading.split()) == f"{title} · Step {number} of {len(steps)}"
+        assert [b["value"] for b in page.select("#programme-setup .submit-row button")] == actions
+        if not step:
+            form = page.select_one("#programme-setup")
+            assert "Household Programme" not in form.text
+            assert "Social Worker Programme" not in form.text
+            assert ("School DataChecker" in form.text) is not social
+            assert "Student DataChecker" in form.text
+            data = _data(form)
+            del data["alien_validation_enabled"]
+            assert wizard_page(program, data | {"action": "review"}).url == "/?step=review"
+
+
 @pytest.mark.parametrize(("social", "step"), [(False, "household"), (True, "individual")])
 def test_settings_navigation_and_stale_cancel(wizard_page, social, step):
-    program = CountryProgramFactory(is_social_worker_program=social)
+    program = CountryProgramFactory(is_social_worker_program=social, beneficiary_group=None)
     form = _form(wizard_page(program))
-    assert ("People DataChecker" in form.text) is social
+    assert ("Household DataChecker" in form.text) is not social
+    assert ("People DataChecker" if social else "Individual DataChecker") in form.text
     data = _data(form)
     del data["alien_validation_enabled"]
     assert wizard_page(program, {**data, "action": "next"}).url == f"/?step={step}"
-    for action in ("cancel", "restart"):
-        assert wizard_page(program, {**data, "action": action}).url == "/"
+    assert wizard_page(program, {**data, "action": "cancel"}).url == "/"
     reopened = _form(wizard_page(program))
-    assert "You have unsaved changes" in reopened.text
+    assert "You have unsaved changes" not in reopened.text
     assert not reopened.select_one('[name="alien_validation_enabled"]').has_attr("checked")
     assert wizard_page(program, {**_data(reopened), "action": "review"}).url == "/?step=review"
     program.refresh_from_db()
@@ -84,59 +116,167 @@ def test_settings_conflict_precedes_field_validation(wizard_page, session, chang
 
     page = _form(wizard_page(program, {**data, "action": "next"}))
     assert "Configuration changed on step settings." in page.text
-    assert page.select_one('[value="restart"]')
-    assert not page.select_one('[value="next"]')
+    assert [button["value"] for button in page.select('button[name="action"]')] == ["cancel"]
     assert session[f"programme_setup:{program.pk}"]["version"] == data["version"]
 
 
-def test_invalid_post_and_reset_are_scoped_to_the_program(wizard_page):
+def test_invalid_post_and_cancel_are_scoped_to_the_program(wizard_page):
     program = CountryProgramFactory()
     standard = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME)
     page = _form(wizard_page(program))
     data = _data(page)
     invalid = _form(wizard_page(program, {**data, "action": "next", "individual_checker": "bad"}))
     assert invalid.select_one(".errorlist")
+    assert invalid.text.count("Please correct the errors below.") == 1
     assert wizard_page(program, {**data, "action": "next", "individual_checker": standard.pk}).status_code == 302
     other = CountryProgramFactory()
     other_data = _data(_form(wizard_page(other)))
     edited = _data(_form(wizard_page(program)))
     assert edited["individual_checker"] == str(standard.pk)
-    assert wizard_page(program, {"action": "restart", "version": edited["version"]}).url == "/"
+    cancel = wizard_page(program, {"action": "cancel", "version": edited["version"]})
+    assert cancel.url == reverse("workspace:workspaces_countryprogram_change", args=[program.pk])
     assert _data(_form(wizard_page(program)))["individual_checker"] == str(program.individual_checker_id)
-    cancel = wizard_page(other, {"action": "cancel", "version": other_data["version"]})
-    assert cancel.url == reverse("workspace:workspaces_countryprogram_change", args=[other.pk])
-    assert _data(_form(wizard_page(other)))["version"] != other_data["version"]
+    assert _data(_form(wizard_page(other)))["version"] == other_data["version"]
 
 
-def test_confirm_both_checker_changes_across_submissions(wizard_page, session):
-    program = CountryProgramFactory()
+@pytest.mark.parametrize("keep_household", [False, True])
+def test_confirm_both_checker_changes_across_submissions(wizard_page, session, keep_household):
+    program = CountryProgramFactory(household_checker=DataCheckerFactory(fields=[("code", forms.CharField)]))
     household = DataCheckerFactory(name=constants.HOUSEHOLD_CHECKER_NAME)
     individual = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME)
+    document = FieldsetFactory(name=constants.DOCUMENT_FIELDSET_NAME)
+    definition = FieldDefinitionFactory(field_type=forms.CharField)
     data = _data(_form(wizard_page(program)))
     key = f"programme_setup:{program.pk}"
+    edits = {"fields": {"code": {"label": "Local code"}}, "set_defaults": {"code": "ABC"}}
+    session[key]["copies"] = {"household:1": "reviewed"}
     session[key]["beneficiaries"] = {
-        "household": {"columns": {"id": False}},
-        "individual": {"clear_defaults": ["email"]},
+        "household": edits,
+        "individual": {
+            "new_fields": {"city": {"label": "City", "required": False, "definition_id": definition.pk}},
+            "added_fieldsets": [{"fieldset_id": document.pk, "prefix": "id_"}],
+        },
     }
     data.update(action="next", household_checker=household.pk, individual_checker=individual.pk)
     prompted = _form(wizard_page(program, data))
+    school, student = prompted.select(".wizard-warning")
+    assert "Fields" in school.text
+    assert "Defaults" in school.text
+    assert "Mapping Importers" in school.text
+    assert "Mapping Importers" not in student.text
+    assert "New fields" in student.text
+    assert "Documents and Accounts" in student.text
+    assert "Defaults" not in student.text
+    assert "Please correct the errors below." not in prompted.text
+    assert not prompted.select(".errorlist, [name^=confirm_][checked]")
     data["confirm_household_checker"] = prompted.select_one('[name="confirm_household_checker"]')["value"]
     partial = _form(wizard_page(program, data))
     assert partial.select_one('[name="confirm_household_checker"][checked]')
-    assert "columns" in session[key]["beneficiaries"]["household"]
+    assert session[key]["beneficiaries"]["household"] == edits
+    assert session[key]["copies"] == {"household:1": "reviewed"}
     data = _data(partial)
+    if keep_household:
+        data["household_checker"] = program.household_checker_id
     data["confirm_individual_checker"] = partial.select_one('[name="confirm_individual_checker"]')["value"]
     assert wizard_page(program, {**data, "action": "next"}).url == "/?step=household"
+    assert session[key].get("copies", {}) == ({"household:1": "reviewed"} if keep_household else {})
     assert session[key]["beneficiaries"] == {
-        "household": {"checker_id": household.pk},
+        "household": edits if keep_household else {"checker_id": household.pk},
         "individual": {"checker_id": individual.pk},
     }
 
 
+@pytest.mark.parametrize("other_defaults", [{}, {"legacy": "value"}])
+def test_switch_requires_new_confirmation_when_a_default_becomes_incompatible(wizard_page, session, other_defaults):
+    fields = [("code", forms.CharField)]
+    program = CountryProgramFactory(
+        individual_checker=DataCheckerFactory(fields=[*fields, ("legacy", forms.CharField)])
+    )
+    standard = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME, fields=fields)
+    data = _data(_form(wizard_page(program))) | {"action": "review", "individual_checker": standard.pk}
+    key = f"programme_setup:{program.pk}"
+    edits = {"fields": {"code": {"label": "Local code"}}, "set_defaults": {"code": "007", **other_defaults}}
+    session[key]["beneficiaries"]["individual"] = edits
+    prompt = _form(wizard_page(program, data))
+    assert prompt.select_one(".wizard-warning strong").text == ("Fields · Defaults" if other_defaults else "Fields")
+    data["confirm_individual_checker"] = prompt.select_one('[name="confirm_individual_checker"]')["value"]
+
+    standard.fieldsets.get().fields.update(definition=FieldDefinitionFactory(field_type=forms.IntegerField))
+    updated = _form(wizard_page(program, data))
+    assert "Defaults" in updated.select_one(".wizard-warning strong").text
+    checkbox = updated.select_one('[name="confirm_individual_checker"]')
+    assert not checkbox.has_attr("checked")
+    assert session[key]["beneficiaries"]["individual"] == edits
+    data["confirm_individual_checker"] = checkbox["value"]
+    assert wizard_page(program, data).url == "/?step=review"
+    assert session[key]["beneficiaries"]["individual"] == {"checker_id": standard.pk}
+
+
+@pytest.mark.parametrize("external", [None, "columns", "defaults", "target_type"])
+def test_switch_keeps_columns_and_defaults_without_confirmation(wizard_page, session, external):
+    fields = [("email", forms.CharField), ("age", forms.IntegerField)]
+    program = CountryProgramFactory(
+        household_checker=DataCheckerFactory(fields=fields),
+        system_fields={"default_fields": {"household": {"email": "old"}}},
+    )
+    standard = DataCheckerFactory(name=constants.HOUSEHOLD_CHECKER_NAME, fields=fields)
+    page = _form(wizard_page(program, step="household"))
+    data = _data(page) | {"scope": "household", "columns": ["name"], "action": "clear_default:email"}
+    assert wizard_page(program, data, "household").status_code == 302
+    url = "/?step=household&default=age"
+    editor = _form(wizard_page(program, url=url))
+    data = _data(editor) | {"scope": "household", "action": "back", "default-age": "0"}
+    assert wizard_page(program, data, url=url).url == "/"
+    settings = _data(_form(wizard_page(program)))
+    if external == "columns":
+        program.household_columns = "id\nname"
+    elif external == "defaults":
+        program.system_fields["default_fields"]["household"]["email"] = "external"
+    response = wizard_page(program, settings | {"household_checker": standard.pk, "action": "review"})
+    assert response.url == "/?step=review"
+    if external == "target_type":
+        standard.fieldsets.get().fields.filter(name="age").update(
+            definition=FieldDefinitionFactory(field_type=forms.CharField)
+        )
+    if external:
+        with pytest.raises(ValidationError, match="Configuration changed"):
+            prepare_review(program, session[f"programme_setup:{program.pk}"])
+        _cancel_conflict(wizard_page, session, program, "household")
+        return
+    change = prepare_review(program, session[f"programme_setup:{program.pk}"]).beneficiaries["household"]
+    assert change.checker == standard
+    assert change.columns == ["name"]
+    assert change.clear_defaults == {"email"}
+    assert change.set_defaults == {"age": 0}
+
+
+def test_switch_only_discards_incompatible_defaults(wizard_page, session):
+    current = DataCheckerFactory(fields=[("code", forms.CharField)])
+    standard = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME, fields=[("code", forms.IntegerField)])
+    accounts = FieldsetFactory(name=constants.ACCOUNT_FIELDSET_NAME, group="accounts")
+    FlexFieldFactory(fieldset=accounts, name="data", definition__field_type=forms.JSONField)
+    for checker in (current, standard):
+        DataCheckerFieldsetFactory(checker=checker, fieldset=accounts, prefix="bank_")
+    DataCheckerFieldsetFactory(checker=current, fieldset=accounts, prefix="card_")
+    program = CountryProgramFactory(individual_checker=current)
+    settings = _data(_form(wizard_page(program)))
+    key = f"programme_setup:{program.pk}"
+    values = {"code": "007", "bank_data": [False, 0, "0", {}], "card_data": False}
+    session[key]["beneficiaries"]["individual"] = {"set_defaults": values}
+    data = settings | {"action": "review", "individual_checker": standard.pk}
+    prompt = _form(wizard_page(program, data | {"confirm_individual_checker": current.pk}))
+    assert prompt.select_one(".wizard-warning strong").text == "Defaults"
+    assert session[key]["beneficiaries"]["individual"]["set_defaults"] == values
+    data["confirm_individual_checker"] = prompt.select_one('[name="confirm_individual_checker"]')["value"]
+    assert wizard_page(program, data).url == "/?step=review"
+    change = prepare_review(program, session[key]).beneficiaries["individual"]
+    assert change.set_defaults == {"bank_data": values["bank_data"]}
+
+
 def test_missing_checker_and_expired_session(wizard_page):
-    program = CountryProgramFactory(individual_checker=None)
+    program = CountryProgramFactory(individual_checker=None, beneficiary_group__member_label="Student")
     page = _form(wizard_page(program))
-    assert "No available DataChecker" in page.text
+    assert "No available DataChecker for Student." in page.text
     assert not page.select_one('[value="next"]')
     data = {"version": page.select_one('[name="version"]')["value"], "action": "cancel"}
     assert wizard_page(program, data).url == reverse("workspace:workspaces_countryprogram_change", args=[program.pk])
@@ -149,32 +289,41 @@ def test_fields_navigation_and_independent_drafts(wizard_page, session):
     program = CountryProgramFactory(household_checker=hh, individual_checker=ind, alien_validation_enabled=False)
     key = f"programme_setup:{program.pk}"
     form = _form(wizard_page(program, step="household"))
+    assert form.select_one("button[type=submit]").has_attr("disabled")
     assert not form.select_one('[name="columns"][value="household"]')
     data = {
         "version": session[key]["version"],
         "scope": "household",
         "action": "next",
         "flex_fields__address_label": "Residence",
-        "flex_fields__address_show": "on",
-        "alien_fields": " code \n\n code\n  other ",
+        "columns": ["flex_fields__address"],
+        "new_alien_field": " code \n\n code\n  other ",
     }
     assert wizard_page(program, data, "household").url == "/?step=individual"
     individual = _form(wizard_page(program, step="individual"))
+    assert individual.select_one("#columns-title").text.strip() == "Columns"
+    assert [box["value"] for box in individual.select('[role="group"] [name=columns]')] == [
+        "name",
+        "id",
+        "household",
+        "flex_fields__email",
+    ]
+    assert individual.select_one("#show-all-columns:not([name]):not([checked])")
     assert individual.select_one('[name="columns"][value="household"]')
     assert not individual.select_one('[value="next"]')
-    assert not individual.select_one("textarea").get_text(strip=True)
+    assert not individual.select_one("#alien-fields textarea, [name=alien_fields]")
     data = {
         "version": session[key]["version"],
         "scope": "individual",
         "action": "back",
         "columns": ["id", "household"],
         "flex_fields__email_label": "email",
-        "alien_fields": "different",
+        "new_alien_field": "different",
     }
     assert wizard_page(program, data, "individual").url == "/?step=household"
     reopened = _form(wizard_page(program, step="household"))
     assert reopened.select_one('[name="flex_fields__address_label"]')["value"] == "Residence"
-    assert reopened.select_one("textarea").get_text(strip=True) == "code\nother"
+    assert _data(reopened)["alien_fields"] == ["code", "other"]
     changes = prepare_review(program, session[key]).beneficiaries
     assert changes["household"].columns == ["flex_fields__address"]
     assert changes["individual"].columns == ["id", "household"]
@@ -201,9 +350,32 @@ def test_people_columns_and_unavailable_steps(wizard_page, session):
     assert _form(wizard_page(other, data, "individual")).select_one(".errorlist")
 
 
+def test_columns_noop_preserves_order_and_legacy_keys(wizard_page, session):
+    program = CountryProgramFactory(
+        household_checker=DataCheckerFactory(fields=[("admin2", forms.CharField), ("address", forms.CharField)]),
+        household_columns="legacy\nflex_fields__admin2\nname",
+        hh_alien_columns_to_ignore="audit\ndeviceid",
+    )
+    page = _form(wizard_page(program, step="household"))
+    assert [box["value"] for box in page.select("[name=columns]")] == [
+        "name",
+        "id",
+        "flex_fields__address",
+        "flex_fields__admin2",
+    ]
+    assert not page.select_one("#alien-fields[open]")
+    data = _data(page) | {"scope": "household", "action": "review"}
+    assert data["alien_fields"] == ["audit", "deviceid"]
+    assert data["columns"] == ["name", "flex_fields__admin2"]
+    assert wizard_page(program, data, "household").status_code == 302
+    draft = session[f"programme_setup:{program.pk}"]
+    assert not draft["beneficiaries"]
+    assert not prepare_review(program, draft).kinds
+
+
 def test_failed_step_and_stale_configuration_leave_draft_unchanged(wizard_page, session):
     checker = DataCheckerFactory(fields=[("email", forms.CharField)])
-    program = CountryProgramFactory(individual_checker=checker)
+    program = CountryProgramFactory(individual_checker=checker, beneficiary_group__member_label="Student")
     key = f"programme_setup:{program.pk}"
     wizard_page(program, step="individual")
     draft = session[key]
@@ -212,77 +384,50 @@ def test_failed_step_and_stale_configuration_leave_draft_unchanged(wizard_page, 
         "version": draft["version"],
         "action": "review",
         "flex_fields__email_label": "Contact",
-        "alien_fields": "other",
+        "new_alien_field": "other",
     }
     form = _form(wizard_page(program, data, "individual"))
     assert "Select at least one column" in form.text
+    assert form.select_one("#show-all-columns[checked]")
+    assert "Please correct the errors below." not in form.text
     assert form.select_one('[name="flex_fields__email_label"]')["value"] == "Contact"
-    assert form.select_one("textarea").get_text(strip=True) == "other"
+    assert form.select_one("#alien-fields[open] [name=new_alien_field]")["value"] == "other"
     assert wizard_page(program, data, "household").status_code == 400
     assert not draft["beneficiaries"]
     checker.fieldsets.get().fields.update(attrs={"required": True})
     data["columns"] = ["name"]
     conflict = _form(wizard_page(program, data, "individual"))
-    assert "Configuration changed on step individual" in conflict.text
+    assert "Configuration changed on step Student." in conflict.text
     assert session[key]["version"] == data["version"]
     assert not session[key]["beneficiaries"]
 
 
-def test_reset_only_the_conflicting_step(wizard_page, session):
-    program = CountryProgramFactory()
-    standard = DataCheckerFactory(name=constants.HOUSEHOLD_CHECKER_NAME)
-    data = _data(_form(wizard_page(program)))
-    data.update(action="next", household_checker=standard.pk)
-    del data["alien_validation_enabled"]
-    wizard_page(program, data)
-    key = f"programme_setup:{program.pk}"
-    for scope in ("household", "individual"):
-        wizard_page(program, step=scope)
-        data = {"version": session[key]["version"], "scope": scope, "action": "review", "columns": ["id"]}
-        wizard_page(program, data, scope)
-
-    draft = session[key]
-    prepare_review(program, draft)
-    reset = {"version": draft["version"], "action": "reset_step", "scope": "household"}
-    assert wizard_page(program, reset, "household").status_code == 400
-    program.household_columns = "name"
-    conflict = _form(wizard_page(program, step="household"))
-    assert conflict.select_one('details button[value="reset_step"]')
-    assert conflict.select_one('input[name="scope"]')["value"] == "household"
-    assert wizard_page(program, reset, "household").url == "/?step=household"
-    current = session[key]
-    assert current["version"] != draft["version"]
-    assert current["settings"] == {"alien_validation_enabled": False}
-    assert current["beneficiaries"] == {
-        "household": {"checker_id": standard.pk},
-        "individual": {"columns": {"name": False}},
-    }
-    assert "review" not in current
-    assert "household" not in current["checksums"]
-    assert current["checksums"]["individual"] == draft["checksums"]["individual"]
-    assert wizard_page(program, reset, "household").url == "/"
-    assert prepare_review(program, current).beneficiaries["individual"].columns == ["id"]
+def _cancel_conflict(wizard_page, session, program, step):
+    conflict = _form(wizard_page(program, step=step))
+    assert [button["value"] for button in conflict.select('button[name="action"]')] == ["cancel"]
+    assert "All unsaved changes will be discarded." in conflict.text
+    cancel = wizard_page(program, _data(conflict) | {"action": "cancel"}, step)
+    assert cancel.url == reverse("workspace:workspaces_countryprogram_change", args=[program.pk])
+    assert f"programme_setup:{program.pk}" not in session
 
 
 @pytest.mark.parametrize("value", ["", "local"])
-def test_checker_switch_keeps_alien_fields_conflict_until_reset(wizard_page, session, value):
-    program = CountryProgramFactory(hh_alien_columns_to_ignore="original")
+def test_checker_switch_keeps_alien_fields_conflict_until_cancel(wizard_page, session, value):
+    program = CountryProgramFactory(hh_alien_columns_to_ignore="original", beneficiary_group__group_label="School")
     standard = DataCheckerFactory(name=constants.HOUSEHOLD_CHECKER_NAME)
     key = f"programme_setup:{program.pk}"
     wizard_page(program, step="household")
     data = {"version": session[key]["version"], "scope": "household", "action": "back", "columns": ["name", "id"]}
-    wizard_page(program, {**data, "alien_fields": value}, "household")
+    wizard_page(program, {**data, "new_alien_field": value}, "household")
     settings = _data(_form(wizard_page(program)))
     program.hh_alien_columns_to_ignore = "external"
     wizard_page(program, {**settings, "household_checker": standard.pk, "action": "review"})
 
-    with pytest.raises(ValidationError, match="household"):
+    with pytest.raises(ValidationError, match="School"):
         prepare_review(program, session[key])
-    conflict = _form(wizard_page(program, step="household"))
-    assert conflict.select_one('[value="reset_step"]')
-    wizard_page(program, {**_data(conflict), "scope": "household", "action": "reset_step"}, "household")
-    assert _form(wizard_page(program, step="household")).select_one("textarea").get_text(strip=True) == "external"
-    assert session[key]["beneficiaries"] == {"household": {"checker_id": standard.pk}}
+    _cancel_conflict(wizard_page, session, program, "household")
+    assert _data(_form(wizard_page(program, step="household")))["alien_fields"] == ["external"]
+    assert not session[key]["beneficiaries"]
 
 
 def test_previously_open_household_returns_to_settings_after_type_change(wizard_page, session):
@@ -294,6 +439,30 @@ def test_previously_open_household_returns_to_settings_after_type_change(wizard_
     assert wizard_page(program, data, "household").url == "/"
     assert "Configuration changed on step settings." in _form(wizard_page(program)).text
     assert session[f"programme_setup:{program.pk}"] == draft
+
+
+def test_add_alien_field_keeps_edits_and_allows_reselecting_saved_names(wizard_page, session):
+    program = CountryProgramFactory(hh_alien_columns_to_ignore="audit\nend")
+    key = f"programme_setup:{program.pk}"
+    page = _form(wizard_page(program, step="household"))
+    assert page.select_one("#alien-fields button[value=add_alien_field]")
+    data = _data(page) | {"scope": "household", "action": "add_alien_field", "columns": ["id"], "alien_fields": ["end"]}
+    invalid = _form(wizard_page(program, data, "household"))
+    assert invalid.select_one("#alien-fields[open] .errorlist")
+    assert _data(invalid)["alien_fields"] == ["end"]
+    assert not session[key]["beneficiaries"]
+    url = wizard_page(program, data | {"new_alien_field": " trace_id, code, trace_id, end "}, "household").url
+    assert url == "/?step=household&group=alien-fields#alien-fields"
+    page = _form(wizard_page(program, url=url))
+    assert "Alien Fields to Ignore (3)" in page.select_one("#alien-fields[open] summary").text
+    assert page.select_one("[name=alien_fields][value=audit]:not([checked])")
+    assert _data(page)["alien_fields"] == ["end", "trace_id", "code"]
+    assert _data(page)["columns"] == ["id"]
+    program.refresh_from_db()
+    assert program.hh_alien_columns_to_ignore == "audit\nend"
+    data.update(version=session[key]["version"], action="review", new_alien_field="audit")
+    assert wizard_page(program, data, "household").url == "/?step=review"
+    assert "alien_fields" not in session[key]["beneficiaries"]["household"]
 
 
 @pytest.mark.parametrize("ignored", ["email\ncode", "email, code"])
@@ -308,9 +477,10 @@ def test_alien_warnings_and_clearing(wizard_page, session, ignored):
     )
     key = f"programme_setup:{program.pk}"
     page = _form(wizard_page(program, step="individual"))
-    assert "email (Required, Default)" in page.text
-    assert "Kobo" in page.text
-    assert "ONA" in page.text
+    warning = page.select_one("#alien-fields[open] .wizard-warning")
+    assert warning.text.strip() == "email is a required DataChecker field. It has a default value."
+    assert not page.select_one("#alien-fields details")
+    assert "Constance" not in page.text
     data = {
         "scope": "individual",
         "version": session[key]["version"],
@@ -318,27 +488,57 @@ def test_alien_warnings_and_clearing(wizard_page, session, ignored):
         "columns": ["name", "id"],
         "flex_fields__email_label": "email",
         "flex_fields__email_required": "on",
-        "alien_fields": "",
+        "alien_fields": [],
     }
-    invalid = {**data, "flex_fields__email_label": "", "alien_fields": "email"}
+    invalid = {**data, "flex_fields__email_label": "", "alien_fields": ignored.splitlines()}
     del invalid["flex_fields__email_required"]
-    assert "email (Default)" in _form(wizard_page(program, invalid, "individual")).text
+    assert (
+        "email is a DataChecker field. It has a default value."
+        in _form(wizard_page(program, invalid, "individual")).text
+    )
     assert wizard_page(program, data, "individual").url == "/?step=review"
     assert session[key]["beneficiaries"] == {"individual": {"alien_fields": []}}
+    review = _form(wizard_page(program, step="review"))
+    removed = "email, code" if "\n" in ignored else '"email, code"'
+    assert list(review.select_one("#review-individual tbody tr").stripped_strings) == [
+        "Alien Fields to Ignore",
+        f"Removed · {removed}",
+    ]
+    assert "Kobo imports will still ignore code." in review.text
+    assert "ONA / INFORM imports will still ignore email." in review.text
     reopened = _form(wizard_page(program, step="individual"))
-    assert "Kobo" in reopened.text
-    assert "ONA" in reopened.text
-    assert "email (Required, Default)" not in reopened.text
-    data.update(version=session[key]["version"], alien_fields=ignored)
+    assert not reopened.select_one("#alien-fields[open]")
+    assert "imports will still ignore" not in reopened.text
+    assert "email is a required DataChecker field." not in reopened.text
+    data.update(version=session[key]["version"], alien_fields=ignored.splitlines())
     assert wizard_page(program, data, "individual").url == "/?step=review"
     assert not session[key]["beneficiaries"]
+    assert "imports will still ignore" not in _form(wizard_page(program, step="review")).text
+
+
+@pytest.mark.parametrize(
+    ("names", "new", "expected"),
+    [
+        (["end"], "", ["XLS imports will still ignore deviceid.", "Kobo imports will still ignore deviceid."]),
+        (["end", "deviceid"], "ignoreit", []),
+    ],
+)
+@override_config(XLS_HH_FIELDS_TO_IGNORE="end, deviceid, ignoreit", KOBO_FIELDS_TO_IGNORE="deviceid")
+def test_review_lists_only_removed_fields_still_ignored_by_source(wizard_page, names, new, expected):
+    program = CountryProgramFactory(hh_alien_columns_to_ignore="end\ndeviceid")
+    page = _form(wizard_page(program, step="household"))
+    data = _data(page) | {"scope": "household", "action": "review", "alien_fields": names, "new_alien_field": new}
+    assert wizard_page(program, data, "household").url == "/?step=review"
+    review = _form(wizard_page(program, step="review"))
+    assert [p.text.strip() for p in review.select("#review-household p.helptext")] == expected
+    assert not review.select("#review-household .wizard-warning")
 
 
 @override_config(KOBO_FIELDS_TO_IGNORE="code")
 def test_alien_warnings_use_the_same_lines_as_the_draft(wizard_page, session, rf):
     checker = DataCheckerFactory(fields=[("email", forms.CharField)])
     checker.fieldsets.get().fields.update(attrs={"required": True})
-    program = CountryProgramFactory(household_checker=checker)
+    program = CountryProgramFactory(household_checker=checker, beneficiary_group__group_label="School")
     wizard_page(program, step="household")
     key = f"programme_setup:{program.pk}"
     data = {
@@ -348,62 +548,70 @@ def test_alien_warnings_use_the_same_lines_as_the_draft(wizard_page, session, rf
         "columns": ["name", "id"],
         "flex_fields__email_label": "email",
         "flex_fields__email_required": "on",
-        "alien_fields": "email\u2028code\u2029email",
+        "new_alien_field": "email\u2028code\u2029email",
     }
     request = rf.post("/?step=household", data)
     request.session = session
     request._messages = FallbackStorage(request)
     assert wizard_step(request, {"original": program}).url == "/?step=individual"
     assert session[key]["beneficiaries"]["household"] == {"alien_fields": ["email", "code"]}
-    assert list(map(str, request._messages)) == [
-        "email (Required) is a DataChecker field.",
-        "Constance will still exclude code from Kobo imports if removed here.",
-    ]
+    assert list(map(str, request._messages)) == ["School · email is a required DataChecker field."]
 
 
-def test_required_change_warns_once_without_editing_alien_fields(wizard_page, session, rf):
+@pytest.mark.parametrize(("social", "title"), [(False, "Individual"), (True, "People")])
+def test_required_change_warns_once_without_editing_alien_fields(wizard_page, session, rf, social, title):
     checker = DataCheckerFactory(fields=[("email", forms.CharField)])
     checker.fieldsets.get().fields.update(attrs={"required": False})
-    program = CountryProgramFactory(household_checker=checker, hh_alien_columns_to_ignore="email")
-    wizard_page(program, step="household")
+    program = CountryProgramFactory(
+        is_social_worker_program=social,
+        individual_checker=checker,
+        ind_alien_columns_to_ignore="email",
+        beneficiary_group__member_label="",
+    )
+    wizard_page(program, step="individual")
     data = {
-        "scope": "household",
-        "action": "next",
+        "scope": "individual",
+        "action": "review",
         "columns": ["name", "id"],
         "flex_fields__email_label": "email",
         "flex_fields__email_required": "on",
-        "alien_fields": "email",
+        "alien_fields": ["email"],
     }
-    for expected in (["email (Required) is a DataChecker field."], []):
+    for expected in ([f"{title} · email is a required DataChecker field."], []):
         data["version"] = session[f"programme_setup:{program.pk}"]["version"]
-        request = rf.post("/?step=household", data)
+        request = rf.post("/?step=individual", data)
         request.session = session
         request._messages = FallbackStorage(request)
-        assert wizard_step(request, {"original": program}).url == "/?step=individual"
+        assert wizard_step(request, {"original": program}).url == "/?step=review"
         assert list(map(str, request._messages)) == expected
 
 
-def test_edit_defaults_keeps_table_edits_and_applies_typed_values(wizard_page, session):
+def test_inline_defaults_keep_table_edits_and_apply_one_typed_value_at_a_time(wizard_page, session):
     checker = DataCheckerFactory(
         fields=[("active", forms.BooleanField), ("count", forms.IntegerField), ("date", forms.DateField)]
     )
     program = CountryProgramFactory(individual_checker=checker)
     page = _form(wizard_page(program, step="individual"))
-    labels = {f"flex_fields__{name}_label": name.title() for name in ("active", "count", "date")}
-    data = _data(page) | labels | {"scope": "individual", "columns": ["id"], "action": "edit_defaults"}
-    assert "Select at least one field" in _form(wizard_page(program, data, "individual")).text
-    for name in ("active", "count", "date"):
-        data[f"flex_fields__{name}_default"] = "on"
-    url = wizard_page(program, data, "individual").url
     key = f"programme_setup:{program.pk}"
-    step = session[key]["beneficiaries"]["individual"]
-    assert step["fields"]["count"]["label"] == "Count"
-    assert "set_defaults" not in step
-    editor = _form(wizard_page(program, url=url))
-    assert editor.select_one("details[open] [name=default-active]")
-    data = _data(editor) | labels | {"scope": "individual", "columns": ["id"], "action": "apply_defaults"}
-    data.update({"default-active": "False", "default-count": "0", "default-date": "2026-12-01"})
-    assert wizard_page(program, data, url=url).url == "/?step=individual"
+    labels = {f"flex_fields__{name}_label": name.title() for name in ("active", "count", "date")}
+    data = labels | {"scope": "individual", "columns": ["id"]}
+    assert not page.select_one("#defaults, [name=default_name]")
+    for name, value in (("active", "False"), ("count", "0"), ("date", "2026-12-01")):
+        action = page.select_one(f'#field-{name} [value="edit_default:{name}"]')
+        assert "Set" in action.text
+        url = wizard_page(program, _data(page) | data | {"action": action["value"]}, "individual").url
+        assert url == f"/?step=individual&default={name}#default-{name}"
+        step = session[key]["beneficiaries"]["individual"]
+        assert step["fields"]["count"]["label"] == "Count"
+        assert name not in step.get("set_defaults", {})
+        editor = _form(wizard_page(program, url=url))
+        assert editor.select_one(f"#fields[open] #default-{name} [name=default-{name}]")
+        assert len(editor.select("[name^=default-]")) == 1
+        values = _data(editor) | data | {"action": "apply_defaults", f"default-{name}": value}
+        page = _form(wizard_page(program, url=wizard_page(program, values, url=url).url))
+        assert page.select_one(f'#fields[open] #field-{name} [value="clear_default:{name}"]')
+    assert [item.text.strip() for item in page.select("#defaults dd")] == ["· No", "· 0", "· 2026-12-01"]
+    assert not page.select_one("#defaults button, #defaults input")
     saved = session[key]["beneficiaries"]["individual"]["set_defaults"]
     assert saved["active"] is False
     assert saved["count"] == 0
@@ -413,6 +621,31 @@ def test_edit_defaults_keeps_table_edits_and_applies_typed_values(wizard_page, s
     assert not program.system_fields.get("default_fields")
 
 
+def test_default_actions_only_accept_available_fields(wizard_page, session):
+    checker = DataCheckerFactory(
+        fields=[("items", forms.IntegerField), ("uid", IdentityField), ("city", forms.CharField)]
+    )
+    program = CountryProgramFactory(
+        individual_checker=checker, system_fields={"default_fields": {"individual": {"items": 0, "uid": "legacy"}}}
+    )
+    page = _form(wizard_page(program, step="individual"))
+    assert page.select_one('[value="edit_default:items"]')
+    assert "legacy" in page.select_one("#defaults").text
+    assert page.select_one('#field-uid [value="clear_default:uid"]')
+    assert not page.select_one('[value="edit_default:uid"]')
+    data = _data(page) | {
+        "scope": "individual",
+        "columns": ["id"],
+        "flex_fields__items_label": "Items",
+        "flex_fields__uid_label": "ID",
+    }
+    for action in ("edit_default:uid", "edit_default:missing", "clear_default:missing", "clear_default:city"):
+        invalid = wizard_page(program, data | {"action": action}, "individual")
+        assert "Cannot edit the default" in _form(invalid).select_one(".errorlist").text
+        assert not session[f"programme_setup:{program.pk}"]["beneficiaries"]
+    assert "Cannot edit the default" in _form(wizard_page(program, url="/?step=individual&default=uid")).text
+
+
 @pytest.mark.parametrize("action", ["back", "next", "review", "cancel_defaults"])
 def test_open_defaults_follow_navigation_or_local_cancel(wizard_page, session, action):
     program = CountryProgramFactory(
@@ -420,7 +653,10 @@ def test_open_defaults_follow_navigation_or_local_cancel(wizard_page, session, a
         system_fields={"default_fields": {"household": {"age": 12}}},
     )
     url = "/?step=household&default=age"
-    data = _data(_form(wizard_page(program, url=url))) | {
+    page = _form(wizard_page(program, url=url))
+    assert page.select_one('[value="cancel_defaults"]').text.strip() == "Cancel edit"
+    assert page.select_one('[value="cancel"]').text.strip() == "Cancel"
+    data = _data(page) | {
         "scope": "household",
         "action": action,
         "columns": ["name"],
@@ -431,6 +667,7 @@ def test_open_defaults_follow_navigation_or_local_cancel(wizard_page, session, a
     if action != "cancel_defaults":
         invalid = _form(wizard_page(program, data, url=url))
         assert "Enter a whole number" in invalid.select_one("details[open]").text
+        assert invalid.text.count("Please correct the errors below.") == 1
         assert invalid.select_one("[name=default-age]")["value"] == "invalid"
         assert not session[key]["beneficiaries"]
         data["default-age"] = "15"
@@ -445,22 +682,25 @@ def test_explicit_clear_and_invalid_json(wizard_page, session):
         individual_checker=DataCheckerFactory(fields=[("data", forms.JSONField), ("active", forms.BooleanField)]),
         system_fields={"default_fields": {"individual": {"data": {"x": 1}, "active": False}}},
     )
-    url = "/?step=individual&default=data&default=active"
+    url = "/?step=individual&default=data"
     page = _form(wizard_page(program, url=url))
-    assert page.select_one("[name=default-active] option[selected]")["value"] == "False"
-    data = _data(page) | {
+    data = {
         "action": "review",
         "scope": "individual",
+        "version": _data(page)["version"],
         "columns": ["id"],
-        "default-active": "",
         "flex_fields__active_label": "active",
         "flex_fields__data_label": "data",
     }
     for value in ("", "null", "NaN", "{"):
-        data["default-data"] = value
-        assert _form(wizard_page(program, data, url=url)).select_one("details[open] .errorlist")
-    data["clear-data"] = "on"
-    assert wizard_page(program, data, url=url).url == "/?step=review"
+        errors = _form(wizard_page(program, data | {"default-data": value}, url=url))
+        assert errors.select_one("#fields[open] #field-data .errorlist")
+    assert wizard_page(program, data | {"action": "clear_default:data"}, "individual").status_code == 302
+    url = "/?step=individual&default=active"
+    page = _form(wizard_page(program, url=url))
+    assert page.select_one("[name=default-active] option[selected]")["value"] == "False"
+    data["version"] = _data(page)["version"]
+    assert wizard_page(program, data | {"default-active": ""}, url=url).url == "/?step=review"
     changes = prepare_review(program, session[f"programme_setup:{program.pk}"])
     assert changes.beneficiaries["individual"].clear_defaults == {"data", "active"}
 
@@ -483,18 +723,52 @@ def test_missing_choice_stays_visible_and_invalid_until_cleared(wizard_page, ses
         "default-codes": ["A", "B"],
     }
     assert "Select a valid choice" in _form(wizard_page(program, data, url=url)).text
-    data["clear-codes"] = "on"
-    assert wizard_page(program, data, url=url).url == "/?step=review"
+    data["action"] = "clear_default:codes"
+    assert wizard_page(program, data, "individual").status_code == 302
     assert session[f"programme_setup:{program.pk}"]["beneficiaries"]["individual"]["clear_defaults"] == ["codes"]
 
 
-def test_add_field_keeps_table_edits_and_remembers_the_target(wizard_page, session):
+def test_fields_show_only_main_rows_and_open_on_error(wizard_page):
+    checker = DataCheckerFactory(fields=[("email", forms.CharField)])
+    member = DataCheckerFieldsetFactory(checker=checker, fieldset__name=constants.DOCUMENT_FIELDSET_NAME, prefix="id_")
+    FlexFieldFactory(fieldset=member.fieldset, name="number", definition__field_type=forms.CharField)
+    program = CountryProgramFactory(individual_checker=checker)
+    page = _form(wizard_page(program, step="individual"))
+    fields = page.select_one("#fields")
+    assert not fields.has_attr("open")
+    assert fields.summary.text.strip() == "Fields (1)"
+    assert fields.select_one("details#add-field:not([open])")
+    assert [th.text.strip() for th in fields.select("thead th")] == [
+        "Field Name",
+        "Type",
+        "Label",
+        "Required",
+        "Default",
+    ]
+    assert [item["name"] for item in fields.select("#add-field [name]")] == [
+        "add-name",
+        "add-definition",
+        "add-label",
+        "add-required",
+        "action",
+    ]
+    assert not fields.select_one("[name=columns], [name$=_show]")
+    row = fields.select_one("#field-email")
+    assert row.td.text.strip() == "CharField"
+    assert row.select_one("td:nth-of-type(2) [name=flex_fields__email_label]")
+    data = _data(page) | {"scope": "individual", "columns": ["id"], "action": "review", "flex_fields__email_label": ""}
+    invalid = _form(wizard_page(program, data, "individual"))
+    assert invalid.select_one("#fields[open] #field-email .errorlist")
+    assert invalid.text.count("Please correct the errors below.") == 1
+
+
+def test_add_field_keeps_table_edits_and_ignores_posted_target(wizard_page, session):
     checker = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME, fields=[("email", forms.CharField)])
     member = checker.members.get()
     program = CountryProgramFactory(individual_checker=checker)
     definition = FieldDefinitionFactory(field_type=forms.IntegerField)
     page = _form(wizard_page(program, step="individual"))
-    assert "copy" in page.select_one(f'[name=add-member_id] option[value="{member.pk}"]').text
+    assert not page.select_one("[name=add-member_id]")
     data = _data(page) | {
         "action": "add_field",
         "scope": "individual",
@@ -506,27 +780,34 @@ def test_add_field_keeps_table_edits_and_remembers_the_target(wizard_page, sessi
         "add-required": "on",
         "add-member_id": member.pk,
     }
-    assert wizard_page(program, data, "individual").url == "/?step=individual"
-    page = _form(wizard_page(program, step="individual"))
+    url = wizard_page(program, data, "individual").url
+    assert url.endswith("#fields")
+    page = _form(wizard_page(program, url=url))
+    assert page.select_one("#fields[open] summary").text.strip() == "Fields (2)"
+    assert page.select_one("#fields #add-field:not([open])")
+    assert page.select_one('#fields a[href="#field-local_age"]').text == "local_age"
+    assert page.select_one('#field-local_age [value="remove_field:local_age"]')
     assert page.select_one("[name=flex_fields__local_age_required][checked]")
-    assert page.select_one("[name=flex_fields__local_age_default]")
-    assert _data(page)["add-member_id"] == str(member.pk)
+    assert page.select_one("[name=columns][value=flex_fields__local_age]:not([checked])")
+    assert page.select_one('#field-local_age [value="edit_default:local_age"]')
     draft = session[f"programme_setup:{program.pk}"]
-    assert draft["beneficiaries"]["individual"]["fields"]["email"]["label"] == "Contact"
+    step = draft["beneficiaries"]["individual"]
+    assert step["fields"]["email"]["label"] == "Contact"
+    assert "member_id" not in step["new_fields"]["local_age"]
     assert f"individual:definition:{definition.pk}" in draft["checksums"]
     change = prepare_review(program, draft).beneficiaries["individual"]
-    assert change.action == change.fieldsets[0].action == "copy"
-    assert change.fieldsets[0].new_fields[0].name == "local_age"
+    copied, custom = change.fieldsets
+    assert change.action == copied.action == "copy"
+    assert custom.action == "create"
+    assert custom.new_fields[0].name == "local_age"
     assert member.fieldset.fields.count() == 1
 
 
 def test_add_field_rejects_invalid_structure_without_changing_draft(wizard_page, session):
     checker = DataCheckerFactory(fields=[("uid", IdentityField)])
-    prefixed = DataCheckerFieldsetFactory(checker=checker, prefix="doc_")
     program = CountryProgramFactory(household_checker=checker)
     definition = FieldDefinitionFactory(field_type=IdentityField)
     page = _form(wizard_page(program, step="household"))
-    assert not page.select_one(f'[name=add-member_id] option[value="{prefixed.pk}"]')
     data = _data(page) | {
         "action": "add_field",
         "scope": "household",
@@ -538,9 +819,10 @@ def test_add_field_rejects_invalid_structure_without_changing_draft(wizard_page,
     }
     key = f"programme_setup:{program.pk}"
     before = session[key]
-    for override in ({}, {"add-name": "UID"}, {"add-member_id": prefixed.pk}, {"add-definition": -1}):
+    for override in ({}, {"add-name": "UID"}, {"add-definition": -1}, {"add-label": ""}):
         errors = _form(wizard_page(program, data | override, "household"))
-        assert errors.select_one("#add-field[open] .errorlist")
+        assert errors.select_one("#fields[open] #add-field[open] .errorlist")
+        assert errors.text.count("Please correct the errors below.") == 1
         assert session[key] == before
 
 
@@ -561,14 +843,10 @@ def added_age(wizard_page):
     return program, definition, data
 
 
-def test_deleted_definition_allows_step_reset(added_age, wizard_page, session):
+def test_deleted_definition_requires_cancel(added_age, wizard_page, session):
     program, definition, _ = added_age
     definition.delete()
-    conflict = _form(wizard_page(program, step="individual"))
-    assert conflict.select_one('[value="reset_step"]')
-    data = _data(conflict) | {"scope": "individual", "action": "reset_step"}
-    assert wizard_page(program, data, "individual").url == "/?step=individual"
-    assert not session[f"programme_setup:{program.pk}"]["beneficiaries"]
+    _cancel_conflict(wizard_page, session, program, "individual")
 
 
 def test_remove_skips_alien_warning_only_after_success(added_age, wizard_page, session, rf):
@@ -576,7 +854,7 @@ def test_remove_skips_alien_warning_only_after_success(added_age, wizard_page, s
     data.update(
         version=session[f"programme_setup:{program.pk}"]["version"],
         action="remove_field:age",
-        alien_fields="age",
+        new_alien_field="age",
         flex_fields__age_label="Age",
     )
     invalid = _form(wizard_page(program, data | {"columns": []}, "individual"))
@@ -584,7 +862,8 @@ def test_remove_skips_alien_warning_only_after_success(added_age, wizard_page, s
     request = rf.post("/?step=individual", data)
     request.session = session
     request._messages = FallbackStorage(request)
-    assert wizard_step(request, {"original": program}).url == "/?step=individual"
+    url = wizard_step(request, {"original": program}).url
+    assert _form(wizard_page(program, url=url)).select_one("#fields[open] #add-field")
     assert not list(request._messages)
 
 
@@ -592,15 +871,18 @@ def test_remove_last_new_field_discards_only_its_settings(added_age, wizard_page
     program, definition, data = added_age
     key = f"programme_setup:{program.pk}"
     draft = session[key]
-    assert draft["beneficiaries"]["individual"]["new_fields"]["age"]["member_id"] is None
-    data.update(version=draft["version"], flex_fields__age_label="Age", flex_fields__age_show="on")
-    assert _form(wizard_page(program, data, "individual")).select_one("#add-field[open] .errorlist")
+    data.update(version=draft["version"], flex_fields__age_label="Age", columns=["name", "id", "flex_fields__age"])
+    assert _form(wizard_page(program, data, "individual")).select_one("#fields[open] #add-field .errorlist")
     data.update(action="apply_defaults")
     data["default-age"] = "0"
-    assert wizard_page(program, data, url="/?step=individual&default=age").status_code == 302
+    url = "/?step=individual&default=age"
+    assert not _form(wizard_page(program, url=url)).select_one('[value="remove_field:age"]')
+    assert wizard_page(program, data, url=url).status_code == 302
     page = _form(wizard_page(program, step="individual"))
     data.update(version=_data(page)["version"], action=page.select_one('[value="remove_field:age"]')["value"])
-    assert wizard_page(program, data | {"columns": []}, "individual").status_code == 200
+    failed = _form(wizard_page(program, data | {"columns": ["flex_fields__age"]}, "individual"))
+    assert "Select at least one column" in failed.text
+    assert failed.select_one("#show-all-columns[checked]")
     assert wizard_page(program, data, "individual").status_code == 302
     assert not session[key]["beneficiaries"]
     assert f"individual:definition:{definition.pk}" not in session[key]["checksums"]
@@ -623,28 +905,35 @@ def test_add_and_discard_group(wizard_page, session, group, template, types, soc
     section = page.select_one(f"#{group}")
     assert [item["value"] for item in section.select("datalist option")] == [f"{t}_" for t in types]
     assert fieldset.validation in section.text
+    assert "not grouped" not in section.text
+    assert page.select_one("button[type=submit]").has_attr("disabled")
     data = _data(page) | {"scope": "individual", "columns": ["name", "id"], "action": f"{group}:add"}
     for prefix in ("bad_%s_%s", "x" * 31):
         invalid = _form(wizard_page(program, data | {f"{group}-field_prefix": prefix}, "individual"))
         assert invalid.select_one(f"#{group}[open] .errorlist")
+        assert invalid.text.count("Please correct the errors below.") == 1
         assert not session[key]["beneficiaries"]
 
     for prefix in ("local", ""):
         data.update(version=session[key]["version"])
         assert wizard_page(program, data | {f"{group}-field_prefix": prefix}, "individual").status_code == 302
         page = _form(wizard_page(program, step="individual"))
-        assert page.select_one(f"[name=flex_fields__{prefix}number_show]")
-        assert not page.select_one(f"[name=flex_fields__{prefix}number_required]")
-        if not prefix:
-            assert "not grouped" in page.select_one(f"#{group}").text
+        section = page.select_one(f"#{group}")
+        column = f"flex_fields__{prefix}number"
+        assert len(page.select(f"[name=columns][value={column}]:not([checked])")) == 1
+        assert not section.select_one("[name=columns]")
+        assert section.select_one("details tbody th").text.strip() == f"{prefix}number"
+        assert section.select_one(f'[value="edit_default:{prefix}number"]')
+        assert "New" in section.text
+        assert ("not grouped" in section.text) == (not prefix)
         remove = page.select_one(f'#{group} button[value^="{group}:remove:new-"]')["value"]
-        post = data | {"version": session[key]["version"], "action": remove, f"flex_fields__{prefix}number_show": "on"}
+        post = data | {"version": session[key]["version"], "action": remove, "columns": ["name", "id", column]}
         assert wizard_page(program, post, "individual").status_code == 302
         assert not session[key]["beneficiaries"]
         assert f"individual:fieldset:{fieldset.pk}" not in session[key]["checksums"]
 
 
-def test_deleted_group_template_allows_step_reset(wizard_page, session):
+def test_deleted_group_template_requires_cancel(wizard_page, session):
     program = CountryProgramFactory()
     doc = FieldsetFactory(name=constants.DOCUMENT_FIELDSET_NAME)
     FlexFieldFactory(fieldset=doc, name="number", definition__field_type=forms.CharField)
@@ -657,11 +946,7 @@ def test_deleted_group_template_allows_step_reset(wizard_page, session):
     }
     assert wizard_page(program, data, "individual").status_code == 302
     doc.delete()
-    conflict = _form(wizard_page(program, step="individual"))
-    assert conflict.select_one('[value="reset_step"]')
-    reset = _data(conflict) | {"scope": "individual", "action": "reset_step"}
-    assert wizard_page(program, reset, "individual").url == "/?step=individual"
-    assert not session[f"programme_setup:{program.pk}"]["beneficiaries"]
+    _cancel_conflict(wizard_page, session, program, "individual")
 
 
 def test_remove_and_undo_document_preserve_the_other_prefix(wizard_page, session):
@@ -676,13 +961,22 @@ def test_remove_and_undo_document_preserve_the_other_prefix(wizard_page, session
     )
     key = f"programme_setup:{program.pk}"
     page = _form(wizard_page(program, step="individual"))
-    data = _data(page) | {"scope": "individual", "columns": ["id"], "action": f"documents:remove:{member.pk}"}
-    assert wizard_page(program, data | {"columns": []}, "individual").status_code == 200
+    assert page.select_one("#fields summary").text.strip() == "Fields (0)"
+    assert page.select_one("#fields #add-field summary")
+    assert not page.select_one("#fields table")
+    data = _data(page) | {"scope": "individual", "action": f"documents:remove:{member.pk}"}
+    failed = _form(wizard_page(program, data | {"columns": ["flex_fields__id_number"]}, "individual"))
+    assert failed.select_one("#show-all-columns[checked]")
+    assert "Select at least one column" in failed.text
+    assert not session[key]["beneficiaries"]
     assert wizard_page(program, data, "individual").status_code == 302
     page = _form(wizard_page(program, step="individual"))
-    assert not page.select_one("[name=flex_fields__id_number_show]")
-    assert page.select_one("[name=flex_fields__id_alt_number_show]")
+    assert not page.select_one("[name=columns][value=flex_fields__id_number]")
+    assert page.select_one("[name=columns][value=flex_fields__id_alt_number]")
+    assert not page.select_one('#defaults, [value="edit_default:id_number"]')
+    assert page.select_one('#documents [value="edit_default:id_alt_number"]')
     assert page.select_one("#documents del").text == "id_"
+    assert "id_number" not in page.select_one("#documents").text
     assert prepare_review(program, session[key]).beneficiaries["individual"].clear_defaults == {"id_number"}
     data = _data(page) | {"scope": "individual", "columns": ["id"]}
     duplicate = data | {"action": "documents:add", "documents-field_prefix": "id_"}
@@ -690,6 +984,55 @@ def test_remove_and_undo_document_preserve_the_other_prefix(wizard_page, session
     undo = page.select_one('#documents [value^="documents:undo:"]')["value"]
     assert wizard_page(program, data | {"action": undo}, "individual").status_code == 302
     assert not prepare_review(program, session[key]).kinds
+    restored = _form(wizard_page(program, step="individual"))
+    assert "123" in restored.select_one("#defaults").text
+    assert restored.select_one('[value="edit_default:id_number"]')
+    assert restored.select_one("[name=columns][value=flex_fields__id_number][checked]")
+    editor = _form(wizard_page(program, url="/?step=individual&default=id_number"))
+    row = editor.select_one("#documents[open] details[open] #field-id_number")
+    assert row.select_one("[name=default-id_number]")["value"] == "123"
+    assert not editor.select_one("#fields[open], #documents details[open] #field-id_alt_number")
+
+
+def test_household_keeps_manually_attached_document_in_the_field_table(wizard_page):
+    member = DataCheckerFieldsetFactory(fieldset__name=constants.DOCUMENT_FIELDSET_NAME, prefix="id_")
+    FlexFieldFactory(fieldset=member.fieldset, name="number", definition__field_type=forms.CharField)
+    program = CountryProgramFactory(household_checker=member.checker, household_columns="id\nflex_fields__id_number")
+    page = _form(wizard_page(program, step="household"))
+    assert page.select_one("#fields table #field-id_number")
+    assert page.select_one("[name=columns][value=flex_fields__id_number][checked]")
+    assert not page.select_one(
+        "#documents, [name=flex_fields__id_number_required], [name=flex_fields__id_number_label]"
+    )
+
+
+@pytest.mark.parametrize(
+    ("group", "template"),
+    [("documents", constants.DOCUMENT_FIELDSET_NAME), ("accounts", constants.ACCOUNT_FIELDSET_NAME)],
+)
+def test_undo_restores_the_latest_column_selection(wizard_page, session, group, template):
+    member = DataCheckerFieldsetFactory(fieldset__name=template, fieldset__group=group, prefix="local_")
+    for name in ("number", "country"):
+        FlexFieldFactory(fieldset=member.fieldset, name=name, definition__field_type=forms.CharField)
+    program = CountryProgramFactory(
+        individual_checker=member.checker, individual_columns="id\nflex_fields__local_number"
+    )
+    page = _form(wizard_page(program, step="individual"))
+    data = _data(page) | {
+        "scope": "individual",
+        "action": f"{group}:remove:{member.pk}",
+        "columns": ["id", "flex_fields__local_country"],
+    }
+    page = _form(wizard_page(program, url=wizard_page(program, data, "individual").url))
+    assert _data(page)["columns"] == ["id"]
+    undo = _data(page) | {"scope": "individual", "action": f"{group}:undo:{member.pk}", "columns": []}
+    forged = _form(wizard_page(program, undo | {"columns": ["flex_fields__local_number"]}, "individual"))
+    assert forged.select_one("#show-all-columns[checked]")
+    assert wizard_page(program, undo, "individual").status_code == 302
+    restored = _form(wizard_page(program, step="individual"))
+    assert _data(restored)["columns"] == ["flex_fields__local_country"]
+    draft = session[f"programme_setup:{program.pk}"]
+    assert prepare_review(program, draft).beneficiaries["individual"].columns == ["flex_fields__local_country"]
 
 
 def test_group_actions_are_scoped_to_the_step_and_membership(wizard_page, session):

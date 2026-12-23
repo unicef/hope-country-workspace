@@ -1,3 +1,4 @@
+import json
 from contextlib import nullcontext
 from functools import partial
 from typing import Any, Final, cast
@@ -41,6 +42,7 @@ from country_workspace.workspaces.templatetags.workspace_status import status_bo
 from .._import_data import ImportDataMixin
 from ..cleaners.bulk_update import import_household_updates, import_individual_updates
 from ..forms import BulkUpdateImportForm
+from .draft import configuration_json
 from .forms import (
     AlienColumnsForm,
     DedupSettingsForm,
@@ -100,6 +102,16 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
             program.refresh_from_db(from_queryset=self.get_queryset(request).select_for_update())
         except CountryProgram.DoesNotExist as exc:
             raise Http404 from exc
+
+    def _check_program_version(self, request: HttpRequest, program: CountryProgram) -> HttpResponseRedirect | None:
+        if request.POST.get("_program_version") == str(program.version):
+            return None
+        self.message_user(
+            request,
+            _("This form is out of date. Your changes were not saved. Review the current settings and try again."),
+            messages.WARNING,
+        )
+        return HttpResponseRedirect(request.path)
 
     def save_model(self, request: HttpRequest, obj: CountryProgram, form: ProgramForm, change: bool) -> None:
         if form.changed_data:
@@ -261,6 +273,8 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
                         messages.WARNING,
                     )
                     return HttpResponseRedirect(self.get_change_url(request, obj))
+                if response := self._check_program_version(request, obj):
+                    return response
 
             if obj and obj.beneficiary_group:
                 labels = {
@@ -323,6 +337,8 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         initials = getattr(program, storage_field).split("\n")
 
         if request.method == "POST":
+            if response := self._check_program_version(request, program):
+                return response
             form = form_class(
                 request.POST,
                 checker=checker,
@@ -331,7 +347,7 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
                 columns = "\n".join(form.cleaned_data["columns"])
                 if columns != getattr(program, storage_field) and self._can_save(request, program, ChangeKind.COLUMNS):
                     setattr(program, storage_field, columns)
-                    program.save(update_fields=[storage_field])
+                    program.save(update_fields=[storage_field, "version", "last_modified"])
                 return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
         else:
             form = form_class(checker=checker, initial={"columns": initials})
@@ -360,7 +376,7 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
                 if col not in existing:
                     existing.append(col)
 
-            if existing != existing_columns and self._can_save(request, program, ChangeKind.VALIDATION):
+            if existing != existing_columns and self._can_save(request, program, ChangeKind.FIELD_SETTINGS):
                 setattr(program, storage_field, "\n".join(existing) or None)
                 program.save(update_fields=[storage_field])
 
@@ -383,16 +399,23 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         initial_defaults: dict[str, Any] = program.get_default_fields_for(model_cls)
 
         if request.method == "POST":
+            if response := self._check_program_version(request, program):
+                return response
             selected_fields = request.POST.getlist("fields")
             form = form_class(request.POST, checker=checker)
 
             if form.is_valid():
                 new_defaults = {name: form.cleaned_data[name] for name in selected_fields if name in form.cleaned_data}
-
-                if new_defaults != initial_defaults and self._can_save(request, program, ChangeKind.DEFAULTS):
-                    program.save_default_fields_for(model_cls, new_defaults)
-                    self.message_user(request, _("Default values have been updated."), level=messages.SUCCESS)
-                return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
+                try:
+                    encoded = configuration_json(new_defaults)
+                    changed = encoded != configuration_json(initial_defaults)
+                except (TypeError, ValueError):
+                    self.message_user(request, _("The selected defaults must be valid JSON values."), messages.ERROR)
+                else:
+                    if changed and self._can_save(request, program, ChangeKind.FIELD_SETTINGS):
+                        program.save_default_fields_for(model_cls, json.loads(encoded))
+                        self.message_user(request, _("Default values have been updated."), level=messages.SUCCESS)
+                    return HttpResponseRedirect(program.get_change_url())
         else:
             selected_fields = list(initial_defaults.keys())
             form = form_class(checker=checker, initial=initial_defaults)

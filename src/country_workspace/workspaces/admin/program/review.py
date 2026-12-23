@@ -1,22 +1,25 @@
 from typing import TYPE_CHECKING, Any
 
 from django import forms
-from django.core.exceptions import ValidationError
 from django.utils.choices import flatten_choices
 from django.utils.translation import gettext as _
 from hope_flex_fields.attributes.default import DefaultAttributeHandler  # type: ignore[import-untyped]
-from hope_flex_fields.exceptions import FlexFieldCreationError  # type: ignore[import-untyped]
 
+from country_workspace.contrib.hope.constants import ACCOUNT_FIELDSET_NAME, DOCUMENT_FIELDSET_NAME
 from country_workspace.models import Batch
 from country_workspace.utils.import_flow.records import get_source_ignored_fields, split_ignored_fields
 from country_workspace.validators.registry import beneficiary_validator_registry
 
-from .changes import GROUPS
 from .draft import SCOPES, alien_fields, field_attributes
+from .labels import column_label, format_value
 from .mappings import can_access_mappings, mapping_checksum, review_mappings
-from .save import name_targets, suggested_names
+from .validation import supports_default
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from hope_flex_fields.models import FlexField  # type: ignore[import-untyped]
+
     from country_workspace.models import Program, User
     from country_workspace.models.program import BeneficiaryScope
 
@@ -24,137 +27,188 @@ if TYPE_CHECKING:
     from .draft import ProgramConfigurationDraft
 
 
-type Rows = list[tuple[str, Any, Any]]
+def _list_edits(added: list[str], removed: list[str]) -> list[str]:
+    actions = ((_("Added"), added), (_("Removed"), removed))
+    return [f"{action} · {', '.join(names)}" for action, names in actions if names]
 
 
-def _defaults(change: "BeneficiaryChanges", original: dict[str, Any]) -> tuple[Rows, list[str]]:
-    rows, warnings = [], []
-    for name in sorted(change.set_defaults.keys() | change.clear_defaults | change.default_fields.keys()):
-        before = original.get(name)
-        after = None if name in change.clear_defaults else change.set_defaults.get(name, before)
+def _list_changes(previous: list[str], current: list[str], label: "Callable[[str], str]") -> list[str]:
+    return _list_edits(
+        added=[label(name) for name in current if name not in previous],
+        removed=[label(name) for name in previous if name not in current],
+    )
+
+
+def _choice_label(field: "FlexField", value: Any) -> str | None:
+    definition = field.definition
+    if (
+        issubclass(definition.field_type, forms.ChoiceField)
+        and not issubclass(definition.field_type, forms.MultipleChoiceField)
+        and isinstance(definition.attributes_strategy, DefaultAttributeHandler)
+        and "choices" in field.get_merged_attrs()
+    ):
+        choice = field.get_field(required=False)
+        code = str(choice.prepare_value(value))
+        return next((label for key, label in flatten_choices(choice.choices) if str(key) == code), None)
+    return None
+
+
+def _defaults(change: "BeneficiaryChanges", original: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
+    values = {}
+    warnings = []
+    for name in sorted(change.set_defaults.keys() | change.clear_defaults):
         field = change.default_fields.get(name)
-        if field and after is not None:
-            if field.fieldset.name in GROUPS:
-                warnings.append(_("%(name)s can create an incomplete document or account.") % {"name": name})
-            definition = field.definition
-            if (
-                issubclass(definition.field_type, forms.ChoiceField)
-                and isinstance(definition.attributes_strategy, DefaultAttributeHandler)
-                and "choices" in field.get_merged_attrs()
-            ):
-                try:
-                    choice = field.get_field(required=False)
-                    choice.clean(after)
-                    if not isinstance(after, list):
-                        label = dict(flatten_choices(choice.choices)).get(choice.prepare_value(after))
-                        if label is not None:
-                            after = f"{after} ({label})"
-                except (ValidationError, FlexFieldCreationError):
-                    warnings.append(_("Check the existing default for %(name)s.") % {"name": name})
-        if name in change.set_defaults or name in change.clear_defaults:
-            rows.append((_("Default for %(name)s") % {"name": name}, before, after))
-    return rows, warnings
-
-
-def _section(program: "Program", scope: "BeneficiaryScope", change: "BeneficiaryChanges") -> dict[str, Any]:
-    model = SCOPES[scope]
-    rows, warnings = _defaults(change, program.get_default_fields_for(model))
-    if change.columns is not None:
-        old = program.get_columns_for(model)
-        rows.append((_("Columns"), ", ".join(old), ", ".join(change.columns)))
-        dropped = [c for c in old if c.removeprefix("flex_fields__") in change.removed_fields]
-        if dropped:
-            warnings.append(_("Columns removed with their fields: %(names)s") % {"names": ", ".join(dropped)})
-    if cleared := change.clear_defaults & change.removed_fields:
-        warnings.append(_("Defaults removed with their fields: %(names)s") % {"names": ", ".join(sorted(cleared))})
-    if change.alien_fields is not None:
-        previous = alien_fields(program, scope)
-        rows.append((_("Alien Fields to Ignore"), ", ".join(previous), ", ".join(change.alien_fields)))
-        names = split_ignored_fields("\n".join(previous + change.alien_fields))
-        for source in Batch.BatchSource:
-            if overlap := names & get_source_ignored_fields(model, source):
+        previous = change.previous_fields.get(name, field) if name in original else None
+        old_type = previous.definition.field_type if previous else forms.Field
+        new_type = field.definition.field_type if field else forms.Field
+        as_json = issubclass(old_type, forms.JSONField) or issubclass(new_type, forms.JSONField)
+        before = format_value(original[name], field_type=old_type, as_json=as_json) if name in original else None
+        if name in change.clear_defaults:
+            if field and not supports_default(field):
                 warnings.append(
-                    _("%(source)s imports also ignore %(names)s via Constance.")
-                    % {"source": source.label, "names": ", ".join(sorted(overlap))}
+                    _("The new type of %(name)s does not support a default. It will be cleared.") % {"name": name}
                 )
-    if change.ignored:
-        warnings.append(_("Ignored DataChecker fields: %(names)s") % {"names": ", ".join(sorted(change.ignored))})
-    rows.extend(_field_rows(change))
-    return {"rows": rows, "warnings": warnings, "change": change, "removed": sorted(change.removed_fields)}
+            values[name] = f"{before} → {_('Cleared')}"
+            continue
+
+        after = change.set_defaults[name]
+        value = format_value(after, field_type=new_type, as_json=as_json)
+        if before == value:
+            before = format_value(original[name], as_json=True)
+            value = format_value(after, as_json=True)
+        if field and after is not None and name not in change.default_errors:
+            label = _choice_label(field, after)
+            if label and str(label) not in (value, str(after)):
+                value += f" ({label})"
+        values[name] = f"{before} → {value}" if before is not None else value
+    return values, warnings
 
 
-def _field_rows(change: "BeneficiaryChanges") -> Rows:
-    rows: Rows = []
+def _field_rows(change: "BeneficiaryChanges", defaults: dict[str, str]) -> dict[str, list[str]]:
+    rows: dict[str, list[str]] = {}
     for item in change.fieldsets:
-        if item.action in {"reuse", "remove"}:
-            prefix = item.member.prefix or _("No prefix")
-            before, after = (prefix, None) if item.action == "remove" else (None, prefix)
-            rows.append((item.member.fieldset.name, before, after))
+        source = item.source_fields if change.current == change.checker else change.previous_fields
         for name, edit in item.fields.items():
-            source = item.source_fields if change.current == change.checker else change.previous_fields
             previous = dict(field_attributes(source[name])) if name in source else {}
             for key, value in edit.items():
-                rows.append((f"{name} · {key.title()}", previous.get(key), value))
-        for new in item.new_fields:
-            state = _("Required") if new.attrs["required"] else _("Optional")
-            rows.append((new.name, None, f"{new.attrs['label']} · {new.definition.name} · {state}"))
+                if previous.get(key) == value:
+                    continue
+                label = _("Label") if key == "label" else _("Required")
+                before = f"{format_value(previous[key])} → " if key in previous else ""
+                rows.setdefault(name, []).append(f"{label} · {before}{format_value(value)}")
+        for field in item.new_fields:
+            state = _("Required") if field.attrs["required"] else _("Optional")
+            rows[field.name] = [
+                f"{_('New field')} · {field.definition.name} · {state}",
+                f"{_('Label')} · {field.attrs['label']}",
+            ]
+    for name, value in defaults.items():
+        rows.setdefault(name, []).append(f"{_('Default')} · {value}")
     return rows
 
 
-def _settings(program: "Program", changes: "ProgramConfigurationChanges") -> Rows:
-    settings: Rows = []
-    if "beneficiary_validator" in changes.settings:
-        choices = dict(beneficiary_validator_registry.as_choices())
-        old = type(program.beneficiary_validator).__name__ if program.beneficiary_validator else None
-        settings.append((_("Beneficiary Validator"), old, choices.get(changes.settings["beneficiary_validator"])))
-    if "alien_validation_enabled" in changes.settings:
-        settings.append(
-            (
-                _("Alien Validation Enabled"),
-                program.alien_validation_enabled,
-                changes.settings["alien_validation_enabled"],
+def _checker_action(change: "BeneficiaryChanges") -> str:
+    if change.action == "assign":
+        return _("Switch to") if change.current else _("Assign")
+    if change.action == "copy":
+        return _("Create and assign")
+    return _("Update") if change.action == "update" else ""
+
+
+def _section(
+    program: "Program", scope: "BeneficiaryScope", change: "BeneficiaryChanges", *, active: bool
+) -> dict[str, Any]:
+    model = SCOPES[scope]
+    defaults, warnings = _defaults(change, program.get_default_fields_for(model))
+    section: dict[str, Any] = {
+        "change": change,
+        "checker_action": _checker_action(change),
+        "removed_fields": sorted(change.removed_fields),
+        "default_errors": sorted(change.default_errors.items()),
+        "warnings": warnings,
+    }
+    if active and change.removed_fields:
+        warnings.append(
+            _(
+                "Saving keeps existing values. Validation or reprocessing may remove them or report Alien Fields. "
+                "Check affected transformers."
             )
         )
+    if active and change.removed_images:
+        warnings.append(_("A later push may delete previously uploaded images from HOPE Storage."))
+    rows = []
+    if change.columns is not None:
+        columns = _list_changes(
+            program.get_columns_for(model), change.columns, lambda name: column_label(program, name)
+        )
+        rows.append((_("Columns"), columns))
+    for title, template in ((_("Documents"), DOCUMENT_FIELDSET_NAME), (_("Accounts"), ACCOUNT_FIELDSET_NAME)):
+        groups = [item for item in change.fieldsets if item.member.fieldset.name == template]
+        edits = _list_edits(
+            added=[item.member.prefix or _("No prefix") for item in groups if item.action == "reuse"],
+            removed=[item.member.prefix or _("No prefix") for item in groups if item.action == "remove"],
+        )
+        rows.append((title, edits))
+    rows.extend(_field_rows(change, defaults).items())
+    if change.alien_fields is not None:
+        previous = alien_fields(program, scope)
+        alien = _list_changes(previous, change.alien_fields, lambda n: f'"{n}"' if "," in n else n)
+        rows.append((_("Alien Fields to Ignore"), alien))
+        removed_names = split_ignored_fields("\n".join(previous)) - split_ignored_fields("\n".join(change.alien_fields))
+        info = []
+        for source in Batch.BatchSource:
+            if removed_names and (overlap := removed_names & get_source_ignored_fields(model, source)):
+                label = "XLS" if source == Batch.BatchSource.RDI else source.label
+                info.append(
+                    _("%(source)s imports will still ignore %(names)s.")
+                    % {"source": label, "names": ", ".join(sorted(overlap))}
+                )
+        section["info"] = info
+    section["rows"] = [(name, edits) for name, edits in rows if edits]
+    if change.ignored:
+        warnings.append(_("Ignored DataChecker fields: %(names)s") % {"names": ", ".join(sorted(change.ignored))})
+    return section
+
+
+def _settings(program: "Program", changes: "ProgramConfigurationChanges") -> dict[str, list[str]]:
+    settings = {}
+    if "beneficiary_validator" in changes.settings:
+        choices = dict(beneficiary_validator_registry.as_choices())
+        old = type(program.beneficiary_validator).__name__ if program.beneficiary_validator else "—"
+        settings[_("Beneficiary Validator")] = [f"{old} → {choices[changes.settings['beneficiary_validator']]}"]
+    if "alien_validation_enabled" in changes.settings:
+        enabled = changes.settings["alien_validation_enabled"]
+        settings[_("Alien Validation Enabled")] = [
+            f"{format_value(program.alien_validation_enabled)} → {format_value(enabled)}"
+        ]
     return settings
 
 
 def review_context(
     program: "Program", draft: "ProgramConfigurationDraft", changes: "ProgramConfigurationChanges", user: "User"
 ) -> dict[str, Any]:
-    names = suggested_names(program, changes)
     review = draft["review"]
-    review["names"] = list(names)
     review["mappings"] = {}
     mappings = review_mappings(program, changes, user)
+    copy_scopes = {scope for scope in mappings if changes.beneficiaries[scope].action == "copy"}
+    if copy_scopes and not can_access_mappings(user, program, "add"):
+        copy_scopes.clear()
     sections: dict[str, Any] = {}
-    if settings := _settings(program, changes):
-        sections["settings"] = {"title": _("Programme Settings"), "rows": settings}
+    settings = _settings(program, changes)
+    # Checker selection is edited in Programme Settings and shown under the beneficiary.
+    if settings or any(change.current != change.checker for change in changes.beneficiaries.values()):
+        sections["settings"] = {"rows": settings.items()}
     for scope, change in changes.beneficiaries.items():
-        section = sections[scope] = _section(program, scope, change)
-        section["title"] = _("People") if program.is_social_worker_program else scope.title()
-        section["active"] = changes.risks.get(f"{scope}_active")
-        section["names"] = []
+        section = sections[scope] = _section(program, scope, change, active=changes.risks.get(f"{scope}_active", False))
         section["mappings"] = mappings.get(scope, [])
-        if change.action == "copy" and section["mappings"] and can_access_mappings(user, program, "add"):
+        if scope in copy_scopes:
             section["can_copy"] = True
             for key, mapping, _missing in section["mappings"]:
                 review["mappings"][key] = mapping_checksum(mapping)
-    for key, scope, item in name_targets(changes):
-        label = _("New DataChecker name")
-        if item:
-            source = item.member.fieldset.name or _("Custom")
-            label = _("New Fieldset name for %(source)s") % {"source": f"{source} {item.member.prefix}".strip()}
-        sections[scope]["names"].append((key, label, draft.get("names", {}).get(key, names[key])))
-    if "names" in draft:
-        draft["names"] = {k: v for k, v in draft["names"].items() if k in names and v != names[k]}
     if "copies" in draft:
         draft["copies"] = {k: v for k, v in draft["copies"].items() if review["mappings"].get(k) == v}
-    reset = any(k.endswith("_reset") for k in changes.risks)
     return {
         "sections": sections,
-        "reset": reset,
-        "alien_only": bool(changes.risks)
-        and "beneficiary_validator" not in changes.settings
-        and all(c.action == "keep" for c in changes.beneficiaries.values()),
+        "reset": any(k.endswith("_reset") for k in changes.risks),
         "no_changes": not changes.kinds,
     }
