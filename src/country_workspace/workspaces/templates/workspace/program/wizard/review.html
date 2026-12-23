@@ -1,12 +1,23 @@
 {% extends "workspace/program/wizard/base.html" %}
-{% load i18n %}
-{% block step_title %}
-    {% translate "Review & Save" %}
-{% endblock %}
+{% load i18n workspace_collections %}
 {% block step_content %}
     <input type="hidden" name="review_id" value="{{ draft.review.id }}" />
+    {% if blocked_reason %}
+        <p class="errors my-2" role="alert">
+            {% translate "Saving is blocked." %} {{ blocked_reason }}
+            {% if blocking_job_id %}
+                <a class="font-medium underline"
+                   href="{% url 'workspace:workspaces_countryasyncjob_change' blocking_job_id %}"
+                   target="_blank"
+                   rel="noopener">{% blocktranslate %}View job #{{ blocking_job_id }}{% endblocktranslate %}</a> ·
+            {% endif %}
+            <button type="submit" name="action" value="review" class="font-medium underline">
+                {% translate "Check again" %}
+            </button>
+        </p>
+    {% endif %}
     {% for message in problems %}
-        <p class="errornote">
+        <p class="errornote errors my-2" role="alert">
             {{ message }}
         </p>
     {% endfor %}
@@ -16,136 +27,113 @@
         </p>
     {% endif %}
     {% if reset %}
-        <p class="text-amber-800">
+        <p class="wizard-warning">
             {% translate "Saving resets validation results for all checked active records in this programme. Run Validate Programme again." %}
         </p>
-    {% elif alien_only %}
-        <p class="text-amber-800">
-            {% translate "Existing validation results remain in use for RDPs. Consider validating the programme again after changing Alien Fields." %}
-        </p>
     {% endif %}
-    {% for step, section in sections.items %}
-        <fieldset class="module">
-            <legend>
-                {{ section.title }}
-            </legend>
-            {% with change=section.change %}
-                {% if change %}
-                    <p>
-                        {% translate "DataChecker" %} · {{ change.current.name|default:"—" }}
-                        {% if change.action == "copy" %}
-                            → {% translate "New copy of" %} {{ change.checker.name }}
-                        {% elif change.action == "assign" %}
-                            → {{ change.checker.name }}
-                        {% elif change.action == "update" %}
-                            ({% translate "Update in place" %})
-                        {% endif %}
-                    </p>
+    {% for step, label in edit_steps.items %}
+        <section class="my-4" id="review-{{ step }}">
+            <div class="flex flex-wrap items-center gap-3 mb-1">
+                <h2 class="type-section-title">
+                    {{ label }}
+                </h2>
+                {% if sections and step not in sections %}
+                    <span class="text-sm text-gray-500">{% translate "No changes" %}</span>
                 {% endif %}
-                {% if change.removed_fields %}
-                    <p>
-                        {% translate "Fields removed" %} · {{ section.removed|join:", " }}
-                    </p>
-                    {% if section.active %}
-                        <p class="text-amber-800">
-                            {% translate "Saving keeps existing values. Validation or reprocessing may remove them or report Alien Fields. Check affected transformers." %}
+                <button type="submit"
+                        name="action"
+                        value="{{ step }}"
+                        class="btn-text btn-small ml-auto"
+                        aria-label="{% blocktranslate %}Edit {{ label }}{% endblocktranslate %}">
+                    {% translate "Edit" %}
+                </button>
+            </div>
+            {% with section=sections|get_item:step %}
+                {% if section.checker_action %}
+                    {% with change=section.change %}
+                        <p class="type-value">
+                            {% translate "DataChecker" %} · {{ section.checker_action }}
+                            <strong>{{ change.new_checker_name|default:change.checker.name }}</strong>
                         </p>
-                        {% if change.removed_images %}
-                            <p class="text-amber-800">
-                                {% translate "A later push may delete previously uploaded images from HOPE Storage." %}
+                        {% if change.action == "copy" %}
+                            <p class="helptext">
+                                {% translate "Based on" %} {{ change.checker.name }}
                             </p>
                         {% endif %}
-                    {% endif %}
+                        {% if change.current and change.current != change.checker %}
+                            <p class="helptext">
+                                {% translate "Currently using" %} {{ change.current.name }}.
+                                {% translate "The previous DataChecker will be kept. This programme will use the new checker's fields and rules." %}
+                            </p>
+                        {% endif %}
+                    {% endwith %}
                 {% endif %}
+                {% for name, messages in section.default_errors %}
+                    <p class="errornote errors my-2" role="alert">
+                        {% blocktranslate %}Default for <strong>{{ name }}</strong>{% endblocktranslate %} · {{ messages|join:" " }}
+                    </p>
+                {% endfor %}
                 {% for warning in section.warnings %}
-                    <p class="text-amber-800">
+                    <p class="wizard-warning">
                         {{ warning }}
                     </p>
                 {% endfor %}
-                {% for label, before, after in section.rows %}
-                    <p>
-                        <strong>{{ label }}</strong> · {{ before|default_if_none:"—" }} → {{ after|default_if_none:"—" }}
+                {% if section.rows %}
+                    <table class="wizard-fields w-full text-sm mt-2">
+                        <thead class="border-b border-gray-200 bg-gray-50">
+                            <tr>
+                                <th scope="col" class="w-1/4">
+                                    <span class="block w-32">{% translate "Setting" %}</span>
+                                </th>
+                                <th scope="col">
+                                    {% translate "Changes" %}
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-gray-200">
+                            {% for name, edits in section.rows %}
+                                <tr>
+                                    <th scope="row" class="font-normal text-ink align-top pt-1">
+                                        {{ name }}
+                                    </th>
+                                    <td class="align-top">
+                                        {% for edit in edits %}
+                                            <div>
+                                                {{ edit }}
+                                            </div>
+                                        {% endfor %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                {% endif %}
+                {% for message in section.info %}
+                    <p class="helptext">
+                        {{ message }}
                     </p>
                 {% endfor %}
-                {% for key, label, value in section.names %}
-                    <div class="form-row">
-                        <label for="id_{{ key }}">
-                            {{ label }}
-                        </label>
-                        <input id="id_{{ key }}" name="name-{{ key }}" value="{{ value }}" maxlength="255" required />
-                    </div>
-                {% endfor %}
-                {% if change.fieldsets %}
-                    <details>
-                        <summary class="cursor-pointer">
-                            {% translate "Fieldset details" %}
+                {% if section.removed_fields %}
+                    <details class="my-2 text-sm">
+                        <summary class="cursor-pointer font-medium">
+                            {% translate "Removed fields" %} ({{ section.removed_fields|length }})
                         </summary>
-                        {% for item in change.fieldsets %}
-                            <p>
-                                {{ item.action|capfirst }} · {{ item.member.fieldset.name|default:"Custom" }} <code>{{ item.member.prefix }}</code>
-                            </p>
-                        {% endfor %}
+                        <ul class="wizard-options mt-2">
+                            {% for name in section.removed_fields %}
+                                <li>
+                                    {{ name }}
+                                </li>
+                            {% endfor %}
+                        </ul>
                     </details>
                 {% endif %}
-                {% if change.current and change.action == "copy" or change.current and change.action == "assign" %}
-                    <p class="text-amber-800">
-                        {% translate "Existing mappings stay with the original DataChecker. Check your mapping selection before importing or reprocessing." %}
-                    </p>
+                {% if section.mappings %}
+                    {% include "workspace/program/wizard/review_mappings.html" with section=section copies=draft.copies only %}
                 {% endif %}
-                {% for key, mapping, missing in section.mappings %}
-                    {% if forloop.first %}
-                        <h3>
-                            {% translate "Mapping Importers" %}
-                        </h3>
-                    {% endif %}
-                    <div class="form-row">
-                        <strong>{{ mapping.name }}</strong> {{ mapping.description }}
-                        {% if section.can_copy %}
-                            <label>
-                                <input type="checkbox" name="copy" value="{{ key }}" {% if key in draft.copies %}checked{% endif %} />
-                                {% translate "Copy" %}
-                            </label>
-                        {% elif change.action == "assign" %}
-                            {% if mapping.data_checker_id == change.checker.pk %}
-                                {% translate "Available after saving" %}
-                            {% else %}
-                                {% translate "Unavailable after saving" %}
-                            {% endif %}
-                        {% endif %}
-                        {% for rule in missing %}
-                            <p class="text-amber-800">
-                                {% translate "Target field removed" %} · <code>{{ rule }}</code>
-                            </p>
-                        {% endfor %}
-                        <details>
-                            <summary class="cursor-pointer">
-                                {% translate "Show rules" %}
-                            </summary>
-                            <pre class="whitespace-pre-wrap">{{ mapping.rules }}</pre>
-                        </details>
-                    </div>
-                {% endfor %}
             {% endwith %}
-        </fieldset>
+        </section>
     {% endfor %}
-    <div class="flex flex-wrap gap-4 my-4">
-        <button type="submit" name="action" value="settings" class="button secondary">
-            {% translate "Edit Programme Settings" %}
-        </button>
-        {% if targets.household %}
-            <button type="submit" name="action" value="household" class="button secondary">
-                {% translate "Edit Household" %}
-            </button>
-        {% endif %}
-        <button type="submit" name="action" value="individual" class="button secondary">
-            {% if original.is_social_worker_program %}
-                {% translate "Edit People" %}
-            {% else %}
-                {% translate "Edit Individual" %}
-            {% endif %}
-        </button>
-    </div>
-{% endblock %}
+{% endblock step_content %}
 {% block actions %}
     {% if no_changes %}
         <button type="submit" name="action" value="cancel" class="button">
@@ -156,4 +144,4 @@
             {% translate "Save changes" %}
         </button>
     {% endif %}
-{% endblock %}
+{% endblock actions %}

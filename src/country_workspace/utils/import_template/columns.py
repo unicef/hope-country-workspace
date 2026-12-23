@@ -194,41 +194,15 @@ def _reference_column(name: str, form_field: forms.Field, spec: SheetSpec) -> Co
     )
 
 
-def _configured_columns_order(plan: SheetPlan) -> list[str]:
-    from country_workspace.state import state
-
-    program = state.program
-    if not program:
-        return []
-    attr = {
-        "household_checker": "household_columns",
-        "individual_checker": "individual_columns",
-    }.get(plan.spec.checker_attr)
-    if not attr:
-        return []
-    raw = getattr(program, attr, "") or ""
-    return [c.strip() for c in raw.replace(",", "\n").splitlines() if c.strip()]
-
-
 def build_columns(plan: SheetPlan) -> list[Column]:
     """Id columns first, then the fields of the checker (minus the ones already provided as ids)."""
     spec = plan.spec
     columns = [Column(id_column.name, required=True, notes=(str(id_column.note),)) for id_column in spec.id_columns]
     provided = {column.name for column in columns}
 
-    items: list[tuple[str, forms.Field, str]] = []
     for name, form_field in plan.checker.get_form_class().base_fields.items():
-        header = f"{spec.prefix}{name}"
-        if header in provided:
+        if (header := f"{spec.prefix}{name}") in provided:
             continue
-        items.append((name, form_field, header))
-
-    configured = _configured_columns_order(plan)
-    if configured:
-        rank = {name: i for i, name in enumerate(configured)}
-        items.sort(key=lambda it: (rank.get(it[2], len(rank)),))
-
-    for name, form_field, header in items:
         if name in spec.reference_fields:
             columns.append(_reference_column(header, form_field, spec))
         else:

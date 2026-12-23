@@ -1,3 +1,4 @@
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -75,7 +76,6 @@ def app(
         ("household_checker", ""),
         ("individual_checker", ""),
         ("beneficiary_validator", fqn(FullHouseholdValidator)),
-        ("alien_validation_enabled", False),
     ],
 )
 def test_unfinished_rdp_blocks_entire_programme_edit(app, program, field, value):
@@ -83,27 +83,31 @@ def test_unfinished_rdp_blocks_entire_programme_edit(app, program, field, value)
     with select_office(app, program.country_office, program):
         form = app.get(program.get_change_url()).forms["countryprogram_form"]
         form[field] = value
+        form["alien_validation_enabled"] = False
         form["serializer"] = ""
         RdpFactory(program=program, status=Rdp.PushStatus.FAILURE)
         response = form.submit()
 
     assert "unfinished RDP" in response.text
     program.refresh_from_db()
+    assert program.alien_validation_enabled
     assert program.serializer_id is not None
     assert program.version == form_version
 
 
 @pytest.mark.parametrize("social", [False, True])
-def test_unfinished_rdp_allows_serializer_change(app, program, social):
+def test_unfinished_rdp_allows_serializer_and_alien_validation_changes(app, program, social):
     program.is_social_worker_program = social
     program.save(update_fields=["is_social_worker_program"])
     with select_office(app, program.country_office, program):
         RdpFactory(program=program)
         form = app.get(program.get_change_url()).forms["countryprogram_form"]
+        form["alien_validation_enabled"] = False
         form["serializer"] = ""
         assert form.submit().status_code == 302
 
     program.refresh_from_db()
+    assert not program.alien_validation_enabled
     assert program.serializer_id is None
 
 
@@ -135,17 +139,102 @@ def test_programme_form_rejects_missing_programme_type(app, program):
     assert program.household_checker_id is not None
 
 
-def test_unfinished_rdp_blocks_alien_fields_but_allows_columns(app, program):
+def test_stale_programme_form_cannot_restore_previous_checker(app, program) -> None:
+    with select_office(app, program.country_office, program):
+        form = app.get(program.get_change_url()).forms["countryprogram_form"]
+        program.individual_checker = DataCheckerFactory()
+        program.save(update_fields=["individual_checker", "version"])
+        form["serializer"] = ""
+        response = form.submit().follow()
+
+    assert "This form is out of date" in response.text
+    assert response.forms["countryprogram_form"]["individual_checker"].value == str(program.individual_checker_id)
+    program.refresh_from_db()
+    assert program.serializer_id is not None
+
+
+@pytest.mark.parametrize(
+    ("action", "form_id"),
+    [("household_columns", "configure-columns"), ("household_defaults", "set-defaults-form")],
+)
+def test_stale_settings_form_cannot_overwrite_new_values(app, program, action: str, form_id: str) -> None:
+    url = reverse(f"workspace:workspaces_countryprogram_{action}", args=[program.pk])
+    with select_office(app, program.country_office, program):
+        old = app.get(url).forms[form_id]
+        current = app.get(url).forms[form_id]
+        if action == "household_columns":
+            current["columns"] = ["name"]
+        else:
+            current["fields"] = True
+            current["consent"] = "yes"
+        current.submit()
+        response = old.submit().follow()
+
+    assert "This form is out of date" in response.text
+    program.refresh_from_db()
+    if action == "household_columns":
+        assert program.household_columns == "name"
+    else:
+        assert program.system_fields["default_fields"]["household"] == {"consent": "yes"}
+
+
+def test_unfinished_rdp_allows_alien_fields_and_columns(app, program):
     RdpFactory(program=program)
     with select_office(app, program.country_office, program):
         url = reverse("workspace:workspaces_countryprogram_household_alien_fields_to_ignore", args=[program.pk])
-        assert "unfinished RDP" in app.post(url, {"new_columns": ["source"]}).follow().text
+        app.post(url, {"new_columns": ["source"]})
         url = reverse("workspace:workspaces_countryprogram_household_columns", args=[program.pk])
-        app.post(url, {"columns": ["id", "name"]})
+        app.post(url, {"columns": ["id", "name"], "_program_version": program.version})
 
     program.refresh_from_db()
-    assert program.hh_alien_columns_to_ignore is None
+    assert program.hh_alien_columns_to_ignore == "source"
     assert program.household_columns == "id\nname"
+
+
+def test_pending_job_blocks_alien_validation_and_ignored_fields(app, program):
+    with select_office(app, program.country_office, program):
+        form = app.get(program.get_change_url()).forms["countryprogram_form"]
+        form["alien_validation_enabled"] = False
+        AsyncJobFactory(program=program, action=fqn(import_from_rdi), curr_async_result_id="queued")
+        assert "conflicting background job" in form.submit().text
+        url = reverse("workspace:workspaces_countryprogram_household_alien_fields_to_ignore", args=[program.pk])
+        assert "conflicting background job" in app.post(url, {"new_columns": ["source"]}).follow().text
+
+    program.refresh_from_db()
+    assert program.alien_validation_enabled
+    assert program.hh_alien_columns_to_ignore is None
+
+
+@pytest.mark.parametrize(("before", "after"), [(0, False), (1, True), (False, 0), (True, 1)])
+def test_set_defaults_preserves_json_types(app, program, before, after) -> None:
+    program.individual_checker = DataCheckerFactory(fields=[("bank_data", forms.JSONField)])
+    program.system_fields = {"default_fields": {"individual": {"bank_data": {"verified": before}}}}
+    program.save()
+    url = reverse("workspace:workspaces_countryprogram_individual_defaults", args=[program.pk])
+    with select_office(app, program.country_office, program):
+        form = app.get(url).forms["set-defaults-form"]
+        form["bank_data"] = json.dumps({"verified": after})
+        assert form.submit().status_code == 302
+
+    program.refresh_from_db()
+    saved = program.system_fields["default_fields"]["individual"]["bank_data"]["verified"]
+    assert type(saved) is type(after)
+    assert saved == after
+
+
+def test_set_defaults_ignores_json_key_order(app, program) -> None:
+    program.household_checker = DataCheckerFactory(fields=[("data", forms.JSONField)])
+    program.system_fields = {"default_fields": {"household": {"data": {"a": 1, "b": True}}}}
+    program.save()
+    version = program.version
+    url = reverse("workspace:workspaces_countryprogram_household_defaults", args=[program.pk])
+    with select_office(app, program.country_office, program):
+        form = app.get(url).forms["set-defaults-form"]
+        form["data"] = '{"b": true, "a": 1}'
+        assert form.submit().status_code == 302
+
+    program.refresh_from_db()
+    assert program.version == version
 
 
 def test_defaults_recheck_import_and_preserve_other_settings(app, program):

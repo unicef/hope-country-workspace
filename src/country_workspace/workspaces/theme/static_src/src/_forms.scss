@@ -40,6 +40,88 @@ form label:has(> input[type="checkbox"]) {
   @apply checkbox-label;
 }
 
+.module:has(> form .wizard-columns) {
+  @apply w-full min-w-0;
+}
+
+.wizard-row {
+  @apply mt-3 grid gap-2 sm:grid-cols-[7rem_minmax(0,1fr)];
+
+  .type-label {
+    @apply leading-5;
+  }
+}
+
+.wizard-options {
+  @apply grid gap-x-4 gap-y-2;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  overflow-wrap: anywhere;
+}
+
+.wizard-columns {
+  #show-all-columns:focus-visible + label {
+    outline: 2px solid currentColor;
+  }
+
+  #show-all-columns:checked + label span:first-child,
+  #show-all-columns:not(:checked) + label span:last-child,
+  &:has(#show-all-columns:not(:checked)) .wizard-row:not(:has(:checked)),
+  &:has(#show-all-columns:not(:checked)) label:has(> input:not(:checked)) {
+    display: none;
+  }
+}
+
+.wizard-add-field {
+  @apply my-3 flex flex-wrap items-end gap-3;
+
+  > div,
+  input[type="text"] {
+    @apply max-w-full;
+  }
+
+  label {
+    @apply type-label pb-1 block;
+  }
+
+  input[type="checkbox"] {
+    @apply mx-auto my-3 block;
+  }
+
+  select {
+    @apply w-64 max-w-full;
+  }
+
+  .nonfield {
+    @apply basis-full;
+  }
+}
+
+.wizard-fields {
+  th,
+  td {
+    @apply px-3;
+    overflow-wrap: anywhere;
+  }
+
+  thead th {
+    @apply type-label whitespace-nowrap py-2;
+  }
+
+  input:not([type="checkbox"]),
+  select,
+  textarea {
+    @apply w-full min-w-0;
+  }
+}
+
+#programme-setup :is(#fields, #alien-fields, .wizard-fields) .errorlist {
+  @apply errors my-1;
+}
+
+.wizard-warning {
+  @apply my-2 rounded border border-yellow-200 bg-yellow-50 p-2 text-sm text-yellow-800;
+}
+
 a.button,
 input[type="submit"],
 input[type="button"],

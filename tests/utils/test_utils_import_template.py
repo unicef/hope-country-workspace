@@ -55,11 +55,6 @@ def program(mocker: MockerFixture) -> Callable[..., Any]:
             household_checker=household,
             individual_checker=individual,
             country_office=None,
-            household_columns="",
-            individual_columns="",
-            hh_alien_columns_to_ignore="",
-            ind_alien_columns_to_ignore="",
-            alien_validation_enabled=False,
         )
 
     return _make
@@ -380,25 +375,6 @@ def test_filled_master_detail_template_is_read_by_the_importer(
     ]
     assert [i["full_name"] for i in individuals] == ["John Doe"]
     assert individuals[0]["household_id"] == households[0]["household_id"]
-
-
-def test_configured_column_order_is_ignored_without_selected_program() -> None:
-    from country_workspace.state import state
-    from country_workspace.utils.import_template.columns import _configured_columns_order
-    from country_workspace.utils.import_template.layout import HOUSEHOLDS, SheetPlan
-
-    with state.set(program=None):
-        assert _configured_columns_order(SheetPlan(HOUSEHOLDS, None)) == []
-
-
-def test_configured_column_order_is_ignored_for_unknown_checker() -> None:
-    from country_workspace.state import state
-    from country_workspace.utils.import_template.columns import _configured_columns_order
-    from country_workspace.utils.import_template.layout import HOUSEHOLDS, SheetPlan
-
-    spec = HOUSEHOLDS._replace(checker_attr="people_checker")
-    with state.set(program=SimpleNamespace(household_columns="size")):
-        assert _configured_columns_order(SheetPlan(spec, None)) == []
 
 
 def test_filled_people_template_is_read_by_the_importer(

@@ -3,7 +3,7 @@ from itertools import count
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
@@ -15,13 +15,13 @@ from country_workspace.signals import collect_invalidations, invalidate_program
 from country_workspace.validators.registry import beneficiary_validator_registry
 from country_workspace.workspaces.models import CountryProgram
 
-from .changes import STANDARD_CHECKERS, TEMPLATES, build_configuration_changes
-from .draft import SCOPES, configuration_checksum
+from .changes import BUILTIN_CHECKER_NAMES, TEMPLATES, build_configuration_changes
+from .draft import SCOPES, configuration_checksum, custom_fieldsets
 from .mappings import copy_mappings, selected_mappings
-from .policy import ChangeKind, ProgramConfigurationPolicy
+from .policy import ProgramConfigurationPolicy
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
 
     from country_workspace.models import User
 
@@ -36,7 +36,7 @@ def _lock_ids(changes: "ProgramConfigurationChanges") -> dict[str, list[int]]:
     """Keep only IDs required to repeat the reviewed decisions under row locks."""
     ids: dict[str, set[int]] = {model.__name__: set() for model in _LOCK_ORDER}
     for change in changes.beneficiaries.values():
-        if change.fieldsets and change.checker.name not in STANDARD_CHECKERS:
+        if change.fieldsets and not change.is_standard:
             ids["DataChecker"].add(change.checker.pk)
         if change.action != "update":
             continue
@@ -50,11 +50,10 @@ def _lock_ids(changes: "ProgramConfigurationChanges") -> dict[str, list[int]]:
 
 
 def _review_risks(program: Program, changes: "ProgramConfigurationChanges") -> dict[str, bool]:
-    if ChangeKind.VALIDATION not in changes.kinds:
+    if "beneficiary_validator" not in changes.settings and all(
+        change.action == "keep" for change in changes.beneficiaries.values()
+    ):
         return {}
-    reset = "beneficiary_validator" in changes.settings or any(
-        change.action != "keep" for change in changes.beneficiaries.values()
-    )
     risks = {}
     for scope, records in (
         (BeneficiaryScope.HOUSEHOLD, program.households),
@@ -62,9 +61,9 @@ def _review_risks(program: Program, changes: "ProgramConfigurationChanges") -> d
     ):
         active = records.filter(removed=False)
         change = changes.beneficiaries.get(scope)
-        if reset and active.filter(last_checked__isnull=False).exists():
+        if active.filter(last_checked__isnull=False).exists():
             risks[f"{scope}_reset"] = True
-        if (not reset or (change and change.removed_fields)) and active.exists():
+        if change and (change.removed_fields or change.removed_images) and active.exists():
             risks[f"{scope}_active"] = True
     return risks
 
@@ -73,9 +72,11 @@ def _review_checksum(draft: "ProgramConfigurationDraft", changes: "ProgramConfig
     actions = {
         scope: (
             change.action,
-            [(item.member.pk, item.action) for item in change.fieldsets],
+            change.new_checker_name,
+            [(item.member.pk, item.action, item.new_name) for item in change.fieldsets],
             sorted(change.removed_fields),
             sorted(change.removed_images),
+            sorted(change.clear_defaults),
         )
         for scope, change in changes.beneficiaries.items()
     }
@@ -88,11 +89,17 @@ def _checked_changes(program: Program, draft: "ProgramConfigurationDraft") -> "P
     changes = build_configuration_changes(program, draft)
     check = ProgramConfigurationPolicy(program).check(changes.kinds)
     if not check.allowed:
-        raise ValidationError(check.reason or _("Configuration change is not allowed."), code="blocked")
+        changes.blocker = check
     if "beneficiary_validator" in changes.settings and changes.settings["beneficiary_validator"] not in dict(
         beneficiary_validator_registry.as_choices()
     ):
         raise ValidationError(_("Choose a valid beneficiary validator."))
+    try:
+        _set_names(program, changes)
+    except ImproperlyConfigured as exc:
+        raise ValidationError(
+            _("A programme code and office slug are required to name a DataChecker or Fieldset.")
+        ) from exc
     changes.risks = _review_risks(program, changes)
     return changes
 
@@ -100,71 +107,54 @@ def _checked_changes(program: Program, draft: "ProgramConfigurationDraft") -> "P
 def prepare_review(program: Program, draft: "ProgramConfigurationDraft") -> "ProgramConfigurationChanges":
     draft.pop("review", None)
     changes = _checked_changes(program, draft)
+    blocked = changes.blocker or changes.has_default_errors
     draft["review"] = {
         "id": uuid4().hex,
-        "checksum": _review_checksum(draft, changes),
-        "locks": _lock_ids(changes),
+        "checksum": "" if blocked else _review_checksum(draft, changes),
+        "locks": {} if blocked else _lock_ids(changes),
     }
     return changes
 
 
-def _fieldset_key(scope: BeneficiaryScope, item: "FieldsetChange") -> str:
-    return f"{scope}_fieldset_{item.member.pk or 'custom'}"
+def _available_name(model: type[DataChecker] | type[Fieldset], base: str, used: set[str]) -> str:
+    field = model._meta.get_field("name")
+    name = base[: field.max_length]
+    stem = re.sub(r" \(\d+\)$", "", base)
+    suffixes = count(2)
+    while name in used or model.objects.filter(name=name).exists():
+        suffix = f" ({next(suffixes)})"
+        name = stem[: field.max_length - len(suffix)] + suffix
+    field.clean(name, None)
+    used.add(name)
+    return name
 
 
-def name_targets(
-    changes: "ProgramConfigurationChanges",
-) -> "Iterator[tuple[str, BeneficiaryScope, FieldsetChange | None]]":
+def _set_names(program: Program, changes: "ProgramConfigurationChanges") -> None:
+    checkers = set(BUILTIN_CHECKER_NAMES)
+    fieldsets = set(TEMPLATES)
     for scope, change in changes.beneficiaries.items():
+        label = "People" if program.is_social_worker_program else scope.title()
         if change.action == "copy":
-            yield f"{scope}_checker", scope, None
+            change.new_checker_name = _available_name(DataChecker, f"{program.unicef_id} {label}", checkers)
         for item in change.fieldsets:
-            if item.action in {"copy", "create"}:
-                yield _fieldset_key(scope, item), scope, item
+            if item.action == "create":
+                base = f"{program.unicef_id} {label} Custom"
+            elif item.action == "copy":
+                base = item.member.fieldset.name
+                if base in TEMPLATES:
+                    base = base.replace("HOPE", program.unicef_id, 1)
+            else:
+                continue
+            item.new_name = _available_name(Fieldset, base, fieldsets)
 
 
-def _names(program: Program, changes: "ProgramConfigurationChanges", supplied: dict[str, str] | None) -> dict[str, str]:
-    used = {DataChecker: set(STANDARD_CHECKERS), Fieldset: set(TEMPLATES)}
-    names = {}
-    for key, scope, item in name_targets(changes):
-        model = Fieldset if item else DataChecker
-        field = model._meta.get_field("name")
-        if supplied is not None:
-            base = field.clean(supplied.get(key, "").strip(), None)
-        elif item and item.action == "copy":
-            base = item.member.fieldset.name
-            if base in TEMPLATES:
-                base = base.replace("HOPE", program.unicef_id, 1)
-        else:
-            label = "People" if program.is_social_worker_program else scope.title()
-            base = f"{program.unicef_id} {label}" + (" Custom" if item else "")
-
-        name = base[: field.max_length]
-        stem = re.sub(r" \(\d+\)$", "", base)
-        suffixes = count(2)
-        while name in used[model] or model.objects.filter(name=name).exists():
-            if supplied is not None:
-                raise ValidationError({key: _("This name is already taken or reserved.")})
-            suffix = f" ({next(suffixes)})"
-            name = stem[: field.max_length - len(suffix)] + suffix
-        used[model].add(name)
-        names[key] = name
-    if supplied is not None and supplied.keys() != names.keys():
-        raise ValidationError(_("The requested names do not match the review."))
-    return names
-
-
-def suggested_names(program: Program, changes: "ProgramConfigurationChanges") -> dict[str, str]:
-    return _names(program, changes, None)
-
-
-def _create_named(model: type[DataChecker] | type[Fieldset], key: str, names: dict[str, str], **kwargs: Any) -> Any:
+def _create_named(model: type[DataChecker] | type[Fieldset], name: str, **kwargs: Any) -> Any:
     try:
-        return model.objects.create(name=names[key], **kwargs)
+        return model.objects.create(name=name, **kwargs)
     except IntegrityError as exc:
         if getattr(exc.__cause__, "sqlstate", None) != "23505":
             raise
-        raise ValidationError({key: _("This name is already taken.")}) from exc
+        raise ValidationError(_("A name was taken. Review the configuration again."), code="review_changed") from exc
 
 
 def _copy_fields(item: "FieldsetChange", target: Fieldset) -> None:
@@ -201,13 +191,12 @@ def _copy_fields(item: "FieldsetChange", target: Fieldset) -> None:
         FlexField.objects.bulk_update([copies[name] for name in masters], ["master"])
 
 
-def _save_fieldset(scope: BeneficiaryScope, item: "FieldsetChange", names: dict[str, str]) -> Fieldset:
+def _save_fieldset(item: "FieldsetChange") -> Fieldset:
     target = item.member.fieldset
     if item.action in {"create", "copy"}:
         target = _create_named(
             Fieldset,
-            _fieldset_key(scope, item),
-            names,
+            item.new_name,
             group=target.group,
             validation=target.validation,
             description=target.description,
@@ -237,12 +226,11 @@ def _attach(checker: DataChecker, member: DataCheckerFieldset, fieldset: Fieldse
     )
 
 
-def _save_checker(
-    program: Program, scope: BeneficiaryScope, change: "BeneficiaryChanges", names: dict[str, str]
-) -> DataChecker:
+def _save_checker(program: Program, change: "BeneficiaryChanges") -> tuple[DataChecker, int | None]:
     checker = change.checker
+    custom_id = None
     if change.action == "copy":
-        checker = _create_named(DataChecker, f"{scope}_checker", names, description=checker.description)
+        checker = _create_named(DataChecker, change.new_checker_name, description=checker.description)
     pending = [(m, m.fieldset) for m in change.reused_members]
     for item in change.fieldsets:
         member = item.member
@@ -251,7 +239,9 @@ def _save_checker(
                 member.delete()
                 invalidate_program(program)
             continue
-        target = _save_fieldset(scope, item, names)
+        target = _save_fieldset(item)
+        if member is change.custom_member and item.action in {"create", "copy"}:
+            custom_id = target.pk
         if change.action == "copy" or not member.pk:
             pending.append((member, target))
         elif item.action == "copy":
@@ -260,15 +250,18 @@ def _save_checker(
     # Many existing memberships share order=0. Preserve the original PK order on ties.
     for member, target in sorted(pending, key=lambda pair: (pair[0].order, pair[0].pk or 0)):
         _attach(checker, member, target)
-    return checker
+    return checker, custom_id
 
 
-def _apply(program: Program, changes: "ProgramConfigurationChanges", names: dict[str, str]) -> None:
+def _apply(program: Program, changes: "ProgramConfigurationChanges") -> None:
     updates: dict[str, Any] = dict(changes.settings)
     for scope, change in changes.beneficiaries.items():
-        checker = _save_checker(program, scope, change, names)
+        checker, custom_id = _save_checker(program, change)
         if checker != change.current:
             updates[f"{scope}_checker"] = checker
+        if custom_id is not None:
+            program.system_fields["custom_fieldsets"] = {**custom_fieldsets(program), scope: custom_id}
+            updates["system_fields"] = program.system_fields
         if change.columns is not None:
             updates[f"{scope}_columns"] = "\n".join(change.columns)
         if change.alien_fields is not None:
@@ -291,11 +284,10 @@ def _apply(program: Program, changes: "ProgramConfigurationChanges", names: dict
 
 
 @transaction.atomic
-def save_configuration(  # noqa: PLR0913
+def save_configuration(
     program: Program,
     draft: "ProgramConfigurationDraft",
     review_id: str,
-    names: dict[str, str],
     *,
     can_change: "Callable[[CountryProgram], bool]",
     user: "User | None" = None,
@@ -322,14 +314,17 @@ def save_configuration(  # noqa: PLR0913
             list(model.objects.select_for_update().filter(pk__in=ids).order_by("pk").values_list("pk", flat=True))
 
     changes = _checked_changes(locked, draft)
+    if changes.blocker:
+        raise ValidationError(changes.blocker.reason or _("Configuration change is not allowed."), code="blocked")
+    if changes.has_default_errors:
+        raise ValidationError(_("Some defaults are no longer valid. Review the highlighted fields."), code="blocked")
     if review["locks"] != _lock_ids(changes) or review["checksum"] != _review_checksum(draft, changes):
         raise ValidationError(_("The programme has changed. Review the configuration again."), code="review_changed")
-    checked_names = _names(locked, changes, names)
     copies = draft.get("copies", {})
     if not copies.items() <= review.get("mappings", {}).items():
         raise ValidationError(_("Review the selected mappings again."), code="review_changed")
     selected = selected_mappings(locked, changes, copies, user)
     with collect_invalidations():
-        _apply(locked, changes, checked_names)
+        _apply(locked, changes)
         copy_mappings(locked, selected, user)
     return locked

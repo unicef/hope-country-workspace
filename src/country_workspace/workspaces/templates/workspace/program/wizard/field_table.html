@@ -1,45 +1,43 @@
 {% load i18n %}
-{{ table.non_field_errors }}
-{% if form.add_field.added %}
-    {# Prevent Enter in a text input from triggering the first Remove button. #}
-    <button type="submit" disabled hidden>
-    </button>
-{% endif %}
-<table class="w-full">
-    <thead>
+<table class="wizard-fields w-full table-fixed text-sm {% if not grouped %}min-w-[38rem]{% endif %}">
+    <thead class="sticky top-0 border-b border-gray-200 bg-gray-50">
         <tr>
             <th scope="col">
                 {% translate "Field Name" %}
             </th>
-            <th scope="col">
-                {% translate "Label" %}
-            </th>
-            <th scope="col">
-                {% translate "Type" %}
-            </th>
-            <th scope="col">
-                {% translate "Required" %}
-            </th>
+            {% if not grouped %}
+                <th scope="col" class="w-1/5">
+                    {% translate "Type" %}
+                </th>
+                <th scope="col" class="w-1/4">
+                    {% translate "Label" %}
+                </th>
+                <th scope="col" class="w-24 text-center">
+                    {% translate "Required" %}
+                </th>
+            {% endif %}
             <th scope="col">
                 {% translate "Default" %}
             </th>
-            <th scope="col">
-                {% translate "Show in List" %}
-            </th>
         </tr>
     </thead>
-    <tbody>
+    <tbody class="divide-y divide-gray-200">
         {% for row in table %}
-            <tr>
-                <th scope="row">
+            <tr id="field-{{ row.label }}">
+                <th scope="row" class="font-normal text-ink">
                     {{ row.label }}{{ row.errors }}
-                    {% if row.label in form.add_field.added %}
-                        <button type="submit" name="action" value="remove_field:{{ row.label }}" class="button secondary">
+                    {% if form.add_field and row.label in form.table.added %}
+                        <button type="submit" name="action" value="remove_field:{{ row.label }}" class="btn-text btn-small">
                             {% translate "Remove" %}
                         </button>
                     {% endif %}
                 </th>
-                {{ row }}
+                {% if not grouped %}
+                    {{ row }}
+                {% endif %}
+                <td id="default-{{ row.label }}">
+                    {% include "workspace/program/wizard/default_cell.html" with name=row.label field=row.field %}
+                </td>
             </tr>
         {% endfor %}
     </tbody>

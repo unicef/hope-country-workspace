@@ -1,3 +1,5 @@
+from country_workspace.contrib.hope import constants
+
 from .app import (
     AURORA_API_TOKEN,
     AURORA_API_URL,
@@ -159,9 +161,21 @@ CONSTANCE_CONFIG = {
         "Comma separated default XLS individual fields to ignore during data import",
         str,
     ),
-    "DEFAULT_HOUSEHOLD_DATACHECKER_PK": (0, "Default household DataChecker PK used as template", int),
-    "DEFAULT_INDIVIDUAL_DATACHECKER_PK": (0, "Default individual DataChecker PK used as template", int),
-    "DEFAULT_PEOPLE_DATACHECKER_PK": (0, "Default people DataChecker PK used as template", int),
+    "DEFAULT_HOUSEHOLD_DATACHECKER_PK": (
+        0,
+        f"Household DataChecker for new programmes. All offices use '{constants.HOUSEHOLD_CHECKER_NAME}' if unset.",
+        int,
+    ),
+    "DEFAULT_INDIVIDUAL_DATACHECKER_PK": (
+        0,
+        f"Individual DataChecker for new programmes. All offices use '{constants.INDIVIDUAL_CHECKER_NAME}' if unset.",
+        int,
+    ),
+    "DEFAULT_PEOPLE_DATACHECKER_PK": (
+        0,
+        f"People DataChecker for new social programmes. All offices use '{constants.PEOPLE_CHECKER_NAME}' if unset.",
+        int,
+    ),
 }
 
 CONSTANCE_CONFIG_FIELDSETS = {
