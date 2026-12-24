@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, call
 
@@ -178,3 +179,14 @@ def test_sync_manager_register_sync(mocker: MockerFixture):
 
     sync_log.refresh_from_db()
     assert sync_log.last_update_date > new_update_time
+
+
+@pytest.mark.django_db
+def test_sync_manager_register_sync_at(mocker: MockerFixture):
+    content_type = ContentType.objects.create(app_label="test_app", model="test_model")
+    mocker.patch("django.contrib.contenttypes.models.ContentType.objects.get_for_model", return_value=content_type)
+    started = timezone.now() - timedelta(minutes=5)
+
+    SyncLog.objects.register_sync(MagicMock(), at=started)
+
+    assert SyncLog.objects.get(content_type=content_type).last_update_date == started

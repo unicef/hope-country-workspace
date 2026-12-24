@@ -2,8 +2,8 @@ import logging
 from argparse import ArgumentParser
 from typing import Any
 from django.core.management import BaseCommand
+from hope_sync import Stats, log_to
 
-from country_workspace.contrib.hope.sync.base import Stats, log_to
 from country_workspace.contrib.hope.sync.context_programs import sync_beneficiary_groups, sync_offices, sync_programs
 from country_workspace.contrib.hope.sync.context_geo import sync_area_types, sync_countries, sync_areas
 from country_workspace.models import SyncLog
@@ -79,7 +79,7 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:
         delta_sync: bool = options.get("delta_sync", False)
-        with log_to(self.stdout):
+        with log_to(self.stdout, "root"):  # all logs, not only the hope_sync library's
             selectors = (
                 options.get(ONLY_CONTEXT_PROGRAMS),
                 options.get(ONLY_CONTEXT_GEO),
