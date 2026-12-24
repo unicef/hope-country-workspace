@@ -2,15 +2,12 @@ from collections.abc import Callable
 from typing import Any, Final, Mapping, Literal
 
 from constance import config as constance_config
-from django.db.models import Model
+from constance.utils import get_values_for_keys
+from django.db.models import Model, Q
 from hope_flex_fields.models import DataChecker
 
 from country_workspace.admin.sync import Stats
-from country_workspace.contrib.hope.constants import (
-    HOUSEHOLD_CHECKER_NAME,
-    INDIVIDUAL_CHECKER_NAME,
-    PEOPLE_CHECKER_NAME,
-)
+from country_workspace.contrib.hope.constants import CHECKER_DEFAULTS
 from country_workspace.contrib.hope.sync.base import (
     HopeSyncError,
     SyncConfig,
@@ -39,10 +36,21 @@ BENEFICIARY_GROUPS = "beneficiary-groups"
 PROGRAMS = "programs"
 
 
-def get_default_checkers() -> Mapping[str, DataChecker | None]:
-    target_to_checker_name = {"hh": HOUSEHOLD_CHECKER_NAME, "ind": INDIVIDUAL_CHECKER_NAME, "ppl": PEOPLE_CHECKER_NAME}
-    checker_by_name = {c.name: c for c in DataChecker.objects.filter(name__in=target_to_checker_name.values())}
-    return {k: checker_by_name.get(v) for k, v in target_to_checker_name.items()}
+def get_default_checkers(*, validate_for: tuple[str, ...] = ()) -> Mapping[str, DataChecker | None]:
+    """Only a zero setting selects the built-in checker by name."""
+    pks = get_values_for_keys([key for key, _ in CHECKER_DEFAULTS.values()])
+    names = [name for key, name in CHECKER_DEFAULTS.values() if not pks[key]]
+    checkers = DataChecker.objects.filter(Q(pk__in=pks.values()) | Q(name__in=names))
+    by_pk = {checker.pk: checker for checker in checkers}
+    by_name = {checker.name: checker for checker in checkers}
+    result = {}
+    for scope, (key, name) in CHECKER_DEFAULTS.items():
+        pk = pks[key]
+        checker = by_pk.get(pk) if pk else by_name.get(name)
+        if pk and checker is None and scope in validate_for:
+            raise HopeSyncError(f"DataChecker #{pk} configured in {key} does not exist.")
+        result[scope] = checker
+    return result
 
 
 def get_field_extractor(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], dict[str, Any]]:
@@ -188,7 +196,9 @@ def post_process_program(program: Program, created: bool) -> None:
     if not created:
         return
 
-    default_checkers = get_default_checkers()
+    default_checkers = get_default_checkers(
+        validate_for=("ppl",) if program.is_social_worker_program else ("hh", "ind")
+    )
     update_fields: list[str] = []
 
     program.household_checker = None if program.is_social_worker_program else default_checkers.get("hh")

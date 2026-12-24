@@ -1,0 +1,134 @@
+{% extends "workspace/program/wizard/base.html" %}
+{% load i18n %}
+{% block step_content %}
+    <input type="hidden" name="scope" value="{{ form.scope }}" />
+    {% if form.add_field %}
+        {# Prevent Enter in a text input from triggering the first Remove or Add button. #}
+        <button type="submit" disabled hidden>
+        </button>
+    {% endif %}
+    {{ form.columns.errors }}
+    <div role="group" aria-labelledby="columns-title" class="wizard-columns">
+        <div class="flex items-center gap-3">
+            <strong id="columns-title">{% translate "Columns" %}</strong>
+            <input type="checkbox"
+                   id="show-all-columns"
+                   class="sr-only"
+                   aria-label="{% translate 'Show all columns' %}"
+                   {% if form.columns.errors or form.show_all_columns or not form.columns.value %}checked{% endif %} />
+            <label for="show-all-columns" class="btn-text btn-small">
+                <span>{% translate "Show all" %}</span>
+                <span>{% translate "Show selected only" %}</span>
+            </label>
+        </div>
+        <div class="wizard-row" role="group" aria-labelledby="system-columns">
+            <span id="system-columns" class="type-label">{% translate "Built-in" %}</span>
+            <div class="flex flex-wrap gap-x-6 gap-y-2">
+                {% for column in form.columns %}
+                    {% if column.data.value in form.standard %}
+                        {{ column }}
+                    {% endif %}
+                {% endfor %}
+            </div>
+        </div>
+        {% if form.table.fields %}
+            <div class="wizard-row" role="group" aria-labelledby="data-columns">
+                <span id="data-columns" class="type-label">{% translate "DataChecker" %}</span>
+                <div class="wizard-options">
+                    {% for column in form.columns %}
+                        {% if column.data.value not in form.standard %}
+                            {{ column }}
+                        {% endif %}
+                    {% endfor %}
+                </div>
+            </div>
+        {% endif %}
+    </div>
+    {% if form.default_rows %}
+        <div id="defaults" class="my-4">
+            <strong>{% translate "Defaults" %} ({{ form.default_rows|length }})</strong>
+            <dl class="wizard-options mt-2 text-sm">
+                {% for row in form.default_rows %}
+                    <div>
+                        <dt class="inline text-gray-500">
+                            {{ row.label }}
+                        </dt>
+                        <dd class="inline font-medium">
+                            · {{ row.default_display }}
+                        </dd>
+                    </div>
+                {% endfor %}
+            </dl>
+        </div>
+    {% endif %}
+    {% for group in form.groups.values %}
+        {% include "workspace/program/wizard/group.html" %}
+    {% endfor %}
+    {% with rows=form.field_rows %}
+        <details id="fields"
+                 class="my-4"
+                 {% if form.focus_fields or form.table.errors or form.add_field.is_bound or form.removing or request.GET.group == "fields" %}open{% endif %}>
+            <summary class="cursor-pointer font-semibold">
+                {% translate "Fields" %} ({{ rows|length }})
+            </summary>
+            {% if form.add_field %}
+                <details id="add-field" class="my-2" {% if form.add_field.is_bound %}open{% endif %}>
+                    <summary class="btn-text btn-small">
+                        {% translate "Add field" %}
+                    </summary>
+                    <div class="wizard-add-field">
+                        {{ form.add_field.as_div }}
+                        <button type="submit" name="action" value="add_field" class="button">
+                            {% translate "Add" %}
+                        </button>
+                    </div>
+                </details>
+                {% if not form.is_bound and request.GET.added in form.table.added %}
+                    <p class="mb-2 text-sm break-words">
+                        {% translate "Added" %}
+                        <a href="#field-{{ request.GET.added }}" class="font-medium text-[var(--link-fg)] hover:underline">{{ request.GET.added }}</a>
+                    </p>
+                {% endif %}
+            {% endif %}
+            {{ form.table.non_field_errors }}
+            {% if rows %}
+                <div class="max-h-[65vh] overflow-auto scroll-pt-12">
+                    {% include "workspace/program/wizard/field_table.html" with table=rows %}
+                </div>
+            {% endif %}
+        </details>
+    {% endwith %}
+    {% with warnings=form.alien_warnings %}
+        <details id="alien-fields"
+                 class="my-4"
+                 {% if warnings or form.alien_fields.errors or form.new_alien_field.errors or form.new_alien_field.value or request.GET.group == "alien-fields" %}open{% endif %}>
+            <summary id="alien-fields-title" class="cursor-pointer font-semibold">
+                {% translate "Alien Fields to Ignore" %} ({{ form.alien_fields.value|length }})
+            </summary>
+            <div class="wizard-add-field">
+                <div>
+                    {{ form.new_alien_field.errors }}
+                    {{ form.new_alien_field.label_tag }}
+                    {{ form.new_alien_field }}
+                </div>
+                <button type="submit" name="action" value="add_alien_field" class="button">
+                    {% translate "Add" %}
+                </button>
+            </div>
+            {{ form.alien_fields.errors }}
+            <div class="wizard-options" role="group" aria-labelledby="alien-fields-title">
+                {% for field in form.alien_fields %}
+                    {{ field }}
+                {% endfor %}
+            </div>
+            <p class="helptext">
+                {% translate "This programme ignores checked fields during import and Alien Field validation." %}
+            </p>
+            {% for warning in warnings %}
+                <p class="wizard-warning">
+                    {{ warning }}
+                </p>
+            {% endfor %}
+        </details>
+    {% endwith %}
+{% endblock step_content %}

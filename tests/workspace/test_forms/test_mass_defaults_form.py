@@ -2,7 +2,7 @@ from unittest.mock import MagicMock
 
 from django import forms
 
-from country_workspace.workspaces.admin.forms import MassDefaultsForm
+from country_workspace.workspaces.admin.program.forms import MassDefaultsForm
 
 
 def test_mass_defaults_form_initializes_fields_from_checker() -> None:

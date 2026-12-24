@@ -62,15 +62,36 @@ def get_field_extractor_mock(mocker: MockerFixture) -> MockType:
     return mocker.patch("country_workspace.contrib.hope.sync.context_programs.get_field_extractor")
 
 
-def test_get_default_checkers(mocker: MockerFixture) -> None:
-    dc = mocker.patch("country_workspace.contrib.hope.sync.context_programs.DataChecker")
+def test_get_default_checkers() -> None:
+    household = DataCheckerFactory(name=HOUSEHOLD_CHECKER_NAME)
+    individual = DataCheckerFactory(name=INDIVIDUAL_CHECKER_NAME)
+    people = DataCheckerFactory(name=PEOPLE_CHECKER_NAME)
+    custom = DataCheckerFactory()
 
-    assert get_default_checkers().keys() == {"hh", "ind", "ppl"}
-    assert set(dc.objects.filter.call_args.kwargs["name__in"]) == {
-        HOUSEHOLD_CHECKER_NAME,
-        INDIVIDUAL_CHECKER_NAME,
-        PEOPLE_CHECKER_NAME,
-    }
+    assert get_default_checkers() == {"hh": household, "ind": individual, "ppl": people}
+    with override_config(DEFAULT_INDIVIDUAL_DATACHECKER_PK=custom.pk):
+        assert get_default_checkers() == {"hh": household, "ind": custom, "ppl": people}
+        custom.delete()
+        assert get_default_checkers()["ind"] is None
+
+
+@pytest.mark.parametrize(
+    ("setting", "social"),
+    [
+        ("DEFAULT_HOUSEHOLD_DATACHECKER_PK", False),
+        ("DEFAULT_INDIVIDUAL_DATACHECKER_PK", False),
+        ("DEFAULT_PEOPLE_DATACHECKER_PK", True),
+    ],
+)
+def test_missing_default_only_blocks_new_programs_that_need_it(setting: str, social: bool) -> None:
+    checker = DataCheckerFactory()
+    program = ProgramFactory(is_social_worker_program=social)
+    with override_config(**{setting: checker.pk}):
+        checker.delete()
+        post_process_program(program, created=False)
+        post_process_program(ProgramFactory(is_social_worker_program=not social), created=True)
+        with pytest.raises(HopeSyncError):
+            post_process_program(program, created=True)
 
 
 def test_get_field_extractor() -> None:

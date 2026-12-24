@@ -1,4 +1,7 @@
-from typing import TYPE_CHECKING, Any, Final
+import json
+from contextlib import nullcontext
+from functools import partial
+from typing import Any, Final, cast
 
 from admin_extra_buttons.api import button, choice, view
 from admin_extra_buttons.buttons import ChoiceButton
@@ -6,6 +9,9 @@ from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.admin import display, register
+from django.contrib.admin.utils import unquote
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Field, QuerySet
 from django.http import FileResponse, Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
@@ -16,87 +22,40 @@ from django.utils.text import slugify
 from strategy_field.utils import fqn
 
 from country_workspace.contrib.dedup_engine import make_dedup_client
-from country_workspace.rdp import get_program_dedup_settings_policy
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
-from country_workspace.models import Household, Individual
+from country_workspace.models import AsyncJob, Household, Individual, User
 from country_workspace.models.base import Validable
+from country_workspace.rdp import get_program_dedup_settings_policy
 from country_workspace.state import state
 from country_workspace.utils.import_template import NoDataCheckerError, build_import_template, get_sheet_plans
-from ._import_data import ImportDataMixin
-from .cleaners.bulk_update import import_household_updates, import_individual_updates
-from .forms import BulkUpdateImportForm, MassDefaultsForm, DedupSettingsForm
-from ..permissions import can_change_country_program, can_export_import_template, can_import_program_data
-from ..models import CountryProgram
-from ..options import WorkspaceModelAdmin
-from ..sites import workspace
-from ..templatetags.workspace_status import status_box
-from ...models import AsyncJob
+from country_workspace.workspaces.forms import get_available_programs
+from country_workspace.workspaces.models import CountryProgram
+from country_workspace.workspaces.options import WorkspaceModelAdmin
+from country_workspace.workspaces.permissions import (
+    can_change_country_program,
+    can_export_import_template,
+    can_import_program_data,
+)
+from country_workspace.workspaces.sites import workspace
+from country_workspace.workspaces.templatetags.workspace_status import status_box
 
-
-if TYPE_CHECKING:
-    from hope_flex_fields.models import DataChecker
+from .._import_data import ImportDataMixin
+from ..cleaners.bulk_update import import_household_updates, import_individual_updates
+from ..forms import BulkUpdateImportForm
+from .draft import configuration_json
+from .forms import (
+    AlienColumnsForm,
+    DedupSettingsForm,
+    MassDefaultsForm,
+    ProgramForm,
+    SelectColumnsForm,
+    SelectIndividualColumnsForm,
+)
+from .policy import ChangeKind, ProgramConfigurationPolicy, can_configure_program
+from .wizard import wizard_step
 
 DEDUP_SETTINGS_FETCH_TIMEOUT: Final[tuple[int, int]] = (2, 3)
 XLSX_CONTENT_TYPE: Final[str] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-
-
-class SelectColumnsForm(forms.Form):
-    columns = forms.MultipleChoiceField(choices=(), widget=forms.CheckboxSelectMultiple)
-    model_core_fields = [("name", "name"), ("id", "id")]
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        self.checker: "DataChecker" = kwargs.pop("checker")
-        super().__init__(*args, **kwargs)
-        columns: list[tuple[str, str]] = []
-        checker_form_class = self.checker.get_form_class()
-        for name, field in checker_form_class.base_fields.items():
-            label = getattr(field, "label", "") or name
-            suffix = " [file]" if isinstance(field, forms.FileField) else ""
-            columns.append((f"flex_fields__{name}", f"{label} ({name}){suffix}"))
-        self.fields["columns"].choices = self.model_core_fields + columns
-
-
-class AlienColumnsForm(forms.Form):
-    new_columns = forms.MultipleChoiceField(
-        required=False,
-        widget=forms.SelectMultiple(),
-    )
-
-    def __init__(self, data: list[str] | None = None, existing_columns: list | None = None, **kwargs: Any) -> None:
-        super().__init__(data=data, **kwargs)
-
-        if data and "new_columns" in data:
-            choices = [(v, v) for v in data.get("new_columns")]
-            self.fields["new_columns"].choices = choices
-        elif existing_columns:
-            choices = [(v, v) for v in existing_columns]
-            self.fields["new_columns"].choices = choices
-            self.initial["new_columns"] = existing_columns
-
-
-class SelectIndividualColumnsForm(SelectColumnsForm):
-    model_core_fields = [("name", "name"), ("id", "id"), ("household", "household")]
-
-
-class ProgramForm(forms.ModelForm):
-    class Meta:
-        model = CountryProgram
-        fields = (
-            "name",
-            "code",
-            "status",
-            "sector",
-            "beneficiary_validator",
-            "alien_validation_enabled",
-            "household_checker",
-            "individual_checker",
-            "household_search",
-            "individual_search",
-            "household_columns",
-            "individual_columns",
-            "extra_fields",
-            "serializer",
-        )
 
 
 @register(CountryProgram, site=workspace)
@@ -137,6 +96,26 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[CountryProgram]:
         return CountryProgram.objects.filter(country_office=state.tenant, enabled=True)
+
+    def _lock_program(self, request: HttpRequest, program: CountryProgram) -> None:
+        try:
+            program.refresh_from_db(from_queryset=self.get_queryset(request).select_for_update())
+        except CountryProgram.DoesNotExist as exc:
+            raise Http404 from exc
+
+    def _check_program_version(self, request: HttpRequest, program: CountryProgram) -> HttpResponseRedirect | None:
+        if request.POST.get("_program_version") == str(program.version):
+            return None
+        self.message_user(
+            request,
+            _("This form is out of date. Your changes were not saved. Review the current settings and try again."),
+            messages.WARNING,
+        )
+        return HttpResponseRedirect(request.path)
+
+    def save_model(self, request: HttpRequest, obj: CountryProgram, form: ProgramForm, change: bool) -> None:
+        if form.changed_data:
+            obj.save(update_fields=[*form.changed_data, "version", "last_modified"])
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         return False
@@ -279,24 +258,37 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         form_url: str = "",
         extra_context: dict[str, Any] | None = None,
     ) -> HttpResponse:
-        extra_context = extra_context or {}
-        if (obj := self.get_object(request, object_id)) and obj.beneficiary_group:
-            group_label = obj.beneficiary_group.group_label or _("Household")
-            member_label = obj.beneficiary_group.member_label or _("Individual")
-            dynamic_labels = {
-                "individual_columns": f"{member_label}",
-            }
-            if not obj.is_social_worker_program:
-                dynamic_labels["household_columns"] = f"{group_label}"
-            extra_context = {
-                **extra_context,
-                "dynamic_field_labels": dynamic_labels,
-                "btnlabels": {
-                    "individual_columns": f"{member_label}",
-                    "household_columns": f"{group_label}",
-                },
-            }
-        return super().changeform_view(request, object_id, form_url, extra_context=extra_context)
+        obj = self.get_object(request, unquote(object_id)) if object_id else None
+        is_post = request.method == "POST"
+        with transaction.atomic() if is_post else nullcontext():
+            if is_post and obj is not None:
+                if not self.has_change_permission(request, obj):
+                    raise PermissionDenied
+                self._lock_program(request, obj)
+                program_type = "social" if obj.is_social_worker_program else "household"
+                if request.POST.get("_program_type") != program_type:
+                    self.message_user(
+                        request,
+                        _("The programme type is missing or has changed. Review the current settings and try again."),
+                        messages.WARNING,
+                    )
+                    return HttpResponseRedirect(self.get_change_url(request, obj))
+                if response := self._check_program_version(request, obj):
+                    return response
+
+            if obj and obj.beneficiary_group:
+                labels = {
+                    "individual_columns": obj.beneficiary_group.member_label or _("Individual"),
+                    "household_columns": obj.beneficiary_group.group_label or _("Household"),
+                }
+                extra_context = {
+                    **(extra_context or {}),
+                    "dynamic_field_labels": {"individual_columns": labels["individual_columns"]}
+                    if obj.is_social_worker_program
+                    else labels,
+                    "btnlabels": labels,
+                }
+            return super().changeform_view(request, object_id, form_url, extra_context=extra_context)
 
     @staticmethod
     def _can_configure(
@@ -312,6 +304,26 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
             return False
         return program.get_checker_for(model) is not None
 
+    def _configuration_context(
+        self, request: HttpRequest, pk: str, model: type[Validable], **kwargs: Any
+    ) -> dict[str, Any]:
+        context = self.get_common_context(request, pk, **kwargs)
+        program: CountryProgram = context["original"]
+        if not program:
+            raise Http404
+        if request.method == "POST":
+            self._lock_program(request, program)
+        context["checker"] = program.get_checker_for(model)
+        if context["checker"] is None:
+            raise Http404
+        return context
+
+    def _can_save(self, request: HttpRequest, program: CountryProgram, kind: ChangeKind) -> bool:
+        check = ProgramConfigurationPolicy(program).check({kind})
+        if not check.allowed:
+            self.message_user(request, check.reason or _("Action is not allowed."), messages.ERROR)
+        return check.allowed
+
     def _configure_columns(
         self,
         request: HttpRequest,
@@ -319,20 +331,23 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         context: dict[str, Any],
     ) -> "HttpResponse":
         program: "CountryProgram" = context["original"]
-        checker: DataChecker = context["checker"]
+        checker = context["checker"]
         storage_field: str = context["storage_field"]
 
         initials = getattr(program, storage_field).split("\n")
 
         if request.method == "POST":
+            if response := self._check_program_version(request, program):
+                return response
             form = form_class(
                 request.POST,
                 checker=checker,
             )
             if form.is_valid():
-                columns = form.cleaned_data["columns"]
-                setattr(program, storage_field, "\n".join(columns))
-                program.save(update_fields=[storage_field])
+                columns = "\n".join(form.cleaned_data["columns"])
+                if columns != getattr(program, storage_field) and self._can_save(request, program, ChangeKind.COLUMNS):
+                    setattr(program, storage_field, columns)
+                    program.save(update_fields=[storage_field, "version", "last_modified"])
                 return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
         else:
             form = form_class(checker=checker, initial={"columns": initials})
@@ -349,27 +364,23 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         program: "CountryProgram" = context["original"]
         storage_field: str = context["storage_field"]
 
-        if request.method == "POST":
-            existing = []
-            if getattr(program, storage_field):
-                existing = [c.strip() for c in getattr(program, storage_field).split("\n") if c.strip()]
+        raw = getattr(program, storage_field) or ""
+        existing_columns = [c.strip() for c in raw.splitlines() if c.strip()]
 
+        if request.method == "POST":
             remove_columns = request.POST.getlist("remove_columns")
             new_columns = [c.strip() for c in request.POST.getlist("new_columns") if c.strip()]
-            existing = [c for c in existing if c not in remove_columns]
+            existing = [c for c in existing_columns if c not in remove_columns]
 
             for col in new_columns:
                 if col not in existing:
                     existing.append(col)
 
-            setattr(program, storage_field, "\n".join(existing) if existing else None)
-            program.save(update_fields=[storage_field])
+            if existing != existing_columns and self._can_save(request, program, ChangeKind.FIELD_SETTINGS):
+                setattr(program, storage_field, "\n".join(existing) or None)
+                program.save(update_fields=[storage_field])
 
             return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
-
-        existing_columns = []
-        if getattr(program, storage_field):
-            existing_columns = [c.strip() for c in getattr(program, storage_field).split("\n") if c.strip()]
 
         form = form_class(existing_columns=existing_columns)
         context["form"] = form
@@ -383,25 +394,28 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         context: dict[str, Any],
     ) -> HttpResponse:
         program: CountryProgram = context["original"]
-        checker: "DataChecker" = context["checker"]
+        checker = context["checker"]
         model_cls = context["defaults_scope_model"]
         initial_defaults: dict[str, Any] = program.get_default_fields_for(model_cls)
 
         if request.method == "POST":
+            if response := self._check_program_version(request, program):
+                return response
             selected_fields = request.POST.getlist("fields")
             form = form_class(request.POST, checker=checker)
 
             if form.is_valid():
                 new_defaults = {name: form.cleaned_data[name] for name in selected_fields if name in form.cleaned_data}
-
-                program.save_default_fields_for(model_cls, new_defaults)
-
-                self.message_user(
-                    request,
-                    _("Default values have been updated."),
-                    level=messages.SUCCESS,
-                )
-                return HttpResponseRedirect(reverse("workspace:workspaces_countryprogram_change", args=[program.pk]))
+                try:
+                    encoded = configuration_json(new_defaults)
+                    changed = encoded != configuration_json(initial_defaults)
+                except (TypeError, ValueError):
+                    self.message_user(request, _("The selected defaults must be valid JSON values."), messages.ERROR)
+                else:
+                    if changed and self._can_save(request, program, ChangeKind.FIELD_SETTINGS):
+                        program.save_default_fields_for(model_cls, json.loads(encoded))
+                        self.message_user(request, _("Default values have been updated."), level=messages.SUCCESS)
+                    return HttpResponseRedirect(program.get_change_url())
         else:
             selected_fields = list(initial_defaults.keys())
             form = form_class(checker=checker, initial=initial_defaults)
@@ -410,20 +424,35 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         context["selected_fields"] = selected_fields
         return render(request, "workspace/program/set_defaults.html", context)
 
+    @button(
+        label=_("Configure Programme"),
+        permission=can_configure_program,
+        decorators=[partial(workspace.admin_view, cacheable=False)],
+        pattern="<int:pk>/setup_wizard/",
+    )
+    def setup_wizard(self, request: HttpRequest, pk: int | str) -> HttpResponse:
+        context = self.get_common_context(request, str(pk), title=_("Configure Programme"))
+        program = context["original"]
+        if not program or program.pk != int(pk) or not state.tenant:
+            raise Http404
+        if not get_available_programs(state.tenant, cast("User", request.user)).filter(pk=pk).exists():
+            raise Http404
+        return wizard_step(request, context)
+
     @view(
         label=_("Configure Columns"),
         permission=can_change_country_program,
         visible=lambda btn: CountryProgramAdmin._can_configure(btn, Household, require_master_detail=True),
     )
+    @transaction.atomic
     def household_columns(self, request: HttpRequest, pk: str) -> HttpResponse:
         """Workspace wrapper: configure highlighted/group columns via choice."""
-        context = self.get_common_context(
+        context = self._configuration_context(
             request,
             pk,
+            Household,
             title=_("Configure default Household columns"),
         )
-        program: CountryProgram = context["original"]
-        context["checker"] = program.household_checker
         context["storage_field"] = "household_columns"
         return self._configure_columns(request, SelectColumnsForm, context)
 
@@ -432,14 +461,14 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         permission=can_change_country_program,
         visible=lambda btn: CountryProgramAdmin._can_configure(btn, Household, require_master_detail=True),
     )
+    @transaction.atomic
     def household_alien_fields_to_ignore(self, request: HttpRequest, pk: str) -> HttpResponse:
-        context = self.get_common_context(
+        context = self._configuration_context(
             request,
             pk,
+            Household,
             title=_("Configure Alien Fields to Ignore"),
         )
-        program: CountryProgram = context["original"]
-        context["checker"] = program.household_checker
         context["storage_field"] = "hh_alien_columns_to_ignore"
         return self._configure_alien_fields(request, AlienColumnsForm, context)
 
@@ -448,14 +477,14 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         permission=can_change_country_program,
         visible=lambda btn: CountryProgramAdmin._can_configure(btn, Individual, require_master_detail=True),
     )
+    @transaction.atomic
     def individual_alien_fields_to_ignore(self, request: HttpRequest, pk: str) -> HttpResponse:
-        context = self.get_common_context(
+        context = self._configuration_context(
             request,
             pk,
+            Individual,
             title=_("Configure Alien Fields to Ignore"),
         )
-        program: CountryProgram = context["original"]
-        context["checker"] = program.individual_checker
         context["storage_field"] = "ind_alien_columns_to_ignore"
         return self._configure_alien_fields(request, AlienColumnsForm, context)
 
@@ -464,11 +493,10 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         permission=can_change_country_program,
         visible=lambda btn: CountryProgramAdmin._can_configure(btn, Household, require_master_detail=True),
     )
+    @transaction.atomic
     def household_defaults(self, request: HttpRequest, pk: str) -> HttpResponse:
         """Workspace wrapper: configure default values for group records via choice."""
-        context = self.get_common_context(request, pk)
-        program: CountryProgram = context["original"]
-        context["checker"] = program.household_checker
+        context = self._configuration_context(request, pk, Household)
         context["defaults_scope_model"] = Household
         return self._set_defaults(request, MassDefaultsForm, context)
 
@@ -491,15 +519,15 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         permission=can_change_country_program,
         visible=lambda btn: CountryProgramAdmin._can_configure(btn, Individual),
     )
+    @transaction.atomic
     def individual_columns(self, request: HttpRequest, pk: str) -> HttpResponse:
         """Workspace wrapper: configure highlighted/member columns via choice."""
-        context = self.get_common_context(
+        context = self._configuration_context(
             request,
             pk,
+            Individual,
             title=_("Configure default Individual columns"),
         )
-        program: CountryProgram = context["original"]
-        context["checker"] = program.individual_checker
         context["storage_field"] = "individual_columns"
         return self._configure_columns(request, SelectIndividualColumnsForm, context)
 
@@ -508,11 +536,10 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
         permission=can_change_country_program,
         visible=lambda btn: CountryProgramAdmin._can_configure(btn, Individual),
     )
+    @transaction.atomic
     def individual_defaults(self, request: HttpRequest, pk: str) -> HttpResponse:
         """Workspace wrapper: configure default values for member records via choice."""
-        context = self.get_common_context(request, pk)
-        program: CountryProgram = context["original"]
-        context["checker"] = program.individual_checker
+        context = self._configuration_context(request, pk, Individual)
         context["defaults_scope_model"] = Individual
         return self._set_defaults(request, MassDefaultsForm, context)
 

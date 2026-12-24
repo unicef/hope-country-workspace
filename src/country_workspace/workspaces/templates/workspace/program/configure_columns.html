@@ -1,5 +1,5 @@
 {% extends "workspace/action_page.html" %}
-{% load i18n workspace_urls %}
+{% load i18n l10n workspace_urls %}
 {% block page-title %}
     &rsaquo; {{ original }}{% admin_url original %}
     &rsaquo; Configure Columns
@@ -13,6 +13,7 @@
                 </h1>
                 <form method="post" id="configure-columns">
                     {% csrf_token %}
+                    <input type="hidden" name="_program_version" value="{{ original.version|unlocalize }}" />
                     <table>
                         <thead>
                             <tr>

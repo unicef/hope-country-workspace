@@ -1,0 +1,75 @@
+{% load i18n %}
+<details id="{{ group.prefix }}"
+         class="my-4"
+         {% if form.focused_member and form.focused_member.fieldset == group.fieldset or group.removed or group == form.group or request.GET.group == group.prefix %}open{% endif %}>
+    <summary class="cursor-pointer font-semibold">
+        {{ group.title }} ({{ group.active|length }})
+    </summary>
+    {% if group.fieldset %}
+        {% for action, entry in group.active.items %}
+            {% with member=entry.0 rows=entry.1 %}
+                <div class="form-row flex items-start gap-4">
+                    <details class="min-w-0 flex-1" {% if form.focused_member == member %}open{% endif %}>
+                        <summary class="cursor-pointer">
+                            <code>{{ member.prefix|default:_("No prefix") }}</code>
+                            {% if not member.pk %}
+                                {% translate "New" %}
+                            {% endif %}
+                        </summary>
+                        {% include "workspace/program/wizard/field_table.html" with table=rows grouped=True %}
+                    </details>
+                    {% if not form.editor %}
+                        <button type="submit" name="action" value="{{ action }}" class="button secondary">
+                            {% translate "Remove" %}
+                        </button>
+                    {% endif %}
+                </div>
+                {% if not member.prefix %}
+                    <p class="wizard-warning">
+                        {% translate "Without a prefix, fields are not grouped when sent to HOPE." %}
+                    </p>
+                {% endif %}
+            {% endwith %}
+        {% endfor %}
+        {% if not form.editor %}
+            {% for action, item in group.removed.items %}
+                <div class="form-row">
+                    <del>{{ item.member.prefix|default:_("No prefix") }}</del>
+                    <button type="submit" name="action" value="{{ action }}" class="button secondary">
+                        {% translate "Undo" %}
+                    </button>
+                </div>
+            {% endfor %}
+        {% endif %}
+        {% if group.fieldset.has_validation_rules %}
+            <details>
+                <summary class="cursor-pointer">
+                    {% translate "Show validation rules" %}
+                </summary>
+                <pre class="whitespace-pre-wrap">{{ group.fieldset.validation }}</pre>
+            </details>
+        {% endif %}
+        {% if not form.editor %}
+            <div class="wizard-add-field">
+                {{ group.as_div }}
+                <datalist id="{{ group.prefix }}-types">
+                    {% for type in group.types %}
+                        <option value="{{ type }}_">
+                        </option>
+                    {% endfor %}
+                </datalist>
+                <button type="submit" name="action" value="{{ group.prefix }}:add" class="button">
+                    {% translate "Add" %}
+                </button>
+            </div>
+        {% endif %}
+    {% else %}
+        <p>
+            {% if group.prefix == "documents" %}
+                {% translate "Document configuration is unavailable." %}
+            {% else %}
+                {% translate "Account configuration is unavailable." %}
+            {% endif %}
+        </p>
+    {% endif %}
+</details>
