@@ -36,6 +36,15 @@ def test_set():
     assert not hasattr(s, "k")
 
 
+def test_set_restores_on_exception():
+    s = State()
+    s.tenant = 1
+    with pytest.raises(RuntimeError), s.set(tenant=2, k=1):
+        raise RuntimeError
+    assert s.tenant == 1
+    assert not hasattr(s, "k")
+
+
 def test_configure():
     s = State()
     s.tenant = 1

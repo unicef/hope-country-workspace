@@ -47,12 +47,14 @@ class State(local):
             else:
                 pre[k] = not_set
             setattr(self, k, v)
-        yield
-        for k, v in pre.items():
-            if v is not_set:
-                delattr(self, k)
-            else:
-                setattr(self, k, v)
+        try:
+            yield
+        finally:
+            for k, v in pre.items():
+                if v is not_set:
+                    delattr(self, k)
+                else:
+                    setattr(self, k, v)
 
     def set_selected_tenant(self, tenant: "Office") -> None:
         from country_workspace.workspaces.config import conf

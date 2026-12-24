@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 
 from country_workspace.cache.manager import cache_manager
+from country_workspace.context import get_area_choices_store
 from country_workspace.state import state
 from .client import HopeClient
 from ...exceptions import RemoteError
@@ -64,9 +65,7 @@ class CountryChoice(APIChoicesMixin, forms.ChoiceField):
 
 class AdminLevelChoice(ChildFieldMixin, forms.ChoiceField):
     level: int = -1
-    cache_timeout: int | None = None
     empty_choice: tuple[str, str] = ("", "None")
-    cache_key_fmt: str = "cache:entry:area_choices:office:{office_id}:lvl:{level}"
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -81,7 +80,9 @@ class AdminLevelChoice(ChildFieldMixin, forms.ChoiceField):
             raise ValidationError("Not valid child for selected parent")
 
     def validate(self, value: Any) -> None:
-        super().validate(value)
+        # Call ChoiceField.validate explicitly: super() resolves to the abstract
+        # ChildFieldMixin.validate (a no-op), which would skip the required and choices checks.
+        forms.ChoiceField.validate(self, value)
 
     def get_choices_for_parent_value(
         self, parent_value: int | None, only_codes: bool = False
@@ -89,28 +90,32 @@ class AdminLevelChoice(ChildFieldMixin, forms.ChoiceField):
         if parent_value is None:
             return [] if only_codes else [self.empty_choice]
 
-        cache_key = self.cache_key_fmt.format(office_id=parent_value, level=self.level)
-        data = cache_manager.retrieve(cache_key)
-
-        if data is None:
-            from country_workspace.models import Area
-
-            rows = (
-                Area.objects.filter(
-                    area_type__country__offices__pk=parent_value,
-                    area_type__area_level=self.level,
-                )
-                .exclude(Q(p_code__isnull=True) | Q(p_code__exact=""))
-                .values("p_code", "name")
-                .order_by("p_code")
-            )
-            data = list(rows)
-            cache_manager.store(cache_key, data, timeout=self.cache_timeout)
+        # Inside a validation run, areas are loaded once per (office, level) and shared;
+        # outside one (e.g. rendering a form) they are read fresh from the database.
+        store = get_area_choices_store()
+        key = (int(parent_value), self.level)
+        if store is None or (data := store.get(key)) is None:
+            data = self._load_areas(parent_value)
+            if store is not None:
+                store[key] = data
 
         if only_codes:
             return [r["p_code"] for r in data]
 
         return [self.empty_choice, *[(r["p_code"], f"{r['p_code']} - {r['name']}") for r in data]]
+
+    def _load_areas(self, office_id: int) -> list[dict[str, str]]:
+        from country_workspace.models import Area
+
+        return list(
+            Area.objects.filter(
+                area_type__country__offices__pk=office_id,
+                area_type__area_level=self.level,
+            )
+            .exclude(Q(p_code__isnull=True) | Q(p_code__exact=""))
+            .values("p_code", "name")
+            .order_by("p_code")
+        )
 
 
 class Admin1Choice(AdminLevelChoice):
