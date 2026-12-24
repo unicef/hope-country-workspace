@@ -50,6 +50,9 @@ Records without that key are skipped. These cases are reported as conflicts and 
 
 - more than one local record matches (for programmes, also when one of them already has the new HOPE id);
 - the local record's current HOPE id still exists in HOPE, so the key now belongs to another record;
+- the HOPE id of a record already belongs to another local record;
+- a programme's office is not linked to the HOPE business area that now has the office code (the office was reported
+  as a conflict, or offices were not relinked yet);
 - a programme's type (social worker or not) differs from HOPE and the programme already has data, jobs or a
   cleanup in progress.
 

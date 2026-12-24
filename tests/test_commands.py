@@ -791,6 +791,7 @@ def test_relink_hope_ids_duplicate_already_linked(hope_records: dict[str, list[d
     office = OfficeFactory(hope_id="office-1", code="0060")
     ProgramFactory(hope_id="program-old", code="P1", country_office=office)
     ProgramFactory(hope_id="program-new", code="P1", country_office=office)
+    hope_records["business-areas"] = [{"id": "office-1", "code": "0060"}]
     hope_records["programs"] = [_program("program-new", "P1")]
     out, err = StringIO(), StringIO()
 
@@ -820,6 +821,7 @@ def test_relink_hope_ids_program_type(
     program = ProgramFactory(hope_id="program-old", code="P1", country_office=office, is_social_worker_program=False)
     if has_data:
         BatchFactory(program=program, country_office=office)
+    hope_records["business-areas"] = [{"id": "office-1", "code": "0060"}]
     hope_records["programs"] = [_program("program-new", "P1", hope_is_social)]
     err = StringIO()
 
@@ -834,6 +836,7 @@ def test_relink_hope_ids_new_id_used_by_other_record(hope_records: dict[str, lis
     office = OfficeFactory(hope_id="office-1", code="0060")
     program = ProgramFactory(hope_id="program-old", code="P1", country_office=office)
     ProgramFactory(hope_id="program-new", code="P2", country_office=office)
+    hope_records["business-areas"] = [{"id": "office-1", "code": "0060"}]
     hope_records["programs"] = [_program("program-new", "P1")]
     err = StringIO()
 
@@ -842,3 +845,25 @@ def test_relink_hope_ids_new_id_used_by_other_record(hope_records: dict[str, lis
     program.refresh_from_db()
     assert program.hope_id == "program-old"
     assert "hope_id 'program-new' already belongs to another local record" in err.getvalue()
+
+
+@pytest.mark.parametrize("models", [(), ("programs",)], ids=["office_conflict", "offices_not_relinked"])
+def test_relink_hope_ids_program_office_not_linked(
+    hope_records: dict[str, list[dict[str, Any]]], models: tuple[str, ...]
+) -> None:
+    office = OfficeFactory(hope_id="office-old", code="0060")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    hope_records["business-areas"] = [{"id": "office-new", "code": "0060"}]
+    if not models:
+        # Code 0060 now belongs to another business area in HOPE; the office's own id is still there.
+        hope_records["business-areas"].append({"id": "office-old", "code": "0061"})
+    hope_records["programs"] = [_program("program-new", "P1")]
+    err = StringIO()
+
+    call_command("relink_hope_ids", *models, stdout=StringIO(), stderr=err)
+
+    program.refresh_from_db()
+    office.refresh_from_db()
+    assert office.hope_id == "office-old"
+    assert program.hope_id == "program-old"
+    assert "office '0060' (hope_id 'office-old') is not linked to the HOPE business area" in err.getvalue()
