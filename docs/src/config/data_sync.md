@@ -24,6 +24,7 @@ Admin › COUNTRY WORKSPACE › Offices
 ```
 
 Click the **[Sync]** button. This will schedule a Celery task to sync all the relevant data from HOPE.
+Countries are synced first, because offices refer to them.
 
 ### Step 2: Sync Countries, Admin Area Types, and Admin Areas
 
@@ -94,6 +95,11 @@ whole sync is reported as failed after the other records are processed; sync the
 sync again. The same applies to a record missing a required field. An area or area type whose parent is not found
 fails the sync too: the areas are saved, but no parent is changed and the tree is not rebuilt, so it is never left
 half-updated. An empty parent makes the area a root.
+
+The `sync` command and the hourly task run all HOPE syncs through `run_hope_sync` in `contrib/hope/sync/runner.py`.
+It takes the order from the `depends_on` of each mapping, so countries come before offices and offices before
+programmes, and it also syncs whatever the requested entities depend on. When one sync fails, the ones that depend on
+it are not run ("blocked" in the task result) and the others still are.
 
 Some records are left out on purpose instead:
 

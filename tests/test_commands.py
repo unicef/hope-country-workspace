@@ -18,9 +18,8 @@ from responses import RequestsMock
 from country_workspace.management.commands.sync import (
     Command as SyncCommand,
     run_flex_fields_sync,
-    run_geo_sync,
-    run_program_sync,
 )
+from country_workspace.contrib.hope.sync.runner import GEO_SYNCS, PROGRAM_SYNCS
 import country_workspace.management.commands.gen_rdi as gen_rdi_cmd
 from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.utils.gen_rdi import GenerationMode, GeneratorConfig
@@ -155,50 +154,6 @@ def test_upgrade_sync(mocker: MockerFixture, environment: dict[str, str]) -> Non
     handle_mock.assert_called_once()
 
 
-@pytest.mark.parametrize("delta_sync", [False, True])
-def test_run_program_sync(mocker: MockerFixture, delta_sync: bool) -> None:
-    offices_stats = {"add": 1, "upd": 2, "errors": []}
-    bg_stats = {"add": 0, "upd": 0, "errors": []}
-    programs_stats = {"add": 3, "upd": 4, "errors": []}
-    sync_offices_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_offices", return_value=offices_stats
-    )
-    sync_beneficiary_groups_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_beneficiary_groups", return_value=bg_stats
-    )
-    sync_programs_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_programs", return_value=programs_stats
-    )
-
-    result = run_program_sync(delta_sync=delta_sync)
-
-    sync_offices_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_beneficiary_groups_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_programs_mock.assert_called_once_with(delta_sync=delta_sync)
-    assert result == {"offices": offices_stats, "beneficiary_groups": bg_stats, "programs": programs_stats}
-
-
-@pytest.mark.parametrize("delta_sync", [False, True])
-def test_run_geo_sync(mocker: MockerFixture, delta_sync: bool) -> None:
-    countries_stats = {"add": 1, "upd": 0, "errors": []}
-    area_types_stats = {"add": 0, "upd": 2, "errors": []}
-    areas_stats = {"add": 5, "upd": 1, "errors": []}
-    sync_countries_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_countries", return_value=countries_stats
-    )
-    sync_area_types_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_area_types", return_value=area_types_stats
-    )
-    sync_areas_mock = mocker.patch("country_workspace.management.commands.sync.sync_areas", return_value=areas_stats)
-
-    result = run_geo_sync(delta_sync=delta_sync)
-
-    sync_countries_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_area_types_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_areas_mock.assert_called_once_with(delta_sync=delta_sync)
-    assert result == {"countries": countries_stats, "area_types": area_types_stats, "areas": areas_stats}
-
-
 def test_run_flex_fields_sync(mocker: MockerFixture) -> None:
     refresh = mocker.patch("country_workspace.management.commands.sync.SyncLog.objects.refresh", return_value=7)
 
@@ -208,47 +163,26 @@ def test_run_flex_fields_sync(mocker: MockerFixture) -> None:
     assert result == {"refreshed": 7}
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.xdist_group("remote")
 @pytest.mark.parametrize(
-    (
-        "cli_args",
-        "run_program_sync_expected",
-        "run_geo_sync_expected",
-        "run_flex_fields_sync_expected",
-        "delta_expected",
-    ),
+    ("cli_args", "names", "flex_fields", "delta_sync"),
     [
-        ([], 1, 1, 1, False),
-        (["--only-context-programs"], 1, 0, 0, False),
-        (["--only-context-geo"], 0, 1, 0, False),
-        (["--only-flex-fields"], 0, 0, 1, False),
-        (["--delta"], 1, 1, 1, True),
+        ([], [*PROGRAM_SYNCS, *GEO_SYNCS], True, False),
+        (["--only-context-programs"], [*PROGRAM_SYNCS], False, False),
+        (["--only-context-geo"], [*GEO_SYNCS], False, False),
+        (["--only-flex-fields"], None, True, False),
+        (["--delta"], [*PROGRAM_SYNCS, *GEO_SYNCS], True, True),
     ],
 )
 def test_sync(
-    mocker: MockerFixture,
-    environment: dict[str, str],
-    cli_args: list[str],
-    run_program_sync_expected: int,
-    run_geo_sync_expected: int,
-    run_flex_fields_sync_expected: int,
-    delta_expected: bool,
+    mocker: MockerFixture, cli_args: list[str], names: list[str] | None, flex_fields: bool, delta_sync: bool
 ) -> None:
-    out = StringIO()
-    run_program_sync_mock = mocker.patch("country_workspace.management.commands.sync.run_program_sync")
-    run_geo_sync_mock = mocker.patch("country_workspace.management.commands.sync.run_geo_sync")
-    run_flex_fields_sync_mock = mocker.patch("country_workspace.management.commands.sync.run_flex_fields_sync")
+    run_hope_sync = mocker.patch("country_workspace.management.commands.sync.run_hope_sync", return_value={})
+    run_flex_fields = mocker.patch("country_workspace.management.commands.sync.run_flex_fields_sync")
 
-    call_command("sync", *cli_args, stdout=out)
+    call_command("sync", *cli_args, stdout=StringIO())
 
-    assert run_program_sync_mock.call_count == run_program_sync_expected
-    assert run_geo_sync_mock.call_count == run_geo_sync_expected
-    assert run_flex_fields_sync_mock.call_count == run_flex_fields_sync_expected
-    if run_program_sync_expected:
-        run_program_sync_mock.assert_called_with(delta_sync=delta_expected)
-    if run_geo_sync_expected:
-        run_geo_sync_mock.assert_called_with(delta_sync=delta_expected)
+    assert run_hope_sync.call_args_list == ([] if names is None else [mocker.call(names, delta_sync=delta_sync)])
+    assert run_flex_fields.call_count == flex_fields
 
 
 @pytest.mark.parametrize(
