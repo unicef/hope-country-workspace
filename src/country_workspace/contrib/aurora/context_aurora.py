@@ -4,11 +4,10 @@ from typing import Final
 from urllib.parse import urlparse
 
 from django.db.models import Model
-from hope_sync import Endpoint, Field, ForeignKey, Stats, SyncMapping
+from hope_sync import Endpoint, Field, ForeignKey, SkipRecordError, Stats, SyncMapping
 
 from country_workspace.contrib.aurora.client import AuroraClient
 from country_workspace.contrib.aurora.models import Project, Registration
-from country_workspace.contrib.hope.exceptions import SkipRecordError
 from country_workspace.utils.sync_engine import make_engine
 
 MODELS: Final[tuple[type[Model], ...]] = (Project, Registration)

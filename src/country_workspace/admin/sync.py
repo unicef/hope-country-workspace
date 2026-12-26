@@ -1,6 +1,4 @@
 from enum import StrEnum, auto
-from functools import reduce
-from operator import add
 from typing import TypedDict, Mapping, Final, NotRequired
 
 from admin_extra_buttons.api import button
@@ -69,14 +67,10 @@ class SyncAdminMixin(ExtraButtonsMixin):
             self.message_user(request, str(e), level=messages.ERROR)
             return
 
-        if errors := reduce(add, (t["errors"] for t in totals.values() if t)):
-            self.message_user(request, " | ".join(errors), level=messages.ERROR)
-        else:
-            summary = " | ".join(
-                f"{t}: {s['add']} created - {s['upd']} updated - {s.get('skip', 0)} skipped" if s else ""
-                for t, s in totals.items()
-            )
-            self.message_user(request, summary, level=messages.SUCCESS)
+        summary = " | ".join(
+            f"{t}: {s['add']} created - {s['upd']} updated - {s['skip']} skipped" for t, s in totals.items()
+        )
+        self.message_user(request, summary, level=messages.SUCCESS)
 
 
 TARGET_TO_HANDLER_PATH_MAPPING: Final[Mapping[Target, str]] = {

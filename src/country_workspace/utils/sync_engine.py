@@ -1,6 +1,6 @@
 """Defaults of the `hope-sync` engine in HCW."""
 
-from hope_sync import DEFAULT_RECORD_ERRORS, Client, SyncEngine
+from hope_sync import Client, SyncEngine
 
 from country_workspace.contrib.hope.exceptions import HopeSyncError
 from country_workspace.exceptions import RemoteError
@@ -18,6 +18,5 @@ def make_engine(client: Client, source: str) -> SyncEngine:
         SyncLog.objects,
         source=source,
         remote_errors=(RemoteError,),
-        record_errors=(*DEFAULT_RECORD_ERRORS, HopeSyncError),
         error_class=HopeSyncError,
     )

@@ -23,7 +23,3 @@ class HopeResponseError(RemoteError):
 
 class HopeSyncError(hope_sync.SyncError):
     """Exception raised for errors during the synchronization process."""
-
-
-class SkipRecordError(hope_sync.SkipRecordError):
-    """Exception raised when a record should be skipped during synchronization process."""
