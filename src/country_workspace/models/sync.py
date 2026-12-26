@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 
 class SyncManager(BaseManager):
+    """Also the `hope_sync.SyncStore`: a model's last sync is kept in its global row (no name, no object)."""
+
     def refresh(self) -> int:
         from country_workspace.signals import collect_invalidations
 
@@ -41,6 +43,18 @@ class SyncManager(BaseManager):
                 object_id=fd.pk,
                 data={"remote_url": "lookups/%s" % m.lower()},
             )
+
+    def last_sync(self, model: "type[Model]") -> datetime | None:
+        """Return when the last successful sync of `model` started, or None if it was never synced."""
+        return (
+            self.filter(
+                content_type=ContentType.objects.get_for_model(model),
+                name__isnull=True,
+                object_id__isnull=True,
+            )
+            .values_list("last_update_date", flat=True)
+            .first()
+        )
 
     def register_sync(self, model: "type[Model]", at: datetime | None = None) -> None:
         """Record a successful sync of `model`; `at` is when the sync started (default: now)."""
