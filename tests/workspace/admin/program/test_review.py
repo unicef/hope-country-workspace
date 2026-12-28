@@ -3,6 +3,7 @@ import json
 import pytest
 from constance.test import override_config
 from django import forms
+from django.core.cache import cache
 from django.urls import reverse
 from django.utils import timezone
 from django_celery_results.models import TaskResult
@@ -68,6 +69,8 @@ def test_review_skips_field_steps_and_only_saves_once(app, social):
     program = CountryProgramFactory(is_social_worker_program=social, individual_checker=None, beneficiary_group=None)
     checker = DataCheckerFactory(name=constants.PEOPLE_CHECKER_NAME if social else constants.INDIVIDUAL_CHECKER_NAME)
     mapping = MappingImporterFactory(office=program.country_office, data_checker=checker)
+    label = "People" if social else "Individual"
+    expected = f"{program.unicef_id} {label}"
     with select_office(app, program.country_office, program):
         settings = _page(app, program)
         settings["alien_validation_enabled"] = False
@@ -75,13 +78,13 @@ def test_review_skips_field_steps_and_only_saves_once(app, social):
         review = _page(app, program, "review")
         assert old["review_id"].value != review["review_id"].value
         assert ("Alien Validation Enabled", "Yes → No") in _rows(review, "settings")
-        assert _checker(review) == f"DataChecker · Assign {checker.name}"
-        assert mapping.name not in review.text
+        assert _checker(review) == f"DataChecker · Create and assign {expected}"
+        assert f"Based on {checker.name}" in review.text
+        assert mapping.name in review.text
+        assert not review["copy"].checked
         steps = ["settings", "individual"] if social else ["settings", "household", "individual"]
         assert [button["value"] for button in review.response.html.select("#programme-setup section button")] == steps
-        assert review.response.html.select_one("#review-individual h2").text.strip() == (
-            "People" if social else "Individual"
-        )
+        assert review.response.html.select_one("#review-individual h2").text.strip() == label
         old.submit("action", value="cancel")
         old.submit("action", value="save")
         program.refresh_from_db()
@@ -89,7 +92,8 @@ def test_review_skips_field_steps_and_only_saves_once(app, social):
         assert program.alien_validation_enabled
         assert review.submit("action", value="save").location.endswith(program.get_change_url())
         program.refresh_from_db()
-        assert program.individual_checker == checker
+        assert program.individual_checker.name == expected
+        assert not program.individual_checker.mapping_importers.exists()
         assert not program.alien_validation_enabled
         page = _next(_page(app, program), "review")
         assert page.text.count("No changes") == 1
@@ -153,7 +157,7 @@ def test_review_only_lists_added_and_removed_columns(app, mocker):
     with select_office(app, program.country_office, program):
         fields = _page(app, program, "individual")
         fields["columns"] = ["id", "flex_fields__email", "flex_fields__name"]
-        access = mocker.patch("country_workspace.workspaces.admin.program.mappings.can_access_mappings")
+        access = mocker.patch("country_workspace.workspaces.admin.program.wizard.mappings.can_access_mappings")
         review = _next(fields, "review")
         access.assert_not_called()
         assert _rows(review) == [("Columns", "Added · name", "Removed · Name")]
@@ -182,6 +186,24 @@ def _copy_review(app, program):
     return _next(fields, "review")
 
 
+def test_review_unchanged_copy_preserves_validation_with_an_unfinished_rdp(app, source):
+    program, mapping = source
+    checked = HouseholdFactory(batch__program=program, last_checked=timezone.now(), individuals=[])
+    RdpFactory(program=program, status=Rdp.PushStatus.FAILURE)
+    with select_office(app, program.country_office, program):
+        review = _next(_page(app, program), "review")
+        assert _checker(review) == f"DataChecker · Create and assign {program.unicef_id} Individual"
+        assert not _warnings(review)
+        assert not review["copy"].checked
+        review["copy"] = True
+        review.submit("action", value="save")
+        program.refresh_from_db()
+        checked.refresh_from_db()
+        assert checked.last_checked is not None
+        assert program.individual_checker != mapping.data_checker
+        assert program.individual_checker.mapping_importers.get().rules == mapping.rules
+
+
 def test_review_explains_missing_programme_code_when_copying(app, source):
     program, _ = source
     program.code = None
@@ -206,7 +228,9 @@ def test_review_shows_generated_name_and_only_copies_selected_mapping(app, sourc
         assert f"Based on {mapping.data_checker.name}" in review.text
         assert "Currently using" not in review.text
         assert review.response.html.select_one("#review-individual details:not([open]) pre")
-        assert review.response.html.select_one("#review-individual details summary").strong.text == mapping.name
+        summary = review.response.html.select_one("#review-individual details summary")
+        assert summary.strong.text == mapping.name
+        assert mapping.data_checker.name not in summary.text
         assert "Fieldset details" not in review.text
         assert not review.response.html.select('#programme-setup [name^="name-"]')
         review.get("copy", index=0).checked = True
@@ -286,7 +310,8 @@ def test_switch_to_configured_default_lists_only_removed_fields_and_affected_set
         settings = _page(app, program)
         settings["individual_checker"] = str(default.pk)
         review = _next(settings, "review")
-        assert _checker(review) == "DataChecker · Switch to Regional template"
+        assert _checker(review) == f"DataChecker · Create and assign {program.unicef_id} Individual"
+        assert f"Based on {default.name}" in review.text
         assert "No changes" not in review.response.html.select_one("#review-settings").text
         assert "new_name" not in review.text
         assert "Mapping Importers" not in review.text
@@ -331,24 +356,28 @@ def test_mapping_rights_are_independent_of_programme_changes(app, user, source, 
         assert not program.individual_checker.mapping_importers.exists()
 
 
-def test_assignment_to_standard_warns_about_lost_targets_without_copy(app, source):
+def test_switch_to_default_offers_both_mapping_sources_and_warns_about_lost_targets(app, source):
     _, mapping = source
     current = DataCheckerFactory(fields=[("legacy", forms.CharField)])
     program = CountryProgramFactory(country_office=mapping.office, individual_checker=current)
-    MappingImporterFactory(office=mapping.office, data_checker=current, rules="external=legacy")
+    local = MappingImporterFactory(office=mapping.office, data_checker=current, rules="external=legacy")
     with select_office(app, program.country_office, program):
         settings = _page(app, program)
         settings["individual_checker"] = str(mapping.data_checker_id)
         review = _next(settings, "review")
-        assert _checker(review) == f"DataChecker · Switch to {mapping.data_checker.name}"
+        assert f"Based on {mapping.data_checker.name}" in review.text
         assert f"Currently using {current.name}" in review.text
-        assert mapping.name not in review.text
-        assert "no longer be available" in review.text
-        assert "copy" not in review.fields
+        summaries = {s.text: s.parent.text for s in review.response.html.select("#review-individual summary strong")}
+        assert mapping.data_checker.name in summaries[mapping.name]
+        assert current.name in summaries[local.name]
+        assert "Only selected mappings will be available for import and reprocessing." in review.text
+        assert len(review.fields["copy"]) == 2
+        assert not any(box.checked for box in review.fields["copy"])
         assert "external=legacy" in review.response.html.select_one("#review-individual p.wizard-warning code").text
         review.submit("action", value="save")
         program.refresh_from_db()
-        assert program.individual_checker == mapping.data_checker
+        assert program.individual_checker.fieldsets.get() == mapping.data_checker.fieldsets.get()
+        assert not program.individual_checker.mapping_importers.exists()
 
 
 def test_switch_warns_when_an_image_becomes_text_without_removing_the_column(app):
@@ -364,7 +393,8 @@ def test_switch_warns_when_an_image_becomes_text_without_removing_the_column(app
         assert "Removed fields" not in review.text
         review.submit("action", value="save")
         program.refresh_from_db()
-        assert program.individual_checker == standard
+        assert program.individual_checker != standard
+        assert program.individual_checker.fieldsets.get() == standard.fieldsets.get()
         assert program.get_columns_for(Individual) == ["flex_fields__photo"]
 
 
@@ -435,6 +465,29 @@ def test_review_groups_added_accounts_and_new_fields(app):
             ("Accounts", "Added · local_"),
             ("local_id", f"New field · {definition.name} · Optional", "Label · Local code", "Default · unknown"),
         ]
+
+
+def test_review_warns_only_for_new_fields_with_empty_choices_and_allows_save(app) -> None:
+    program = CountryProgramFactory(individual_checker=DataCheckerFactory(fields=[("existing", forms.ChoiceField)]))
+    definitions = {
+        "activities": FieldDefinitionFactory(field_type=forms.MultipleChoiceField),
+        "country": FieldDefinitionFactory(field_type=CountryChoice),
+        "currency": FieldDefinitionFactory(field_type=forms.ChoiceField, attrs={"choices": [["EUR", "Euro"]]}),
+        "school_type": FieldDefinitionFactory(field_type=forms.ChoiceField),
+    }
+    with select_office(app, program.country_office, program):
+        fields = _page(app, program, "individual")
+        for name, definition in definitions.items():
+            fields["add-name"] = fields["add-label"] = name
+            fields["add-definition"] = str(definition.pk)
+            fields["add-required"] = name == "school_type"
+            fields = _next(fields, "add_field")
+
+        review = _next(fields, "review")
+        warnings = review.response.html.select("#review-individual .wizard-warning")
+        assert len(warnings) == 1
+        assert "No choices are configured for activities, school_type." in warnings[0].text
+        assert review.submit("action", value="save").location.endswith(program.get_change_url())
 
 
 def test_expired_change_role_cannot_save_with_active_view_role(app, user):
@@ -940,7 +993,7 @@ def test_incompatible_defaults_can_be_cleared_or_replaced_after_switch(app):
         review = _next(settings, "review")
         errors = review.response.html.select("#review-individual .errornote strong")
         assert {name.text for name in errors} == defaults.keys()
-        assert _checker(review) == f"DataChecker · Switch to {standard.name}"
+        assert f"Based on {standard.name}" in review.text
         assert not review.response.html.select_one('#programme-setup [value="save"]')
         fields = _next(review, "individual")
         fields = _next(fields, "clear_default:country")
@@ -977,7 +1030,8 @@ def test_switch_requires_explicit_boolean_default(app, old, replacement):
             fields["default-pregnant"] = str(replacement)
         assert _next(fields, "review").submit("action", value="save").status_code == 302
         program.refresh_from_db()
-        assert program.individual_checker == standard
+        assert program.individual_checker != standard
+        assert program.individual_checker.fieldsets.get() == standard.fieldsets.get()
         defaults = program.get_default_fields_for(Individual)
         assert defaults["active"] is False
         if replacement is None:
@@ -1039,6 +1093,8 @@ def test_area_default_is_rechecked_after_review(app):
         editor["default-admin1"] = area.p_code
         review = _next(editor, "review")
         area.delete()
+        # Simulate clearing the office's area choices in Cache Manager.
+        cache.delete(Admin1Choice.cache_key_fmt.format(office_id=program.country_office_id, level=Admin1Choice.level))
         blocked = review.submit("action", value="save", status=200)
         assert "admin1" in blocked.html.select_one("#review-individual .errornote").text
         assert area.p_code in blocked.html.select_one("#review-individual table").text

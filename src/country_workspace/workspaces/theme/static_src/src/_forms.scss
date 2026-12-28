@@ -114,7 +114,7 @@ form label:has(> input[type="checkbox"]) {
   }
 }
 
-#programme-setup :is(#fields, #alien-fields, .wizard-fields) .errorlist {
+#programme-setup :is(#fields, #alien-fields, .wizard-fields, .wizard-add-field) .errorlist {
   @apply errors my-1;
 }
 

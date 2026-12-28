@@ -1,4 +1,5 @@
 import re
+from itertools import count
 from typing import TYPE_CHECKING, cast
 
 from django.core.exceptions import ValidationError
@@ -7,9 +8,10 @@ from django.utils.translation import gettext as _
 
 from country_workspace.models import MappingImporter
 from country_workspace.utils.import_flow.account_columns import expand_account_columns
+from country_workspace.utils.json import json_checksum
 
-from .draft import SCOPES, configuration_checksum
-from .policy import has_active_role
+from ..policy import has_active_role
+from .draft import SCOPES
 
 if TYPE_CHECKING:
     from country_workspace.models import Program, User
@@ -24,13 +26,13 @@ def can_access_mappings(user: "User", program: "Program", action: str) -> bool:
 
 
 def mapping_checksum(mapping: MappingImporter) -> str:
-    return configuration_checksum(
+    return json_checksum(
         (mapping.pk, mapping.office_id, mapping.data_checker_id, mapping.name, mapping.description, mapping.rules)
     )
 
 
 def _sources(change: "BeneficiaryChanges") -> dict[int, set[str]]:
-    sources = {} if change.action == "assign" else {change.checker.pk: change.removed_from_base}
+    sources = {change.checker.pk: change.removed_from_base}
     if change.current:
         sources[change.current.pk] = change.removed_fields
     return sources
@@ -66,31 +68,30 @@ def review_mappings(
     affected = {
         scope: change
         for scope, change in changes.beneficiaries.items()
-        if change.action in {"copy", "assign"} or change.removed_fields
+        if change.action == "copy" or change.removed_fields
     }
     if not affected or not can_access_mappings(user, program, "view"):
         return {}
     result: dict[BeneficiaryScope, list[tuple[str, MappingImporter, list[str]]]] = {}
     for scope, change in affected.items():
-        switching = change.action in {"copy", "assign"}
         sources = _sources(change)
         for mapping in program.country_office.mapping_importers.filter(data_checker_id__in=sources).order_by("name"):
             missing = _missing_rules(mapping, sources[mapping.data_checker_id])
-            if switching or missing:
+            if change.action == "copy" or missing:
                 result.setdefault(scope, []).append((f"{scope}:{mapping.pk}", mapping, missing))
     return result
 
 
-def _copy_name(mapping: MappingImporter) -> str:
-    stem = re.sub(r" \(\d+\)$", "", mapping.name)
+def _copy_name(name: str, used: set[str]) -> str:
+    stem = re.sub(r" \(\d+\)$", "", name)
     limit = cast("int", MappingImporter._meta.get_field("name").max_length)
-    number = 2
+    suffixes = count(2)
     while True:
-        suffix = f" ({number})"
-        name = stem[: limit - len(suffix)] + suffix
-        if not MappingImporter.objects.filter(office_id=mapping.office_id, name=name).exists():
-            return name
-        number += 1
+        suffix = f" ({next(suffixes)})"
+        candidate = stem[: limit - len(suffix)] + suffix
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
 
 
 def selected_mappings(
@@ -117,12 +118,15 @@ def selected_mappings(
 def copy_mappings(
     program: "Program", selected: list[tuple["BeneficiaryScope", MappingImporter]], user: "User | None"
 ) -> None:
+    if not selected:
+        return
+    used = set(program.country_office.mapping_importers.values_list("name", flat=True))
     for scope, mapping in selected:
         try:
             MappingImporter.objects.create(
                 office=program.country_office,
                 data_checker=program.get_checker_for(SCOPES[scope]),
-                name=_copy_name(mapping),
+                name=_copy_name(mapping.name, used),
                 description=mapping.description,
                 rules=mapping.rules,
                 created_by=user,

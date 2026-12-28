@@ -11,6 +11,7 @@ from country_workspace.contrib.hope import constants
 from country_workspace.contrib.hope.required_choice_field import SelectWithEmptyOption
 from country_workspace.contrib.hope.validators import FullHouseholdValidator
 from country_workspace.utils.import_flow.records import split_ignored_fields
+from country_workspace.utils.json import json_checksum
 from country_workspace.validators.registry import NoopValidator, beneficiary_validator_registry
 from country_workspace.workspaces.models import CountryProgram
 
@@ -20,7 +21,6 @@ from .draft import (
     ProgramConfigurationDraft,
     alien_fields,
     check_settings,
-    configuration_checksum,
     discard_field_settings,
     edit_draft,
     field_attributes,
@@ -148,7 +148,7 @@ class ProgramSettingsForm(forms.Form):
             if discarded:
                 # The same target may now discard different defaults, even within the same category.
                 kept = candidate["beneficiaries"].get(scope, {}).get("set_defaults", {})
-                value = configuration_checksum((data["version"], scope, selected, discarded, sorted(kept)))
+                value = json_checksum((data["version"], scope, selected, discarded, sorted(kept)))
                 self.confirmations[key] = {"categories": discarded, "value": value}
                 if self.data.get(f"confirm_{key}") != value:
                     self.add_error(key, _("Discard these changes"))
@@ -529,14 +529,16 @@ class BeneficiaryForm(forms.Form):
         return names
 
     def _change_fields(self, candidate: ProgramConfigurationDraft, step: "BeneficiaryDraft") -> None:
-        form = self.group or self.add_field
-        if not form or (not self.group and self.removing is None and not form.is_bound):
-            return
+        form: GroupForm | AddFieldForm
         try:
             if self.group:
-                self.group.apply(step, self.action)
-            elif self.add_field:
-                self.add_field.apply(step, self.table, self.removing)
+                form = self.group
+                form.apply(step, self.action)
+            elif self.add_field and (self.add_field.is_bound or self.removing is not None):
+                form = self.add_field
+                form.apply(step, self.table, self.removing)
+            else:
+                return
             change, members = prepare_fields(self.program, candidate, self.scope, self.standard_checker)
             self.active_names = validate_structure(members, change.removed_fields).keys()
         except forms.ValidationError as exc:

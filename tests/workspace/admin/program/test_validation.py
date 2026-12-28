@@ -4,7 +4,7 @@ from django.core.exceptions import ValidationError
 from hope_flex_fields.fields import IdentityField
 from hope_flex_fields.models import DataCheckerFieldset, FieldDefinition, Fieldset, FlexField
 
-from country_workspace.workspaces.admin.program.validation import field_names, validate_structure
+from country_workspace.workspaces.admin.program.wizard.validation import field_names, validate_structure
 
 
 def _field(name, field_type=forms.CharField):

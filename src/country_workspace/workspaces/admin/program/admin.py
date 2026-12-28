@@ -28,6 +28,7 @@ from country_workspace.models.base import Validable
 from country_workspace.rdp import get_program_dedup_settings_policy
 from country_workspace.state import state
 from country_workspace.utils.import_template import NoDataCheckerError, build_import_template, get_sheet_plans
+from country_workspace.utils.json import stable_json
 from country_workspace.workspaces.forms import get_available_programs
 from country_workspace.workspaces.models import CountryProgram
 from country_workspace.workspaces.options import WorkspaceModelAdmin
@@ -42,7 +43,6 @@ from country_workspace.workspaces.templatetags.workspace_status import status_bo
 from .._import_data import ImportDataMixin
 from ..cleaners.bulk_update import import_household_updates, import_individual_updates
 from ..forms import BulkUpdateImportForm
-from .draft import configuration_json
 from .forms import (
     AlienColumnsForm,
     DedupSettingsForm,
@@ -407,8 +407,8 @@ class CountryProgramAdmin(ImportDataMixin, WorkspaceModelAdmin):
             if form.is_valid():
                 new_defaults = {name: form.cleaned_data[name] for name in selected_fields if name in form.cleaned_data}
                 try:
-                    encoded = configuration_json(new_defaults)
-                    changed = encoded != configuration_json(initial_defaults)
+                    encoded = stable_json(new_defaults)
+                    changed = encoded != stable_json(initial_defaults)
                 except (TypeError, ValueError):
                     self.message_user(request, _("The selected defaults must be valid JSON values."), messages.ERROR)
                 else:

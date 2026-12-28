@@ -17,8 +17,8 @@ from testutils.factories import (
 )
 
 from country_workspace.contrib.hope import constants
-from country_workspace.workspaces.admin.program.save import prepare_review
 from country_workspace.workspaces.admin.program.wizard import wizard_step
+from country_workspace.workspaces.admin.program.wizard.save import prepare_review
 
 pytestmark = pytest.mark.django_db
 
@@ -522,37 +522,15 @@ def test_alien_warnings_and_clearing(wizard_page, session, ignored):
         "Alien Fields to Ignore",
         f"Removed · {removed}",
     ]
-    assert "Kobo imports will still ignore code." in review.text
-    assert "ONA / INFORM imports will still ignore email." in review.text
+    assert "imports will still ignore" not in review.text
     reopened = _form(wizard_page(program, step="individual"))
     assert not reopened.select_one("#alien-fields[open]")
-    assert "imports will still ignore" not in reopened.text
     assert "email is a required DataChecker field." not in reopened.text
     data.update(version=session[key]["version"], alien_fields=ignored.splitlines())
     assert wizard_page(program, data, "individual").url == "/?step=review"
     assert not session[key]["beneficiaries"]
-    assert "imports will still ignore" not in _form(wizard_page(program, step="review")).text
 
 
-@pytest.mark.parametrize(
-    ("names", "new", "expected"),
-    [
-        (["end"], "", ["XLS imports will still ignore deviceid.", "Kobo imports will still ignore deviceid."]),
-        (["end", "deviceid"], "ignoreit", []),
-    ],
-)
-@override_config(XLS_HH_FIELDS_TO_IGNORE="end, deviceid, ignoreit", KOBO_FIELDS_TO_IGNORE="deviceid")
-def test_review_lists_only_removed_fields_still_ignored_by_source(wizard_page, names, new, expected):
-    program = CountryProgramFactory(hh_alien_columns_to_ignore="end\ndeviceid")
-    page = _form(wizard_page(program, step="household"))
-    data = _data(page) | {"scope": "household", "action": "review", "alien_fields": names, "new_alien_field": new}
-    assert wizard_page(program, data, "household").url == "/?step=review"
-    review = _form(wizard_page(program, step="review"))
-    assert [p.text.strip() for p in review.select("#review-household p.helptext")] == expected
-    assert not review.select("#review-household .wizard-warning")
-
-
-@override_config(KOBO_FIELDS_TO_IGNORE="code")
 def test_alien_warnings_use_the_same_lines_as_the_draft(wizard_page, session, rf):
     checker = DataCheckerFactory(fields=[("email", forms.CharField)])
     checker.fieldsets.get().fields.update(attrs={"required": True})

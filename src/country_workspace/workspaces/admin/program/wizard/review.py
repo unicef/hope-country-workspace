@@ -6,8 +6,6 @@ from django.utils.translation import gettext as _
 from hope_flex_fields.attributes.default import DefaultAttributeHandler  # type: ignore[import-untyped]
 
 from country_workspace.contrib.hope.constants import ACCOUNT_FIELDSET_NAME, DOCUMENT_FIELDSET_NAME
-from country_workspace.models import Batch
-from country_workspace.utils.import_flow.records import get_source_ignored_fields, split_ignored_fields
 from country_workspace.validators.registry import beneficiary_validator_registry
 
 from .draft import SCOPES, alien_fields, field_attributes
@@ -108,8 +106,6 @@ def _field_rows(change: "BeneficiaryChanges", defaults: dict[str, str]) -> dict[
 
 
 def _checker_action(change: "BeneficiaryChanges") -> str:
-    if change.action == "assign":
-        return _("Switch to") if change.current else _("Assign")
     if change.action == "copy":
         return _("Create and assign")
     return _("Update") if change.action == "update" else ""
@@ -136,6 +132,20 @@ def _section(
         )
     if active and change.removed_images:
         warnings.append(_("A later push may delete previously uploaded images from HOPE Storage."))
+    missing_choices = [
+        field.name
+        for item in change.fieldsets
+        for field in item.new_fields
+        if field.definition.attrs.get("choices") == []
+    ]
+    if missing_choices:
+        warnings.append(
+            _(
+                "No choices are configured for %(names)s. "
+                "After saving, add them in Staff Administration before validating records."
+            )
+            % {"names": ", ".join(missing_choices)}
+        )
     rows = []
     if change.columns is not None:
         columns = _list_changes(
@@ -151,19 +161,8 @@ def _section(
         rows.append((title, edits))
     rows.extend(_field_rows(change, defaults).items())
     if change.alien_fields is not None:
-        previous = alien_fields(program, scope)
-        alien = _list_changes(previous, change.alien_fields, lambda n: f'"{n}"' if "," in n else n)
+        alien = _list_changes(alien_fields(program, scope), change.alien_fields, lambda n: f'"{n}"' if "," in n else n)
         rows.append((_("Alien Fields to Ignore"), alien))
-        removed_names = split_ignored_fields("\n".join(previous)) - split_ignored_fields("\n".join(change.alien_fields))
-        info = []
-        for source in Batch.BatchSource:
-            if removed_names and (overlap := removed_names & get_source_ignored_fields(model, source)):
-                label = "XLS" if source == Batch.BatchSource.RDI else source.label
-                info.append(
-                    _("%(source)s imports will still ignore %(names)s.")
-                    % {"source": label, "names": ", ".join(sorted(overlap))}
-                )
-        section["info"] = info
     section["rows"] = [(name, edits) for name, edits in rows if edits]
     if change.ignored:
         warnings.append(_("Ignored DataChecker fields: %(names)s") % {"names": ", ".join(sorted(change.ignored))})

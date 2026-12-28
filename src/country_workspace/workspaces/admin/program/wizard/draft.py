@@ -1,11 +1,9 @@
-import hashlib
 import json
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 from uuid import uuid4
 
 from django.core.exceptions import ValidationError
-from django.core.serializers.json import DjangoJSONEncoder
 from django.utils.translation import gettext as _
 from hope_flex_fields.attributes.default import DefaultAttributeHandler  # type: ignore[import-untyped]
 from hope_flex_fields.models import DataChecker, DataCheckerFieldset, FieldDefinition, FlexField  # type: ignore[import-untyped]
@@ -14,6 +12,7 @@ from strategy_field.utils import fqn  # type: ignore[import-untyped]
 
 from country_workspace.models import Household, Individual
 from country_workspace.models.program import BeneficiaryScope
+from country_workspace.utils.json import json_checksum, stable_json
 
 from .labels import beneficiary_label
 
@@ -206,17 +205,13 @@ def set_default(step: BeneficiaryDraft, original: dict[str, Any], name: str, val
         if name in original:
             cleared.append(name)
     else:
-        encoded = configuration_json(value)
-        if name not in original or encoded != configuration_json(original[name]):
+        encoded = stable_json(value)
+        if name not in original or encoded != stable_json(original[name]):
             values[name] = json.loads(encoded)
     if not values:
         del step["set_defaults"]
     if not cleared:
         del step["clear_defaults"]
-
-
-def configuration_json(value: Any) -> str:
-    return json.dumps(value, cls=DjangoJSONEncoder, sort_keys=True, allow_nan=False, separators=(",", ":"))
 
 
 def _snapshot(obj: "Model") -> dict[str, Any]:
@@ -230,12 +225,8 @@ def _snapshot(obj: "Model") -> dict[str, Any]:
     return data
 
 
-def configuration_checksum(data: Any) -> str:
-    return hashlib.sha256(configuration_json(data).encode()).hexdigest()
-
-
 def _check(program: "Program", draft: ProgramConfigurationDraft, step: str, data: Any) -> None:
-    checksum = configuration_checksum(data)
+    checksum = json_checksum(data)
     if draft["checksums"].setdefault(step, checksum) != checksum:
         scope = step.partition(":")[0]
         label = scope if scope == "settings" else beneficiary_label(program, scope)

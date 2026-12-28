@@ -16,9 +16,9 @@ from testutils.factories import (
 
 from country_workspace.contrib.hope import constants
 from country_workspace.models.program import BeneficiaryScope
-from country_workspace.workspaces.admin.program.draft import new_draft
-from country_workspace.workspaces.admin.program.save import prepare_review, save_configuration
-from country_workspace.workspaces.admin.program.wizard_forms import FieldTableForm
+from country_workspace.workspaces.admin.program.wizard.draft import new_draft
+from country_workspace.workspaces.admin.program.wizard.forms import FieldTableForm
+from country_workspace.workspaces.admin.program.wizard.save import prepare_review, save_configuration
 
 pytestmark = pytest.mark.django_db
 

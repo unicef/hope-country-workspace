@@ -25,6 +25,12 @@ Admin › COUNTRY WORKSPACE › Offices
 
 Click the **[Sync]** button. This will schedule a Celery task to sync all the relevant data from HOPE.
 
+New Programmes receive the [default DataCheckers](constance.md#datachecker-defaults)
+for their record types. If sync changes a Programme between household-based
+and people-only, it clears the previous checker assignments. Use
+[Configure Programme](../step_by_step_guide/configure_programme.md) to set up
+the new structure before importing.
+
 ### Step 2: Sync Countries, Admin Area Types, and Admin Areas
 
 Navigate to:

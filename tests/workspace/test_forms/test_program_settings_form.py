@@ -11,9 +11,9 @@ from country_workspace.contrib.hope import constants
 from country_workspace.contrib.hope.validators import FullHouseholdValidator
 from country_workspace.models.program import BeneficiaryScope
 from country_workspace.validators.registry import NoopValidator
-from country_workspace.workspaces.admin.program.draft import new_draft
-from country_workspace.workspaces.admin.program.save import prepare_review, save_configuration
-from country_workspace.workspaces.admin.program.wizard_forms import ProgramSettingsForm
+from country_workspace.workspaces.admin.program.wizard.draft import new_draft
+from country_workspace.workspaces.admin.program.wizard.forms import ProgramSettingsForm
+from country_workspace.workspaces.admin.program.wizard.save import prepare_review, save_configuration
 
 pytestmark = pytest.mark.django_db
 HH = BeneficiaryScope.HOUSEHOLD
@@ -44,7 +44,10 @@ def test_unassigned_settings_reach_save_only_after_review(social, validator):
     assert not form.draft["beneficiaries"]
 
     draft = json.loads(json.dumps(form.draft))
-    prepare_review(program, draft)
+    changes = prepare_review(program, draft)
+    assert changes.beneficiaries[IND].checker == (people if social else individual)
+    if not social:
+        assert changes.beneficiaries[HH].checker == household
     program.refresh_from_db()
     assert program.individual_checker_id is None
     assert program.household_checker_id is None
@@ -52,8 +55,11 @@ def test_unassigned_settings_reach_save_only_after_review(social, validator):
     save_configuration(program, draft, draft["review"]["id"], can_change=lambda p: p.pk == program.pk)
     program.refresh_from_db()
     assert isinstance(program.beneficiary_validator, validator)
-    assert program.individual_checker == (people if social else individual)
-    assert program.household_checker == (None if social else household)
+    assert program.individual_checker.name == f"{program.unicef_id} {'People' if social else 'Individual'}"
+    if social:
+        assert program.household_checker is None
+    else:
+        assert program.household_checker.name == f"{program.unicef_id} Household"
 
 
 def test_current_settings_and_reverting_changes():

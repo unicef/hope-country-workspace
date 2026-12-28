@@ -328,6 +328,25 @@ def test_no_invalidation_on_other_field_change(program, households_with_errors):
         assert hh.errors == {"x": "1"}
 
 
+@pytest.mark.parametrize("field", ["individual_checker", "individual_checker_id"])
+def test_partial_save_only_invalidates_for_saved_changes(program, checked_household, field):
+    program.individual_checker = DataCheckerFactory()
+    program.save(update_fields=["household_checker"])
+    checked_household.refresh_from_db()
+    assert checked_household.last_checked == CHECKED
+
+    program.save(update_fields=[field])
+    checked_household.refresh_from_db()
+    assert checked_household.last_checked is None
+
+
+def test_columns_skip_validation_lookup(program, django_assert_num_queries):
+    with django_assert_num_queries(0):
+        invalidate_entities_on_datachecker_change(
+            sender=type(program), instance=program, update_fields=frozenset({"individual_columns", "version"})
+        )
+
+
 @pytest.fixture
 def synclog_for_refresh():
     from country_workspace.models import SyncLog

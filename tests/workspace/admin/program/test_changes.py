@@ -19,15 +19,15 @@ from testutils.factories import (
 from country_workspace.contrib.hope import constants
 from country_workspace.models import Individual
 from country_workspace.models.program import BeneficiaryScope
-from country_workspace.workspaces.admin.program.changes import build_configuration_changes
-from country_workspace.workspaces.admin.program.draft import (
+from country_workspace.workspaces.admin.program.policy import ChangeKind
+from country_workspace.workspaces.admin.program.wizard.changes import build_configuration_changes
+from country_workspace.workspaces.admin.program.wizard.draft import (
     edit_draft,
     new_draft,
     remove_fieldset,
     select_checker,
     set_default,
 )
-from country_workspace.workspaces.admin.program.policy import ChangeKind
 
 pytestmark = pytest.mark.django_db
 IND = BeneficiaryScope.INDIVIDUAL
@@ -204,7 +204,10 @@ def test_remove_undo_restores_defaults_and_columns_by_member() -> None:
     assert restored.kinds == {ChangeKind.FIELD_SETTINGS}
     assert restored.beneficiaries[IND].set_defaults == {"id_country": "PE"}
     step["set_defaults"].clear()
-    assert not build_configuration_changes(program, draft).kinds
+    copy = build_configuration_changes(program, draft).beneficiaries[IND]
+    assert copy.is_unchanged_copy
+    assert {member.prefix for member in copy.reused_members} == {"id_", "passport_"}
+    assert not copy.clear_defaults
 
 
 @pytest.mark.parametrize("template", [constants.DOCUMENT_FIELDSET_NAME, constants.ACCOUNT_FIELDSET_NAME])
@@ -279,7 +282,8 @@ def test_social_program_uses_people_and_no_household() -> None:
     draft = new_draft()
     changes = build_configuration_changes(program, draft)
     assert list(changes.beneficiaries) == [IND]
-    assert changes.beneficiaries[IND].action == "assign"
+    assert changes.beneficiaries[IND].action == "copy"
+    assert changes.kinds == {ChangeKind.VALIDATION}
     assert changes.beneficiaries[IND].checker == standard
     draft["beneficiaries"][IND] = {"columns": {"id": False}}
     select_checker(draft, IND, standard.pk, standard.pk)
@@ -308,7 +312,8 @@ def test_switching_base_reports_lost_edits_and_is_local(program_with_field) -> N
         IND: {"checker_id": standard.pk, "alien_fields": ["other"]},
     }
     changes = build_configuration_changes(program, draft)
-    assert changes.beneficiaries[IND].action == "assign"
+    assert changes.beneficiaries[IND].action == "copy"
+    assert ChangeKind.VALIDATION in changes.kinds
     assert changes.beneficiaries[IND].removed_fields == {"email"}
     assert changes.beneficiaries[IND].columns == ["id"]
     assert changes.beneficiaries[HH].columns == ["name"]

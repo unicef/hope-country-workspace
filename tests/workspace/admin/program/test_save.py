@@ -17,6 +17,7 @@ from testutils.factories import (
     FlexFieldFactory,
     HouseholdFactory,
     IndividualFactory,
+    MappingImporterFactory,
     ProgramFactory,
     RdpFactory,
 )
@@ -26,8 +27,10 @@ from country_workspace.contrib.hope import constants
 from country_workspace.contrib.hope.validators import FullHouseholdValidator
 from country_workspace.models import Program, Rdp
 from country_workspace.models.program import BeneficiaryScope
-from country_workspace.workspaces.admin.program.draft import edit_draft, new_draft
-from country_workspace.workspaces.admin.program.save import prepare_review, save_configuration
+from country_workspace.workspaces.admin.program.policy import ChangeKind
+from country_workspace.workspaces.admin.program.wizard.draft import edit_draft, new_draft
+from country_workspace.workspaces.admin.program.wizard.mappings import copy_mappings
+from country_workspace.workspaces.admin.program.wizard.save import prepare_review, save_configuration
 
 pytestmark = pytest.mark.django_db
 HH = BeneficiaryScope.HOUSEHOLD
@@ -56,8 +59,9 @@ def standard():
     return DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME, fields=[("email", forms.CharField)])
 
 
-def test_noop_and_settings_do_not_write_checker_or_invalidate(standard) -> None:
-    program = ProgramFactory(individual_checker=standard, code=None)
+def test_noop_and_settings_do_not_write_personal_checker_or_invalidate() -> None:
+    checker = DataCheckerFactory(fields=[("email", forms.CharField)])
+    program = ProgramFactory(individual_checker=checker, code=None)
     checked = IndividualFactory(household=None, batch__program=program, last_checked=timezone.now())
     draft = _review(program)
     with CaptureQueriesContext(connection) as sql:
@@ -77,12 +81,59 @@ def test_noop_and_settings_do_not_write_checker_or_invalidate(standard) -> None:
     program.refresh_from_db()
     checked.refresh_from_db()
     assert program.name == "Updated elsewhere"
-    assert program.individual_checker == standard
+    assert program.individual_checker == checker
     assert program.household_columns == "name"
     assert program.system_fields == {"other": 1, "default_fields": {"individual": {"email": "hello"}}}
     assert program.ind_alien_columns_to_ignore == "office\nsource"
     assert not program.alien_validation_enabled
     assert checked.last_checked is not None
+
+
+def test_unchanged_copies_reuse_fieldsets_and_preserve_checked_records(standard) -> None:
+    household = DataCheckerFactory(fields=[("town", forms.CharField)])
+    program = ProgramFactory(household_checker=household, individual_checker=standard)
+    checked = timezone.now()
+    hh = HouseholdFactory(batch__program=program, last_checked=checked, individuals=[], errors={})
+    ind = IndividualFactory(household=hh, last_checked=checked, errors={"identity": "duplicate"})
+    draft = new_draft()
+    draft["beneficiaries"][IND] = {"set_defaults": {"email": "hello"}, "alien_fields": ["source"]}
+    with override_config(DEFAULT_HOUSEHOLD_DATACHECKER_PK=household.pk):
+        changes = prepare_review(program, draft)
+        assert changes.kinds == {ChangeKind.FIELD_SETTINGS}
+        assert not changes.risks
+        saved = _save(program, draft)
+        assert not prepare_review(saved, new_draft()).kinds
+
+    assert saved.household_checker != household
+    assert saved.individual_checker != standard
+    assert saved.household_checker.fieldsets.get() == household.fieldsets.get()
+    assert saved.individual_checker.fieldsets.get() == standard.fieldsets.get()
+    assert saved.ind_alien_columns_to_ignore == "source"
+    assert saved.system_fields["default_fields"][IND] == {"email": "hello"}
+    hh.refresh_from_db()
+    ind.refresh_from_db()
+    assert hh.last_checked == ind.last_checked == checked
+    assert hh.errors == {}
+    assert ind.errors == {"identity": "duplicate"}
+
+
+@pytest.mark.parametrize("validator", [False, True])
+def test_unchanged_copy_does_not_mask_other_validation_changes(standard, validator) -> None:
+    household = DataCheckerFactory(fields=[("town", forms.CharField)])
+    household.fieldsets.get().fields.update(attrs={"required": False})
+    program = ProgramFactory(household_checker=household, individual_checker=standard)
+    checked = IndividualFactory(batch__program=program, household=None, last_checked=timezone.now())
+    draft = new_draft()
+    if validator:
+        draft["settings"] = {"beneficiary_validator": fqn(FullHouseholdValidator)}
+    else:
+        draft["beneficiaries"][HH] = {"fields": {"town": {"required": True}}}
+    changes = prepare_review(program, draft)
+    assert changes.beneficiaries[IND].is_unchanged_copy
+    assert changes.risks["individual_reset"]
+    _save(program, draft)
+    checked.refresh_from_db()
+    assert checked.last_checked is None
 
 
 def test_new_record_does_not_require_another_review_for_alien_fields() -> None:
@@ -299,6 +350,21 @@ def test_custom_fieldset_changed_after_review_blocks_save() -> None:
     assert not FlexField.objects.filter(definition=definition).exists()
 
 
+def test_adding_a_document_to_a_personal_checker_invalidates_checked_records() -> None:
+    document = FieldsetFactory(name=constants.DOCUMENT_FIELDSET_NAME)
+    FlexFieldFactory(fieldset=document, name="number", definition__field_type=forms.CharField)
+    program = ProgramFactory()
+    checked = IndividualFactory(household=None, batch__program=program, last_checked=timezone.now())
+    draft = _review(program, added_fieldsets=[{"fieldset_id": document.pk, "prefix": "id_"}])
+
+    saved = _save(program, draft)
+
+    assert saved.individual_checker == program.individual_checker
+    assert saved.individual_checker.members.get(prefix="id_").fieldset == document
+    checked.refresh_from_db()
+    assert checked.last_checked is None
+
+
 def test_only_deleted_member_invalidates_active_records_and_removes_settings() -> None:
     document = FieldsetFactory(name=constants.DOCUMENT_FIELDSET_NAME)
     FlexFieldFactory(fieldset=document, name="country", definition__field_type=forms.CharField)
@@ -353,6 +419,23 @@ def test_program_and_local_edits_share_one_reset_and_rollback_on_failure(mocker)
     assert checked.last_checked is None
 
 
+def test_mapping_copies_share_one_office_name_lookup(django_assert_num_queries) -> None:
+    program = ProgramFactory()
+    office = program.country_office
+    first = MappingImporterFactory(office=office, name="XLS")
+    second = MappingImporterFactory(office=office, name="XLS (2)")
+    MappingImporterFactory(office=office, name="XLS (4)")
+    MappingImporterFactory(name="XLS (3)")
+
+    with django_assert_num_queries(0):
+        copy_mappings(program, [], None)
+    with django_assert_num_queries(3):  # One name lookup and two inserts.
+        copy_mappings(program, [(HH, first), (IND, second)], None)
+
+    assert program.household_checker.mapping_importers.get().name == "XLS (3)"
+    assert program.individual_checker.mapping_importers.get().name == "XLS (5)"
+
+
 def test_name_taken_after_review_requires_confirmation(standard) -> None:
     program = ProgramFactory(individual_checker=standard)
     collision = DataCheckerFactory(name=f"{program.unicef_id} Individual")
@@ -381,14 +464,14 @@ def test_two_copies_of_one_fieldset_have_distinct_names(standard) -> None:
 
 @pytest.mark.parametrize("missing", ["code", "slug"])
 def test_missing_code_or_slug_only_matters_for_generated_names(standard, missing) -> None:
-    program = ProgramFactory(individual_checker=standard)
+    program = ProgramFactory()
     if missing == "code":
         program.code = None
     else:
         program.country_office.slug = None
     _review(program, columns={"id": False})
     with pytest.raises(ValidationError, match="programme code and office slug"):
-        _review(program, fields={"email": {"label": "Local"}})
+        _review(program, checker_id=standard.pk)
 
 
 def test_stale_review_access_and_policy_are_rechecked_before_any_write(standard) -> None:
@@ -434,13 +517,14 @@ def test_new_fieldset_user_requires_review_before_copying_latest_choices() -> No
     assert other.fieldset.fields.get().attrs == {"choices": [["a", "New"]]}
 
 
-def test_switch_to_existing_standard_keeps_compatible_defaults(standard) -> None:
+def test_switch_to_default_copies_checker_and_keeps_compatible_defaults(standard) -> None:
     current = DataCheckerFactory(fields=[("email", forms.CharField), ("old", forms.CharField)])
     program = ProgramFactory(
         individual_checker=current, system_fields={"default_fields": {"individual": {"email": "keep", "old": "drop"}}}
     )
     draft = _review(program, checker_id=standard.pk)
     saved = _save(program, draft)
-    assert saved.individual_checker == standard
+    assert saved.individual_checker not in (standard, current)
+    assert saved.individual_checker.fieldsets.get() == standard.fieldsets.get()
     assert saved.system_fields["default_fields"]["individual"] == {"email": "keep"}
     assert current.members.exists()

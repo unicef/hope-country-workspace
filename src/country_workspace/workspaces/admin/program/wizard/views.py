@@ -11,12 +11,12 @@ from django.utils.translation import gettext as _
 
 from country_workspace.models.program import BeneficiaryScope
 
+from ..policy import can_configure_program, can_view_blocking_job
 from .draft import ProgramConfigurationDraft, edit_draft, new_draft
+from .forms import BeneficiaryForm, ProgramSettingsForm
 from .labels import beneficiary_label
-from .policy import can_configure_program, can_view_blocking_job
 from .review import review_context
 from .save import prepare_review, save_configuration
-from .wizard_forms import BeneficiaryForm, ProgramSettingsForm
 
 if TYPE_CHECKING:
     from country_workspace.models import User

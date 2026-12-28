@@ -50,7 +50,19 @@ Use the field name present in the processed record. If a Mapping Importer rename
 3. Add fields that should be discarded, or remove fields that should no longer be ignored.
 4. Save the configuration.
 
-Changing the ignore list affects subsequent Alien Field validation immediately. Reprocess the Batch only when the matching fields must also be removed from the stored beneficiary data.
+You can also edit **Alien Fields to Ignore** in
+[Configure Programme](../step_by_step_guide/configure_programme.md#alien-fields-to-ignore).
+The wizard warns if you select a DataChecker field. An ignored field can lose
+its value during import even if you have set a default for it.
+
+Clearing a checkbox removes the Programme's exclusion. The import source may
+still exclude the same name. For example, Kobo also applies its own ignore lists
+from Constance. If a field is still missing, check the source settings before
+reprocessing the Batch.
+
+Changing the list affects the next validation. It leaves existing records and
+stored validation results unchanged. [Reprocess the Batch](../data_import/batches.md#reprocessing)
+to apply the new import rules to the stored source data.
 
 ## Resolve Alien Fields
 

@@ -5,15 +5,7 @@
     </h3>
     {% if section.can_copy %}
         <p class="helptext">
-            {% translate "Select mappings to copy to the new DataChecker." %}
-        </p>
-    {% elif section.change.action == "assign" %}
-        <p class="helptext">
-            {% translate "These mappings will no longer be available with the selected DataChecker." %}
-        </p>
-    {% elif section.change.action == "copy" %}
-        <p class="helptext">
-            {% translate "These mappings will stay with their original DataChecker." %}
+            {% translate "Select mappings to copy to the new DataChecker. Only selected mappings will be available for import and reprocessing." %}
         </p>
     {% endif %}
     {% for key, mapping, missing in section.mappings %}
@@ -28,6 +20,13 @@
                 <details>
                     <summary class="cursor-pointer type-value">
                         <strong>{{ mapping.name }}</strong>
+                        {% if section.change.current and section.change.current != section.change.checker %}
+                            {% if mapping.data_checker_id == section.change.current.pk %}
+                                · {{ section.change.current.name }}
+                            {% else %}
+                                · {{ section.change.checker.name }}
+                            {% endif %}
+                        {% endif %}
                         {% if mapping.description %}
                             · {{ mapping.description }}
                         {% endif %}

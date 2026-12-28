@@ -12,13 +12,14 @@ from hope_flex_fields.models.flexfield import _attrs_mapping  # type: ignore[imp
 
 from country_workspace.models.program import BeneficiaryScope, Program
 from country_workspace.signals import collect_invalidations, invalidate_program
+from country_workspace.utils.json import json_checksum
 from country_workspace.validators.registry import beneficiary_validator_registry
 from country_workspace.workspaces.models import CountryProgram
 
+from ..policy import ChangeKind, ProgramConfigurationPolicy
 from .changes import BUILTIN_CHECKER_NAMES, TEMPLATES, build_configuration_changes
-from .draft import SCOPES, configuration_checksum, custom_fieldsets
+from .draft import SCOPES, custom_fieldsets
 from .mappings import copy_mappings, selected_mappings
-from .policy import ProgramConfigurationPolicy
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -36,7 +37,7 @@ def _lock_ids(changes: "ProgramConfigurationChanges") -> dict[str, list[int]]:
     """Keep only IDs required to repeat the reviewed decisions under row locks."""
     ids: dict[str, set[int]] = {model.__name__: set() for model in _LOCK_ORDER}
     for change in changes.beneficiaries.values():
-        if change.fieldsets and not change.is_standard:
+        if change.action != "keep" and not change.is_standard:
             ids["DataChecker"].add(change.checker.pk)
         if change.action != "update":
             continue
@@ -50,9 +51,7 @@ def _lock_ids(changes: "ProgramConfigurationChanges") -> dict[str, list[int]]:
 
 
 def _review_risks(program: Program, changes: "ProgramConfigurationChanges") -> dict[str, bool]:
-    if "beneficiary_validator" not in changes.settings and all(
-        change.action == "keep" for change in changes.beneficiaries.values()
-    ):
+    if ChangeKind.VALIDATION not in changes.kinds:
         return {}
     risks = {}
     for scope, records in (
@@ -61,9 +60,9 @@ def _review_risks(program: Program, changes: "ProgramConfigurationChanges") -> d
     ):
         active = records.filter(removed=False)
         change = changes.beneficiaries.get(scope)
-        if active.filter(last_checked__isnull=False).exists():
+        if checked := active.filter(last_checked__isnull=False).exists():
             risks[f"{scope}_reset"] = True
-        if change and (change.removed_fields or change.removed_images) and active.exists():
+        if change and (change.removed_fields or change.removed_images) and (checked or active.exists()):
             risks[f"{scope}_active"] = True
     return risks
 
@@ -80,7 +79,7 @@ def _review_checksum(draft: "ProgramConfigurationDraft", changes: "ProgramConfig
         )
         for scope, change in changes.beneficiaries.items()
     }
-    return configuration_checksum(
+    return json_checksum(
         (draft["version"], draft["settings"], draft["beneficiaries"], draft["checksums"], actions, changes.risks)
     )
 
@@ -215,8 +214,8 @@ def _save_fieldset(item: "FieldsetChange") -> Fieldset:
     return target
 
 
-def _attach(checker: DataChecker, member: DataCheckerFieldset, fieldset: Fieldset) -> None:
-    DataCheckerFieldset.objects.create(
+def _new_member(checker: DataChecker, member: DataCheckerFieldset, fieldset: Fieldset) -> DataCheckerFieldset:
+    return DataCheckerFieldset(
         checker=checker,
         fieldset=fieldset,
         prefix=member.prefix,
@@ -237,7 +236,6 @@ def _save_checker(program: Program, change: "BeneficiaryChanges") -> tuple[DataC
         if item.action == "remove":
             if change.action == "update":
                 member.delete()
-                invalidate_program(program)
             continue
         target = _save_fieldset(item)
         if member is change.custom_member and item.action in {"create", "copy"}:
@@ -248,8 +246,10 @@ def _save_checker(program: Program, change: "BeneficiaryChanges") -> tuple[DataC
             member.fieldset = target
             member.save(update_fields=["fieldset", "last_modified"])
     # Many existing memberships share order=0. Preserve the original PK order on ties.
-    for member, target in sorted(pending, key=lambda pair: (pair[0].order, pair[0].pk or 0)):
-        _attach(checker, member, target)
+    pending.sort(key=lambda pair: (pair[0].order, pair[0].pk or 0))
+    DataCheckerFieldset.objects.bulk_create([_new_member(checker, member, target) for member, target in pending])
+    if change.action == "update":
+        invalidate_program(program)
     return checker, custom_id
 
 
@@ -295,18 +295,13 @@ def save_configuration(
     review = draft.get("review")
     if not review or not review["checksum"] or review["id"] != review_id:
         raise ValidationError(_("Open the latest review."), code="stale_review")
-    try:
-        locked = cast(
-            "CountryProgram",
-            CountryProgram.objects.select_for_update().get(
-                pk=program.pk,
-                country_office_id=program.country_office_id,
-                enabled=True,
-            ),
-        )
-    except CountryProgram.DoesNotExist as exc:
-        raise PermissionDenied from exc
-    if not can_change(locked):
+    locked = cast(
+        "CountryProgram | None",
+        CountryProgram.objects.select_for_update()
+        .filter(pk=program.pk, country_office_id=program.country_office_id, enabled=True)
+        .first(),
+    )
+    if locked is None or not can_change(locked):
         raise PermissionDenied
 
     for model in _LOCK_ORDER:
@@ -324,7 +319,12 @@ def save_configuration(
     if not copies.items() <= review.get("mappings", {}).items():
         raise ValidationError(_("Review the selected mappings again."), code="review_changed")
     selected = selected_mappings(locked, changes, copies, user)
-    with collect_invalidations():
+    with collect_invalidations() as pending:
         _apply(locked, changes)
+        # The programme signal sees a new checker ID even when the rules are unchanged.
+        if ChangeKind.VALIDATION not in changes.kinds and any(
+            change.is_unchanged_copy for change in changes.beneficiaries.values()
+        ):
+            pending.discard(locked.pk)
         copy_mappings(locked, selected, user)
     return locked

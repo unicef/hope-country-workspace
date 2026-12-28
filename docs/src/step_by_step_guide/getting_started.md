@@ -37,6 +37,10 @@ the two collectors must be different people.
 When **Alien validation enabled** is ticked, Country Workspace also checks
 for [unexpected fields](../data_validation/alien_fields.md).
 
+If a checker is missing or you need to change fields, click
+[**Configure Programme**](configure_programme.md). If the settings are
+already correct, you can [start the import](data_import.md).
+
 ## How to check background jobs
 
 The number beside the clock at the top right shows how many jobs are

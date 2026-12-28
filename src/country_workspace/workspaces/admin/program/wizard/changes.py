@@ -18,6 +18,7 @@ from country_workspace.contrib.hope.sync.context_programs import get_default_che
 from country_workspace.models.program import BeneficiaryScope, Program
 from country_workspace.utils.import_flow.records import split_ignored_fields
 
+from ..policy import ChangeKind, settings_change_kinds
 from .draft import (
     SCOPES,
     BeneficiaryDraft,
@@ -32,14 +33,13 @@ from .draft import (
     normalize_alien_fields,
 )
 from .labels import beneficiary_label
-from .policy import ChangeKind, settings_change_kinds
 from .validation import field_names, supports_default, validate_defaults, validate_structure
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from ..policy import ConfigurationCheck
     from .draft import Members, NewField
-    from .policy import ConfigurationCheck
 
 
 BUILTIN_CHECKER_NAMES = {name for _, name in constants.CHECKER_DEFAULTS.values()}
@@ -68,7 +68,7 @@ class BeneficiaryChanges:
     current: DataChecker | None
     checker: DataChecker
     is_standard: bool = False
-    action: Literal["keep", "assign", "update", "copy"] = "keep"
+    action: Literal["keep", "update", "copy"] = "keep"
     new_checker_name: str = ""
     custom_member: DataCheckerFieldset | None = None
     fieldsets: list[FieldsetChange] = field(default_factory=list)
@@ -86,10 +86,14 @@ class BeneficiaryChanges:
     alien_fields: list[str] | None = None
 
     @property
+    def is_unchanged_copy(self) -> bool:
+        return self.action == "copy" and self.current == self.checker and not self.fieldsets
+
+    @property
     def kinds(self) -> set[ChangeKind]:
         kinds = set()
         if self.action != "keep":
-            kinds.add(ChangeKind.VALIDATION)
+            kinds.add(ChangeKind.FIELD_SETTINGS if self.is_unchanged_copy else ChangeKind.VALIDATION)
         if self.columns is not None:
             kinds.add(ChangeKind.COLUMNS)
         if self.set_defaults or self.clear_defaults or self.alien_fields is not None:
@@ -196,7 +200,8 @@ def _plan_fields(
     for member, fields in members:
         names = field_names(member, fields)
         source = {names[f.name]: f for f in fields}
-        grouped = member.fieldset.name in GROUPS
+        fieldset = member.fieldset
+        grouped = fieldset.name in GROUPS
         if member.pk in removed and grouped:
             removed.remove(member.pk)
             reserved.update(source)
@@ -211,9 +216,9 @@ def _plan_fields(
                 updates[name] = edit
                 inherited |= f.fieldset_id != member.fieldset_id
         added = []
-        if change.custom_member is not None and member is change.custom_member:
+        if member is change.custom_member:
             added = [
-                _new_field(name, spec, definitions[spec["definition_id"]], member.fieldset)
+                _new_field(name, spec, definitions[spec["definition_id"]], fieldset)
                 for name, spec in step.get("new_fields", {}).items()
             ]
         active.append((member, fields + added))
@@ -347,7 +352,6 @@ def _beneficiary_changes(
     change.is_standard = checker.name in BUILTIN_CHECKER_NAMES or checker.pk in default_ids
     change.removed_from_base = change.removed_fields
     if current != checker:
-        change.action = "assign"
         original = _members(current, {}) if current else []
         previous = {}
         for member, source in original:
@@ -360,14 +364,15 @@ def _beneficiary_changes(
     change.removed_images = {
         name for name, f in previous.items() if f.is_file and (name not in fields or not fields[name].is_file)
     }
-    if change.fieldsets:
-        change.action = "update" if can_modify_checker_in_place(program, change) else "copy"
-        if change.action == "copy":
-            touched = {item.member.pk for item in change.fieldsets}
-            change.reused_members = [m for m, _fields in members if m.pk and m.pk not in touched]
-        for item in change.fieldsets:
-            if item.action == "update" and (change.action == "copy" or not can_modify_fieldset_in_place(item.member)):
-                item.action = "copy"
+    if not can_modify_checker_in_place(program, change):
+        change.action = "copy"
+        touched = {item.member.pk for item in change.fieldsets}
+        change.reused_members = [m for m, _fields in members if m.pk and m.pk not in touched]
+    elif change.fieldsets:
+        change.action = "update"
+    for item in change.fieldsets:
+        if item.action == "update" and (change.action == "copy" or not can_modify_fieldset_in_place(item.member)):
+            item.action = "copy"
     _dependent_settings(program, scope, draft["beneficiaries"].get(scope, {}), change, fields)
     if current == checker:
         change.previous_fields = {name: fields.get(name) or previous[name] for name in change.clear_defaults}

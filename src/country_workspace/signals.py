@@ -16,12 +16,12 @@ _invalidation_state = threading.local()
 
 
 @contextmanager
-def collect_invalidations() -> Generator[None]:
+def collect_invalidations() -> Generator[set[int]]:
     outer = getattr(_invalidation_state, "deferred_program_pks", None)
     program_pks: set[int] = set()
     _invalidation_state.deferred_program_pks = program_pks
     try:
-        yield
+        yield program_pks
     finally:
         _invalidation_state.deferred_program_pks = outer
         if not connection.needs_rollback:
@@ -76,34 +76,26 @@ def _process_datachecker_change(dc: DataChecker) -> None:
 @receiver(pre_save, sender=Program, dispatch_uid="cw_on_program_change")
 @receiver(pre_save, sender=CountryProgram, dispatch_uid="cw_on_country_program_change")
 def invalidate_entities_on_datachecker_change(
-    sender: type[Fieldset | FlexField | DataCheckerFieldset | Program | CountryProgram],
-    instance: Fieldset | FlexField | DataCheckerFieldset | Program | CountryProgram,
-    created: bool | None = None,
+    sender: type[Fieldset | FlexField | DataCheckerFieldset | Program],
+    instance: Fieldset | FlexField | DataCheckerFieldset | Program,
+    update_fields: frozenset[str] | None = None,
     **kwargs: Any,
 ) -> None:
-    if isinstance(instance, Fieldset):
-        dcs = instance.datachecker_set.all().distinct()
-        for dc in dcs:
-            _process_datachecker_change(dc=dc)
-    elif isinstance(instance, FlexField):
-        dcs = instance.fieldset.datachecker_set.all().distinct()
-        for dc in dcs:
+    if isinstance(instance, Fieldset | FlexField):
+        fieldset = instance.fieldset if isinstance(instance, FlexField) else instance
+        for dc in fieldset.datachecker_set.all().distinct():
             _process_datachecker_change(dc=dc)
     elif isinstance(instance, DataCheckerFieldset):
-        dc = instance.checker
-        _process_datachecker_change(dc=dc)
-
-    elif isinstance(instance, Program | CountryProgram):
+        _process_datachecker_change(dc=instance.checker)
+    elif isinstance(instance, Program):
         if not instance.pk:
             return
 
-        if not (old_instance := Program.objects.filter(pk=instance.pk).first()):
+        fields = {"household_checker_id", "individual_checker_id", "beneficiary_validator"}
+        if update_fields is not None:
+            fields = {name for name in fields if name in update_fields or name.removesuffix("_id") in update_fields}
+        if not fields:
             return
-        pk = lambda o: getattr(o, "pk", None)
-        bv_type = lambda i: type(i.beneficiary_validator) if getattr(i, "beneficiary_validator", None) else None
-        if (pk(old_instance.household_checker), pk(old_instance.individual_checker), bv_type(old_instance)) != (
-            pk(instance.household_checker),
-            pk(instance.individual_checker),
-            bv_type(instance),
-        ):
+        values = {name: getattr(instance, name) for name in fields}
+        if Program.objects.filter(pk=instance.pk).exclude(**values).exists():
             invalidate_program(instance)

@@ -8,18 +8,20 @@ from django.db import connection, transaction
 from testutils.factories import DataCheckerFactory, ProgramFactory
 
 from country_workspace.models.program import BeneficiaryScope
-from country_workspace.workspaces.admin.program.draft import new_draft
-from country_workspace.workspaces.admin.program.save import prepare_review, save_configuration
+from country_workspace.workspaces.admin.program.wizard.draft import new_draft
+from country_workspace.workspaces.admin.program.wizard.save import prepare_review, save_configuration
 
 
 @pytest.mark.django_db(transaction=True)
-def test_shared_checker_requires_new_review_after_concurrent_copy() -> None:
+@pytest.mark.parametrize("edit", [False, True])
+def test_shared_checker_requires_new_review_after_concurrent_copy(edit) -> None:
     checker = DataCheckerFactory(fields=[("email", forms.CharField)])
     first, second = (ProgramFactory(individual_checker=checker) for _ in range(2))
 
     def review(program):
         draft = new_draft()
-        draft["beneficiaries"][BeneficiaryScope.INDIVIDUAL] = {"fields": {"email": {"label": program.name}}}
+        if edit:
+            draft["beneficiaries"][BeneficiaryScope.INDIVIDUAL] = {"fields": {"email": {"label": program.name}}}
         changes = prepare_review(program, draft)
         assert changes.beneficiaries[BeneficiaryScope.INDIVIDUAL].action == "copy"
         return program, draft, draft["review"]["id"]

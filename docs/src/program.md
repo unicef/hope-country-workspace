@@ -4,6 +4,36 @@ A **Program** represents a campaign or intervention targeting a specific group o
 
 Within the [Analyst / Collector Workspace](interfaces.md#analyst-collector-workspace), the selected Program becomes the working context for beneficiary management. Imports, beneficiary records, Batches, validation, and related workflows all operate within the currently selected Program.
 
+## Configure a Programme
+
+Open **Programme** and choose [**Configure Programme**](step_by_step_guide/configure_programme.md)
+to review changes to several settings together. For a single task, use
+**Configure Columns**, **Set Defaults** or **Configure Alien Fields to Ignore** when available.
+Each of these actions saves its own settings independently of the wizard.
+
+### When can I save?
+
+You can review changes while saving is blocked. The wizard checks the entire
+draft, including any [DataChecker copies](data_validation/datachecker_configuration.md#programme-specific-datacheckers)
+shown on **Review & Save**. Programme cleanup blocks all saves.
+
+| Changes in the draft | Wait for | Resets validation? |
+| --- | --- | --- |
+| List columns only | — | No |
+| Defaults, ignored fields or **Alien Validation Enabled** | Jobs | No |
+| Copy the assigned DataChecker without changing its fields | Jobs | No |
+| Assign a first or different checker, change the beneficiary validator, or edit fields, labels, required flags, documents or accounts | Jobs and RDPs | Yes |
+
+If several rows apply, follow the most restrictive one. **Jobs** means queued
+or running jobs for this Programme. A [Registration Data Push (RDP)](rdp/lifecycle.md#statuses)
+is unfinished until it reaches **Success** or **Cancelled**. An RDP in **Failure** still counts.
+
+A reset affects all previously checked active records in the Programme,
+including other record types. Run [**Validate Programme**](step_by_step_guide/data_preparation.md#2-validate-records)
+to check them again. Changing import settings does not rewrite existing records.
+[Reprocessing a Batch](data_import/batches.md#reprocessing) rebuilds records
+from the stored source data and can overwrite manual edits.
+
 ## What a Program defines
 
 A Program defines how beneficiary data is imported, validated, and displayed.
