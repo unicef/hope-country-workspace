@@ -19,7 +19,6 @@ from openpyxl.xml.functions import fromstring
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.context import batch_ctx
 from country_workspace.exceptions import InvalidFlexFileValueError
-from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 from country_workspace.models import AsyncJob, Batch, Household, Individual
 from country_workspace.utils.fields import Record, to_reference_key
 from country_workspace.utils.flex_files import (
@@ -389,8 +388,6 @@ def import_from_rdi(job: AsyncJob) -> dict[str, int]:
         household_transformer_id=config.get("household_transformer_id"),
         individual_transformer_id=config.get("individual_transformer_id"),
     )
-
-    detect_and_mark_collisions_for_batch(batch)
 
     job.ensure_not_cancelled(refresh=True)
     if not config.get("validate_after_import"):

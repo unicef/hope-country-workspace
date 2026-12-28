@@ -8,6 +8,7 @@ MOD = "country_workspace.utils.import_flow.batch_postprocessing"
 
 def test_run_batch_postprocessing_runs_all_steps_for_master_detail(mocker: MockerFixture, import_flow_batch) -> None:
     batch = import_flow_batch
+    mocker.patch(f"{MOD}.detect_and_mark_collisions_for_batch")
     sync_household_refs = mocker.MagicMock()
     sync_collector_links = mocker.patch(f"{MOD}.sync_collector_links", return_value=2)
     apply_batch_transformers = mocker.patch(
@@ -40,6 +41,7 @@ def test_run_batch_postprocessing_runs_all_steps_for_master_detail(mocker: Mocke
 
 def test_run_batch_postprocessing_skips_household_refs_without_syncer(mocker: MockerFixture, import_flow_batch) -> None:
     batch = import_flow_batch
+    mocker.patch(f"{MOD}.detect_and_mark_collisions_for_batch")
     sync_collector_links = mocker.patch(f"{MOD}.sync_collector_links", return_value=0)
     apply_batch_transformers = mocker.patch(f"{MOD}.apply_batch_transformers", return_value={})
 
@@ -59,6 +61,7 @@ def test_run_batch_postprocessing_skips_household_refs_for_people_only(
     mocker: MockerFixture, import_flow_batch
 ) -> None:
     batch = import_flow_batch
+    mocker.patch(f"{MOD}.detect_and_mark_collisions_for_batch")
     batch.program.is_social_worker_program = True
     sync_household_refs = mocker.MagicMock()
     sync_collector_links = mocker.patch(f"{MOD}.sync_collector_links", return_value=0)
@@ -97,7 +100,9 @@ def test_run_batch_postprocessing_runs_household_refs_before_links_and_transform
     mocker.patch(f"{MOD}.sync_collector_links", side_effect=sync_collector_links)
     mocker.patch(f"{MOD}.apply_batch_transformers", side_effect=apply_batch_transformers)
 
+    mocker.patch(f"{MOD}.detect_and_mark_collisions_for_batch", side_effect=lambda _: calls.append("collisions"))
+
     result = run_batch_postprocessing(batch, sync_household_refs=sync_household_refs)
 
-    assert calls == ["household_refs", "collector_links", "transformers"]
+    assert calls == ["household_refs", "collector_links", "transformers", "collisions"]
     assert result == {"collector_links": 1, "households_transformed": 1}

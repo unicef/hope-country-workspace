@@ -2,7 +2,7 @@ import pytest
 from django.utils import timezone
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
-from country_workspace.models import Rdp
+from country_workspace.models import Batch, Rdp
 from country_workspace.rdp.validation import preflight_errors
 
 
@@ -65,6 +65,54 @@ def test_preflight_errors_master_detail_includes_households_members_and_collecto
     assert any(f"HH #{household.pk}" in error and "invalid" in error for error in errors)
     assert any(f"Ind #{member.pk}" in error and "invalid" in error for error in errors)
     assert any(f"Ind #{collector.pk}" in error and "invalid" in error for error in errors)
+
+
+@pytest.fixture
+def identity_batch() -> Batch:
+    from hope_flex_fields.fields import IdentityField
+    from testutils.factories import CountryBatchFactory, DataCheckerFactory
+
+    checker = DataCheckerFactory(fields=[("uid", IdentityField)])
+    return CountryBatchFactory(program__individual_checker=checker, program__household_checker=checker)
+
+
+def test_preflight_checks_only_selected_people_across_batches(identity_batch: Batch) -> None:
+    from testutils.factories import CountryBatchFactory, CountryIndividualFactory
+
+    first, second = (
+        CountryIndividualFactory(batch=batch, household=None, last_checked=timezone.now(), flex_fields={"uid": uid})
+        for batch, uid in ((identity_batch, 42), (CountryBatchFactory(program=identity_batch.program), "42\u00a0"))
+    )
+    assert preflight_errors([first.pk], master_detail=False) == []
+    errors = preflight_errors([first.pk, second.pk], master_detail=False)
+    assert errors == [f"Ind #{person.pk}: duplicate 'uid' within this RDP" for person in (first, second)]
+    for person in (first, second):
+        person.refresh_from_db()
+        assert person.errors == {}
+        assert "identity_collision" not in person.system_fields
+
+
+def test_preflight_checks_households_and_collectors_separately(identity_batch: Batch) -> None:
+    from testutils.factories import CountryBatchFactory, CountryHouseholdFactory, CountryIndividualFactory
+
+    other = CountryBatchFactory(program=identity_batch.program)
+    collector = CountryIndividualFactory(
+        batch=other, household=None, last_checked=timezone.now(), flex_fields={"uid": "A"}
+    )
+    first, second = (
+        CountryHouseholdFactory(
+            batch=batch,
+            individuals=0,
+            last_checked=timezone.now(),
+            flex_fields={"uid": "A", HOUSEHOLD_ROLE_REF_FIELDS.primary_collector: collector.pk},
+        )
+        for batch in (identity_batch, other)
+    )
+    assert preflight_errors([first.pk], master_detail=True) == []
+    member = CountryIndividualFactory(household=first, last_checked=timezone.now(), flex_fields={"uid": "A"})
+    errors = preflight_errors([first.pk, second.pk], master_detail=True)
+    for tag, record in (("HH", first), ("HH", second), ("Ind", member), ("Ind", collector)):
+        assert any(f"{tag} #{record.pk}" in error and "uid" in error for error in errors)
 
 
 @pytest.fixture

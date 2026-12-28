@@ -54,6 +54,7 @@ class Batch(BaseModel):
         ),
     )
     picture_import_state = models.JSONField(default=dict, blank=True)
+    system_fields = models.JSONField(default=dict, blank=True, editable=False)
 
     class Meta:
         unique_together = (("import_date", "name"),)

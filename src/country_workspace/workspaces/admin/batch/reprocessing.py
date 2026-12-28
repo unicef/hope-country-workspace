@@ -4,12 +4,14 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any, Final, NamedTuple
 
+from django.db import transaction
 from django.db.models import Count, F, Q, QuerySet, Value
 from django.db.models.expressions import CombinedExpression
 from django.db.models.fields.json import JSONField, KeyTextTransform, KeyTransform
 from strategy_field.utils import fqn
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
+from country_workspace.contrib.hope.collision import invalidate_identity_checks
 from country_workspace.contrib.ona.import_processing import (
     build_household_processor as build_ona_household_processor,
     build_individual_processor as build_ona_individual_processor,
@@ -437,6 +439,11 @@ def reprocess_batch(job: AsyncJob) -> dict[str, Any]:
             batch.name,
         )
 
+    if is_master_detail and household_count:
+        invalidate_identity_checks(Household, [batch_id])
+    if individual_count:
+        invalidate_identity_checks(Individual, [batch_id])
+
     build_processor = partial(
         _build_processor,
         batch=batch,
@@ -518,6 +525,7 @@ def reprocess_batch(job: AsyncJob) -> dict[str, Any]:
     return response
 
 
+@transaction.atomic
 def apply_batch_transformers(job: AsyncJob) -> dict[str, Any]:
     batch_id, batch = _get_batch_from_job(job)
 
@@ -533,6 +541,11 @@ def apply_batch_transformers(job: AsyncJob) -> dict[str, Any]:
     )
     if not household_transformer_id and not individual_transformer_id:
         raise ValueError("At least one transformer id is required in job config")
+
+    if household_transformer_id and not batch.program.is_social_worker_program:
+        invalidate_identity_checks(Household, [batch_id])
+    if individual_transformer_id:
+        invalidate_identity_checks(Individual, [batch_id])
 
     transformer_result = apply_transformers_to_batch(
         batch,

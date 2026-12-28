@@ -41,7 +41,7 @@ If HOPE reports that the previous RDI does not exist, Country Workspace can proc
 
 Before sending data, Country Workspace runs push preflight validation. When it succeeds, Country Workspace creates a new RDI and saves its **HOPE RDI ID** before sending the beneficiary records and completing the RDI.
 
-This reuses the beneficiary validation described in **[Before creating an RDP](create.md#before-creating-an-rdp)**.
+Preflight repeats the [beneficiary checks](create.md#before-creating-an-rdp), including the check for duplicate identities among the records in this RDP, regardless of their source Batch.
 
 For household-based Programs, Individuals are sent before Households. For people-only Programs, People are sent directly.
 

@@ -18,6 +18,7 @@ from django.utils.translation import gettext_lazy as _
 from hope_flex_fields.references import flex_file_src
 
 from country_workspace.cache.manager import cache_manager
+from country_workspace.contrib.hope.collision import get_form_identity, invalidate_identity_checks
 from country_workspace.models import Batch, Individual, Rdp
 from country_workspace.state import state
 from country_workspace.utils.flex_fields import get_checker_fields
@@ -378,6 +379,11 @@ class BeneficiaryBaseAdmin(
             return False
 
         with transaction.atomic():
+            if identity := get_form_identity(form):
+                name, field = identity
+                previous = field.to_python((obj.flex_fields or {}).get(name))
+                if previous != field.to_python(form.cleaned_data.get(name)):
+                    invalidate_identity_checks(type(obj), [obj.batch_id])
             obj.flex_fields = form.cleaned_data
             attach_flex_files(obj, self._get_uploaded_files(form), update_raw_data=False, save=False)
             self.save_model(request, obj, form, True)

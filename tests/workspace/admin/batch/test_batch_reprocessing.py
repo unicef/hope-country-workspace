@@ -609,6 +609,20 @@ def test_reprocess_batch_passes_transformers_to_postprocessing(
     assert postprocessing.call_args.kwargs["sync_household_refs"].__name__ == "_sync_household_refs"
 
 
+def test_reprocess_batch_restores_identity_errors(people_program, job_factory, validation_jobs) -> None:
+    from hope_flex_fields.fields import IdentityField
+    from testutils.factories import CountryBatchFactory, CountryIndividualFactory, DataCheckerFactory
+
+    people_program.individual_checker = DataCheckerFactory(fields=[("uid", IdentityField)])
+    people_program.save(update_fields=["individual_checker"])
+    batch = CountryBatchFactory(program=people_program, source=Batch.BatchSource.RDI)
+    CountryIndividualFactory.create_batch(2, batch=batch, household=None, raw_data={"uid": "DUP"})
+
+    reprocess_batch(job_factory(batch))
+
+    assert batch.individual_set.filter(errors__identity__icontains="DUP").count() == 2
+
+
 def test_reprocess_batch_creates_validation_jobs_for_people_only_batch(
     people_program,
     job_factory,
@@ -831,6 +845,9 @@ def test_apply_batch_transformers_delegates_to_transformations_utility(
 
     batch.program.is_social_worker_program = is_social_worker_program
     batch.program.save(update_fields=["is_social_worker_program"])
+    identity = {"name": "uid", "strip": True}
+    batch.system_fields = {"identity_fields": {"household": identity, "individual": identity}}
+    batch.save(update_fields=["system_fields"])
     household_transformer = TransformerFactory(office=batch.country_office)
     individual_transformer = TransformerFactory(office=batch.country_office)
     job = AsyncJobFactory(
@@ -851,6 +868,8 @@ def test_apply_batch_transformers_delegates_to_transformations_utility(
 
     response = apply_batch_transformers(job)
 
+    batch.refresh_from_db()
+    assert batch.system_fields["identity_fields"] == ({"household": identity} if is_social_worker_program else {})
     apply_transformers.assert_called_once_with(
         batch,
         household_transformer_id=household_transformer.pk,

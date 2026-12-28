@@ -68,7 +68,7 @@ flowchart LR
     A[Read stored source data]
         --> B[Apply import processing and mappings]
         --> C[Refresh supported references]
-        --> D[Apply Transformers]
+        --> D[Apply Transformers and check identities]
         --> E[Schedule validation]
 ```
 
@@ -78,7 +78,7 @@ flowchart LR
 
 **Refresh supported references** updates the Household role references and cross-record collector links supported for the Batch source. Existing Household membership is retained.
 
-**Apply Transformers** applies any selected Household or Individual Transformer after the beneficiary fields have been rebuilt.
+**Apply Transformers and check identities** applies any selected Household or Individual Transformer, then checks the Batch for [duplicate identities](index.md#duplicate-identities) using the current DataCheckers.
 
 **Schedule validation** creates background validation jobs for the reprocessed records.
 

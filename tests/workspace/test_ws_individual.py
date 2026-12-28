@@ -559,3 +559,24 @@ def test_findings_renders_individual_photos_with_rdp_context(
         app.set_user(user)
         with select_office(app, program.country_office, program):
             app.get(photo_urls[1], params=query, status=404)
+
+
+def test_save_flex_fields_rechecks_edited_identity(individual_admin, mocker: MockerFixture) -> None:
+    from hope_flex_fields.fields import IdentityField
+    from testutils.factories import CountryIndividualFactory, DataCheckerFactory
+
+    from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
+
+    checker = DataCheckerFactory(fields=[("uid", IdentityField)])
+    first = CountryIndividualFactory(
+        batch__program__individual_checker=checker, household=None, flex_fields={"uid": "A"}
+    )
+    second = CountryIndividualFactory(batch=first.batch, household=None, flex_fields={"uid": "B"})
+    detect_and_mark_collisions_for_batch(first.batch)
+    form = checker.get_form_class()(data={"uid": "B"}, initial=first.flex_fields)
+    form.fields["uid"].disabled = False
+    assert form.is_valid()
+    mocker.patch("country_workspace.workspaces.admin.hh_ind.messages.success")
+    assert individual_admin._save_flex_fields(mocker.Mock(), first, form, form_valid=True)
+    second.refresh_from_db()
+    assert first.errors["identity"] == second.errors["identity"]

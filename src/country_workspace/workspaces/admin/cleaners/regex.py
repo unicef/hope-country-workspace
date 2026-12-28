@@ -6,7 +6,7 @@ from django.db import transaction
 
 from country_workspace.utils.flex_fields import get_checker_fields
 
-from .base import BaseActionForm, update_checksum
+from .base import BaseActionForm, bulk_update_flex_fields
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
@@ -87,7 +87,6 @@ def regex_update_impl(
             )
 
         if save:
-            fields = update_checksum(records, {"flex_fields"})
-            records.bulk_update(records, fields, batch_size=1000)
+            bulk_update_flex_fields(records.model, records, {field_name})
 
     return ret

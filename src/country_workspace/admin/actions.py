@@ -3,12 +3,14 @@ from typing import Any
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
+from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 from django.template.response import TemplateResponse
 from django.utils.translation import gettext as _
 
+from country_workspace.contrib.hope.collision import invalidate_identity_checks
 from country_workspace.models import MappingImporter, Program, Transformer
 from country_workspace.models.household import Household
 from country_workspace.models.individual import Individual
@@ -70,20 +72,22 @@ def reprocess_records(
         mapping = form.cleaned_data.get("mapping_importer")
 
         count = 0
-        for record in queryset:
-            if record.raw_data:
-                data = record.raw_data.copy()
-                if mapping:
-                    mapping.apply(data)
-                if transformer:
-                    data = transformer.apply(data)
-                record.flex_fields = data
+        with transaction.atomic():
+            invalidate_identity_checks(model, queryset.values_list("batch_id", flat=True))
+            for record in queryset:
+                if record.raw_data:
+                    data = record.raw_data.copy()
+                    if mapping:
+                        mapping.apply(data)
+                    if transformer:
+                        data = transformer.apply(data)
+                    record.flex_fields = data
 
-                record.last_checked = None
-                record.errors = {}
+                    record.last_checked = None
+                    record.errors = {}
 
-                record.save(update_fields=["flex_fields", "last_checked", "errors"])
-                count += 1
+                    record.save(update_fields=["flex_fields", "last_checked", "errors"])
+                    count += 1
 
         modeladmin.message_user(request, _("Successfully reprocessed %s records.") % count, messages.SUCCESS)
         return HttpResponseRedirect(request.get_full_path())

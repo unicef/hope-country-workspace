@@ -66,33 +66,23 @@ class Household(HopeBlobMixin, FlexFieldGroupingMixin, Validable, BaseModel):
         return Individual.objects.filter(pk__in=refs, household=None, removed=False)
 
     @override
-    def validate_with_checker(self) -> bool:
-        # Identity collision errors are set at import time only — preserve them
-        # across re-validations since validate_with_checker replaces errors wholesale.
-        external_collectors = list(self._external_collectors())
-        identity_error = self.errors.get("identity")
-        super().validate_with_checker()
+    def validate_with_checker(self, *, identities_checked: bool = False) -> bool:
+        external_collectors = self._external_collectors()
+        super().validate_with_checker(identities_checked=identities_checked)
+        if not identities_checked:
+            getattr(self, "_prefetched_objects_cache", {}).pop("members", None)
 
         members_failed = False
         for ind in chain(self.members.all(), external_collectors):
-            members_failed |= not ind.validate_with_checker()
+            members_failed |= not ind.validate_with_checker(identities_checked=True)
 
         ext_msgs = self.program.beneficiary_validator.validate(self)
-
-        changed = False
         if members_failed or ext_msgs:
             dct = self.errors.setdefault("dct", [])
             if members_failed:
                 dct.append("Some members did not validate")
             if ext_msgs:
                 dct.extend(ext_msgs)
-            changed = True
-
-        if identity_error and "identity" not in self.errors:
-            self.errors["identity"] = identity_error
-            changed = True
-
-        if changed:
             self.last_checked = timezone.now()
             self.save(update_fields=["errors", "last_checked"])
 

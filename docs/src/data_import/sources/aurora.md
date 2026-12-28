@@ -244,9 +244,7 @@ People-only imports create People records without Household relationships.
 
 ### Duplicate identities
 
-The current Aurora import flow does not perform duplicate identity detection.
-
-Regular validation checks each record separately and does not detect identity collisions between records.
+After applying any selected Transformers, Country Workspace checks the Aurora Batch for [duplicate identities](../index.md#duplicate-identities).
 
 ### Validation after import
 

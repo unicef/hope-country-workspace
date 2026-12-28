@@ -19,6 +19,7 @@ from country_workspace.cache.handlers import suppress_cache_updates
 from country_workspace.cache.manager import cache_manager
 from country_workspace.config.celery import app
 from country_workspace.contrib.dedup_engine import make_dedup_client
+from country_workspace.contrib.hope.collision import invalidate_identity_checks
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.exceptions import RemoteUnavailableError
 from country_workspace.management.commands.sync import run_flex_fields_sync, run_geo_sync, run_program_sync
@@ -295,10 +296,12 @@ def _cleanup_batches(
         job.ensure_not_cancelled(refresh=True)
         chunk = batch_ids[i : i + batch_size]
 
-        if program_id:
-            reparenting = _referenced_collector_reparenting(program_id, chunk)
-            for collector_id, target_batch_id in reparenting.items():
-                Individual.objects.filter(pk=collector_id, batch_id__in=chunk).update(batch_id=target_batch_id)
+        if program_id and (reparenting := _referenced_collector_reparenting(program_id, chunk)):
+            collectors = Individual.objects.filter(pk__in=reparenting, batch_id__in=chunk).values_list("pk", "removed")
+            with transaction.atomic():
+                invalidate_identity_checks(Individual, {reparenting[pk] for pk, removed in collectors if not removed})
+                for pk, _ in collectors:
+                    Individual.objects.filter(pk=pk, batch_id__in=chunk).update(batch_id=reparenting[pk])
 
         individuals_queryset = Individual.objects.filter(batch_id__in=chunk)
         households_queryset = Household.objects.filter(batch_id__in=chunk)

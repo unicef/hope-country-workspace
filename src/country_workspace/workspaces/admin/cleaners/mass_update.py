@@ -8,6 +8,7 @@ from hope_flex_fields.fields import FlexFormMixin
 from strategy_field.utils import fqn
 from country_workspace.cache.handlers import suppress_cache_updates
 from country_workspace.cache.manager import cache_manager
+from country_workspace.contrib.hope.collision import invalidate_identity_checks
 from .base import BaseActionForm
 
 if TYPE_CHECKING:
@@ -118,6 +119,7 @@ def mass_update_impl(
         return
     program = first.program
     with transaction.atomic(), suppress_cache_updates():
+        invalidate_identity_checks(queryset.model, queryset.values_list("batch_id", flat=True), fields=config.keys())
         for record in queryset.defer("raw_data").iterator(chunk_size=MASS_UPDATE_ITERATOR_CHUNK_SIZE):
             for field_name, attrs in config.items():
                 op, new_value = attrs

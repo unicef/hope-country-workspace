@@ -17,6 +17,10 @@ again, so an old green tick can be misleading.
   This also checks their members and linked [external collectors](push.md#collectors).
 - For a people-only Programme, validate the people you want to send.
 
+The creation job checks for [duplicate identities](../data_import/index.md#duplicate-identities)
+across all records included in the proposed RDP, even when they come from different Batches.
+If it finds a duplicate, creation fails.
+
 ## Configure RDP processing
 
 1. [Select the households or people](../step_by_step_guide/rdp.md#1-select-beneficiaries).
