@@ -62,6 +62,7 @@ CONFIG: "dict[str, ConfigItem]" = {
         False,
         "ONA / INFORM API url",
     ),
+    "SESSION_CACHE_LOCATION": (str, "redis://redis:6379/2"),
     "CACHE_URL": (str, "redis://localhost:6379/0", "", True, setting("cache-url")),
     "SELECT2_CACHE": (
         str,

@@ -84,6 +84,7 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@localhost:15432/country_workspace
       CELERY_BROKER_URL: redis://localhost:16379/1
       CACHE_URL: redis://localhost:16379/2
+      SESSION_CACHE_LOCATION: redis://localhost:16379/3
       DOCKER_BUILDKIT: 1
     steps:
       - name: Checkout code
@@ -142,6 +143,7 @@ jobs:
               -e DATABASE_URL=${DATABASE_URL} \
               -e CELERY_BROKER_URL=${CELERY_BROKER_URL} \
               -e CACHE_URL=${CACHE_URL} \
+              -e SESSION_CACHE_LOCATION=${SESSION_CACHE_LOCATION} \
               -e SECRET_KEY=super-secret-key-just-for-testing \
               -v "./output/:/app/output" \
               -v "./src/:/app/src" \
