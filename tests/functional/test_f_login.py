@@ -1,5 +1,6 @@
 import pytest
 from django.test import override_settings
+from django.urls import reverse
 
 pytestmark = pytest.mark.xdist_group("selenium")
 
@@ -16,7 +17,7 @@ def test_admin_login(browser):
 def test_logout(browser):
     browser.login()
     browser.assert_text("Welcome to HOPE Workspace", "div#content h1")
-    browser.click('form[action="/admin/logout/"] button')
+    browser.click(f'form[action="{reverse("admin:logout")}"] button')
     browser.assert_url(f"{browser.live_server_url}/login/")
     browser.assert_text("Country Workspace", "h1.login-subtitle")
 

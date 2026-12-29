@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING, Generator
 from unittest import mock
 
 import pytest
+from django.urls import reverse
 
 from country_workspace.state import state
 from country_workspace.utils.http import absolute_reverse, absolute_uri, get_client_ip, get_server_host, get_server_url
@@ -22,7 +23,7 @@ def r(monkeypatch: "pytest.MonkeyPatch", rf: "RequestFactory") -> Generator[None
 
 
 def test_absolute_reverse() -> None:
-    assert absolute_reverse("admin:index") == "http://127.0.0.1/admin/"
+    assert absolute_reverse("admin:index") == f"http://127.0.0.1{reverse('admin:index')}"
 
 
 def test_absolute_uri(settings: "LazySettings") -> None:

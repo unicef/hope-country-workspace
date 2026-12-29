@@ -246,6 +246,8 @@ CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 AUTH_USER_MODEL = "country_workspace.User"
 SUPERUSERS = env("SUPERUSERS")
 
+ADMIN_PANEL_URL = env("ADMIN_PANEL_URL")
+
 from .fragments.app import *  # noqa: E402, F403
 from .fragments.celery import *  # noqa: E402, F403
 from .fragments.constance import *  # noqa: E402, F403
