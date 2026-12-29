@@ -13,6 +13,7 @@ from django.db.models import Model, QuerySet, Prefetch
 from django.db.models.query import prefetch_related_objects
 
 from country_workspace.context import batch_ctx
+from country_workspace.contrib.hope.collision import ensure_identity_checks
 from country_workspace.models import AsyncJob, Household, Individual, Program
 from country_workspace.state import state
 from country_workspace.utils.imports import validate_alien_fields
@@ -89,6 +90,7 @@ def validate_queryset(queryset: QuerySet[Model], chunk_size: int = 2000, **kwarg
             return {"valid": valid, "invalid": invalid}
 
         with state.set(tenant=first.country_office, program=first.program):
+            ensure_identity_checks(queryset, first.program)
             if issubclass(queryset.model, Household):
                 # Reverse-FK prefetch for Household.members; include forward FKs for Individuals
                 prefetch_members = Prefetch(
@@ -105,7 +107,7 @@ def validate_queryset(queryset: QuerySet[Model], chunk_size: int = 2000, **kwarg
                     valid, invalid = valid + dv, invalid + di
             else:  # Individual
                 # Just stream.
-                dv, di = _validate_and_count(queryset.iterator(chunk_size=chunk_size))  # stream rows from DB
+                dv, di = _validate_and_count(queryset.iterator(chunk_size=chunk_size))
                 valid, invalid = valid + dv, invalid + di
 
             validation_scope = kwargs.get("validation_scope", "program")
@@ -148,7 +150,7 @@ def _validate_and_count(objs: Iterable[Model]) -> tuple[int, int]:
             aliens_checked = True
 
         with batch_ctx(obj.batch_id):
-            if obj.validate_with_checker():
+            if obj.validate_with_checker(identities_checked=True):
                 valid += 1
             else:
                 invalid += 1

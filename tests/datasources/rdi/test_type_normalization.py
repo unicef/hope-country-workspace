@@ -86,9 +86,10 @@ def test_rdi_people_import_normalizes_numeric_text_fields(tmp_path: Path, user: 
     }
     assert alice.household_id is bob.household_id is None
     assert not job.batch.household_set.exists()
-    assert not alice.errors
-    assert not bob.errors
-    assert alice.last_checked is bob.last_checked is None
+    for person in (alice, bob):
+        assert "identity" in person.errors
+        assert person.system_fields["identity_collision"] is True
+        assert person.last_checked is not None
 
 
 def test_rdi_master_detail_import_preserves_reused_collector_reference(

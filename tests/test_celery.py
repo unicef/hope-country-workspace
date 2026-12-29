@@ -404,7 +404,10 @@ def _add_household_role_ref(household: Household, field: str, individual: Indivi
 
 
 def test_batch_cleanup_preserves_collector_referenced_by_other_batch(program, batch, batch_cleanup_job):
-    other_batch = BatchFactory.create(program=program)
+    config = {"name": "uid", "strip": True}
+    other_batch = BatchFactory.create(
+        program=program, system_fields={"identity_fields": {"individual": config, "household": config}}
+    )
     collector = IndividualFactory.create(batch=batch, household=None)
     other_household = HouseholdFactory.create(batch=other_batch, individuals=[])
     _add_household_role_ref(other_household, HOUSEHOLD_ROLE_REF_FIELDS.primary_collector, collector)
@@ -417,7 +420,8 @@ def test_batch_cleanup_preserves_collector_referenced_by_other_batch(program, ba
 
     collector.refresh_from_db()
     assert collector.flex_fields
-    assert Batch.objects.filter(pk=other_batch.pk).exists()
+    other_batch.refresh_from_db()
+    assert other_batch.system_fields["identity_fields"] == {"household": config}
     assert collector.batch_id == other_batch.pk
 
 

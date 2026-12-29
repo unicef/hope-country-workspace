@@ -10,6 +10,7 @@ from country_workspace.models import Individual
 from country_workspace.models.household import RELATIONSHIP_NON_BENEFICIARY
 
 if TYPE_CHECKING:
+    from django.test import RequestFactory
     from django_webtest.pytest_plugin import MixinWithInstanceVariables
     from testutils.types import CWTestApp
 
@@ -101,3 +102,42 @@ def test_individual_admin_form_allows_member_role_change() -> None:
     form.cleaned_data = {"flex_fields": {"relationship": "HEAD", "role": "PRIMARY", "given_name": "Bob"}}
 
     assert form.clean()["flex_fields"]["role"] == "PRIMARY"
+
+
+def test_moving_duplicate_invalidates_both_batches(rf: "RequestFactory") -> None:
+    from testutils.factories import BatchFactory, IndividualFactory
+
+    config = {"identity_fields": {"individual": {"name": "uid", "strip": True}}}
+    source = BatchFactory(system_fields=config)
+    target = BatchFactory(program=source.program, system_fields=config)
+    person = IndividualFactory(batch=source, household=None, system_fields={"identity_collision": True})
+    form = forms.modelform_factory(Individual, fields=("batch", "removed"))({"batch": target.pk}, instance=person)
+    assert form.is_valid()
+
+    IndividualAdmin(Individual, AdminSite()).save_model(rf.post("/"), form.save(commit=False), form, change=True)
+
+    for batch in (source, target):
+        batch.refresh_from_db()
+        assert "individual" not in batch.system_fields["identity_fields"]
+
+
+@pytest.mark.parametrize("bulk", [True, False])
+def test_deleting_household_invalidates_colliding_members(rf: "RequestFactory", bulk: bool) -> None:
+    from testutils.factories import HouseholdFactory, IndividualFactory
+
+    from country_workspace.admin.household import HouseholdAdmin
+    from country_workspace.models import Household
+
+    config = {"name": "uid", "strip": True}
+    hh = HouseholdFactory(
+        individuals=[], batch__system_fields={"identity_fields": {"individual": config, "household": config}}
+    )
+    IndividualFactory(household=hh, system_fields={"identity_collision": True})
+    admin = HouseholdAdmin(Household, AdminSite())
+    if bulk:
+        admin.delete_queryset(rf.post("/"), Household.objects.filter(pk=hh.pk))
+    else:
+        admin.delete_model(rf.post("/"), hh)
+
+    hh.batch.refresh_from_db()
+    assert hh.batch.system_fields["identity_fields"] == {"household": config}

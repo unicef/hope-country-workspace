@@ -6,7 +6,7 @@ from django.db import transaction
 from country_workspace.contrib.name_parser.parser import NAME_TYPES, Parser, get_parser, has_name_parser_model
 from country_workspace.utils.flex_fields import get_checker_fields
 
-from .base import BaseActionForm, update_checksum
+from .base import BaseActionForm, bulk_update_flex_fields
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
@@ -145,5 +145,4 @@ def name_parser_impl(
             record for record in records if apply_parsed_name(record, source_field, field_mapping, parser)
         ]
         if save and updated_records:
-            fields = update_checksum(updated_records, {"flex_fields"})
-            records.model.objects.bulk_update(updated_records, list(fields), batch_size=1000)
+            bulk_update_flex_fields(records.model, updated_records, field_mapping.values())

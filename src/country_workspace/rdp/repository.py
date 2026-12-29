@@ -6,6 +6,7 @@ from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
+from country_workspace.contrib.hope.collision import invalidate_identity_checks, invalidate_removed_identities
 from country_workspace.models import Rdp
 from country_workspace.models.rdp import RdpLogEntryType
 from country_workspace.workspaces.models import CountryHousehold, CountryIndividual
@@ -119,11 +120,15 @@ def qs_individuals_for_push(hh_pks: Iterable[int]) -> QuerySet[CountryIndividual
 def set_rdp_beneficiaries_removed(*, rdp: Rdp, removed: bool) -> None:
     """Set the removed flag for all beneficiaries represented by the RDP."""
     master_detail, pks = rdp_selection(rdp=rdp)
-    if master_detail:
-        rdp.households.update(removed=removed)
-        qs_individuals_by_household_pks(pks).update(removed=removed)
-    else:
-        rdp.individuals.update(removed=removed)
+    groups = (rdp.households.all(), qs_individuals_by_household_pks(pks)) if master_detail else (rdp.individuals.all(),)
+    for rows in groups:
+        if removed:
+            invalidate_removed_identities(rows)
+        else:
+            batch_ids = rows.filter(removed=True).order_by().values_list("batch_id", flat=True)
+            invalidate_identity_checks(rows.model, batch_ids)
+    for rows in groups:
+        rows.update(removed=removed)
 
 
 def append_rdp_log(

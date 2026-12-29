@@ -1,5 +1,6 @@
 from collections.abc import Callable
 
+from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 from country_workspace.models import Batch
 from .collector_linkage import sync_collector_links
 from .transformations import apply_batch_transformers
@@ -15,11 +16,11 @@ def run_batch_postprocessing(
     individual_transformer_id: int | None = None,
     sync_household_refs: HouseholdRefsSyncer | None = None,
 ) -> dict[str, int]:
-    """Apply generated links and batch transformers after record import processing."""
+    """Resolve links, apply transformers and check the resulting identities."""
     if sync_household_refs and not batch.program.is_social_worker_program:
         sync_household_refs(batch)
 
-    return {
+    result = {
         "collector_links": sync_collector_links(batch.individual_set.filter(removed=False), program=batch.program),
         **apply_batch_transformers(
             batch,
@@ -28,3 +29,5 @@ def run_batch_postprocessing(
             normalize_types=True,
         ),
     }
+    detect_and_mark_collisions_for_batch(batch)
+    return result

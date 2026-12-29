@@ -81,6 +81,8 @@ When the timebox is reached:
 - a continuation job is queued for the same batch;
 - post-processing, optional validation, batch completion, and the final import signal run only after the import is fully complete.
 
+The [duplicate identity check](../index.md#duplicate-identities) covers the entire Batch, including submissions from earlier jobs.
+
 ## Batch reprocessing
 
 ONA household reprocessing preserves primary and alternate collector references and rebuilds household references using the same reference synchronization behavior used for Kobo imports. See **[Batch reprocessing](../batches.md#reprocessing)** for details.

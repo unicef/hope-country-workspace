@@ -23,6 +23,5 @@ The **ONA / INFORM** tab is available only when the ONA import feature is enable
 
 ## Important differences
 
-* RDI performs Batch-level duplicate identity detection during import when an identity field is configured in the relevant DataChecker.
 * Aurora, Kobo, and ONA / INFORM do not automatically synchronize changes to previously imported records.
 * Aurora, Kobo, and ONA / INFORM can create an empty Batch when no newer records or submissions are available.

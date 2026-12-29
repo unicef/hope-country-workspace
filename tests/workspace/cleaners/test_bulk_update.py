@@ -441,6 +441,26 @@ def test_import_bulk_update_file_normalizes_only_imported_fields(
     assert stale.last_checked is not None
 
 
+def test_bulk_update_invalidates_only_written_batches(mocker: MockerFixture, job: AsyncJob, test_data: dict) -> None:
+    first, stale = test_data["valid_entity"], test_data["version_mismatch_entity"]
+    scope = "individual" if job.program.is_social_worker_program else "household"
+    checked = {"identity_fields": {scope: {"name": "uid", "strip": True}}}
+    for record in (first, stale):
+        record.batch.system_fields = checked
+        record.batch.save(update_fields=["system_fields"])
+    rows = [
+        {"id": first.pk, "version": first.version, "uid": "A"},
+        {"id": stale.pk, "version": stale.version + 1, "uid": "B"},
+    ]
+    mocker.patch("country_workspace.workspaces.admin.cleaners.bulk_update.open_xls", return_value=rows)
+    with override_config(CONCURRENCY_GUARD=True):
+        test_data["import_function"](job=job)
+    first.batch.refresh_from_db()
+    stale.batch.refresh_from_db()
+    assert scope not in first.batch.system_fields["identity_fields"]
+    assert stale.batch.system_fields == checked
+
+
 def test_validate_date_datetime_fields_with_empty_values():
     row = {
         "birth_date": None,

@@ -33,7 +33,7 @@ flowchart LR
         --> B[Prepare beneficiary fields]
         --> C[Create beneficiary records]
         --> D[Create and resolve relationships]
-        --> E[Apply Transformers and source-specific checks]
+        --> E[Apply Transformers and check identities]
         --> F[Schedule validation if enabled]
         --> G[Complete Batch]
 ```
@@ -46,13 +46,23 @@ flowchart LR
 
 **Create and resolve relationships** creates the Household membership, Household roles, and cross-record references supported by the selected source.
 
-**Apply Transformers and source-specific checks** applies selected **[Transformers](mapping_transformers.md#transformers)** after beneficiary records and supported relationships have been created. Additional checks, such as RDI duplicate identity detection, are performed when configured and supported by the source.
+**Apply Transformers and check identities** applies selected **[Transformers](mapping_transformers.md#transformers)** after beneficiary records and supported relationships have been created, then checks for [duplicate identities](#duplicate-identities).
 
 **Schedule validation if enabled** creates background validation jobs using the Program's **[validation configuration](../program.md#validation-configuration)**. Validation can report unexpected fields as [Alien Fields](../data_validation/alien_fields.md).
 
 **Complete Batch** marks the Batch as **Complete** after source-specific processing has finished and any enabled validation jobs have been scheduled. Validation results may continue to appear after the Batch becomes Complete.
 
 Source-specific preparation, relationships, checks, and failure behavior are described under **[Data sources](sources/index.md)**.
+
+### Duplicate identities
+
+For RDI, Aurora, Kobo, and ONA / INFORM, Country Workspace checks the **Identity Field** if the relevant [DataChecker](../data_validation/datachecker_configuration.md#datachecker) defines one. This check runs even when **Validate after import** is disabled.
+
+If two or more active records of the same type in a Batch share a non-empty identity value, each receives an identity error. The import can still complete.
+
+Country Workspace compares identities as text and trims leading and trailing whitespace by default. For example, the number `42` matches the text `"42"`. The text `"0042"` remains distinct. This comparison leaves the imported values unchanged.
+
+After editing identities or changing the Identity Field, validate the affected records again. Even when you select a single record, the check covers its entire Batch. When you [create an RDP](../rdp/create.md#before-creating-an-rdp) and [before sending it to HOPE](../rdp/push.md#send-beneficiary-data), Country Workspace checks the selected records together across Batches.
 
 ### Validation after import
 

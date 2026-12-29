@@ -9,6 +9,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from country_workspace.cache.manager import cache_manager
+from country_workspace.contrib.hope.collision import ensure_identity_checks, get_form_identity, identity_error
 from country_workspace.utils.flex_fields import get_obj_checksum
 
 if TYPE_CHECKING:
@@ -128,15 +129,14 @@ class Validable(Cachable, models.Model):
     def checker(self) -> "DataChecker":
         raise NotImplementedError
 
-    def validate_with_checker(self) -> bool:
+    def validate_with_checker(self, *, identities_checked: bool = False) -> bool:
+        if not identities_checked:
+            ensure_identity_checks(type(self).objects.filter(pk=self.pk), self.program)
+            self.refresh_from_db(fields=["checksum", "system_fields", "errors"])
         update_fields = []
         errors = self.checker.validate([self.flex_fields])
         cleaned = self.checker.form.cleaned_data
         new_errors = next(iter((errors or {}).values()), {})
-
-        if new_errors != (self.errors or {}):
-            self.errors = new_errors
-            update_fields.append("errors")
 
         flex_fields = self.flex_fields or {}
         if cleaned != flex_fields:
@@ -147,10 +147,22 @@ class Validable(Cachable, models.Model):
                     self.flex_fields[field_name] = flex_fields[field_name]
             update_fields.append("flex_fields")
 
+        if (
+            self.system_fields.get("identity_collision")
+            and not self.removed
+            and (identity := get_form_identity(self.checker.form))
+        ):
+            name, field = identity
+            new_errors["identity"] = identity_error(name, field.to_python(self.flex_fields.get(name)))
+
+        if new_errors != (self.errors or {}):
+            self.errors = new_errors
+            update_fields.append("errors")
+
         self.last_checked = timezone.now()
         update_fields.append("last_checked")
         self.save(update_fields=update_fields)
-        return not bool(errors)
+        return not bool(new_errors)
 
     def is_valid(self) -> bool | None:
         if not self.last_checked:

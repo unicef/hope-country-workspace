@@ -20,6 +20,7 @@ from hope_smart_import.readers import open_xls
 from xlsxwriter import Workbook
 from xlsxwriter.format import Format
 from xlsxwriter.worksheet import Worksheet
+from country_workspace.contrib.hope.collision import invalidate_identity_checks
 from country_workspace.models import AsyncJob, Program, Country
 from country_workspace.models.base import Validable
 from country_workspace.state import state
@@ -383,6 +384,18 @@ def _drop_export_status_columns(data: dict[str, Any]) -> None:
         data.pop(column, None)
 
 
+def _apply_bulk_update(entity: "Beneficiary", values: dict[str, Any], processed_batches: set[int]) -> None:
+    # All rows in the worksheet share the same target columns.
+    if entity.batch_id not in processed_batches:
+        invalidate_identity_checks(type(entity), [entity.batch_id], fields=values.keys())
+        processed_batches.add(entity.batch_id)
+    _drop_export_status_columns(entity.flex_fields)
+    entity.flex_fields.update(values)
+    entity.errors = {}
+    entity.last_checked = None
+    entity.save(update_fields=["flex_fields", "errors", "last_checked", "last_modified"])
+
+
 def import_bulk_update_file(job: AsyncJob, entity_getter: Callable[[int], Any]) -> dict[str, Any]:  # noqa: C901
     total = {"processed": 0, "not_found": [], "errors": {}}
     version_check_enabled = constance_config.CONCURRENCY_GUARD
@@ -397,6 +410,7 @@ def import_bulk_update_file(job: AsyncJob, entity_getter: Callable[[int], Any]) 
             field_lookup: dict[str, FlexField] | None = None
             file_field_names: set[str] = set()
             field_types: dict[str, type[forms.Field]] = {}
+            processed_batches: set[int] = set()
             for line_number, row_data in enumerate(rows, start=1):
                 try:
                     if not row_data or all(v in (None, "", []) for v in row_data.values()):
@@ -428,13 +442,7 @@ def import_bulk_update_file(job: AsyncJob, entity_getter: Callable[[int], Any]) 
                         validate_date_datetime_fields(row_data, field_lookup, line_number, total["errors"])
                         validate_individual_reference_ids(row_data, line_number, total["errors"])
                         _coerce_imported_row(row_data, field_lookup)
-                        normalized = normalize_field_types(row_data, field_types)
-
-                        _drop_export_status_columns(entity.flex_fields)
-                        entity.flex_fields.update(**normalized)
-                        entity.errors = {}
-                        entity.last_checked = None
-                        entity.save(update_fields=["flex_fields", "errors", "last_checked", "last_modified"])
+                        _apply_bulk_update(entity, normalize_field_types(row_data, field_types), processed_batches)
                         total["processed"] += 1
 
                 except (KeyError, ValueError):

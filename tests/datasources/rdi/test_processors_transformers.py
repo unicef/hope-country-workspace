@@ -78,7 +78,6 @@ def test_import_from_rdi_passes_transformers_to_postprocessing(mocker: MockerFix
         return_value=processors.BeneficiaryImportResult({}, {}),
     )
     postprocessing = mocker.patch("country_workspace.datasources.rdi.processors.run_batch_postprocessing")
-    mocker.patch("country_workspace.datasources.rdi.processors.detect_and_mark_collisions_for_batch")
 
     processors.import_from_rdi(job)
 

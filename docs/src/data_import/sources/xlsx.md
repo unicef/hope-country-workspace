@@ -141,8 +141,6 @@ During source preparation, Country Workspace reads the required workbook sheets,
 
 Country Workspace stores the source data for each record it creates so you can reprocess the Batch later.
 
-After supported relationships and Transformers have been processed, RDI performs its source-specific **[duplicate identity check](#duplicate-identities)** before validation is scheduled.
-
 ### Beneficiary relationships
 
 For household-based Programs, Country Workspace creates Households first, then links members using the **[Household ID column](#record-identifiers-and-household-membership)**. External collectors remain outside the Household.
@@ -153,15 +151,7 @@ People-only imports create People records without Household relationships.
 
 ### Duplicate identities
 
-After any selected Transformers have been applied, Country Workspace checks the identity field configured in each relevant **[DataChecker](../../data_validation/datachecker_configuration.md#datachecker)**.
-
-When the same non-empty identity value occurs more than once within the Batch, each affected record receives an identity error. This does not stop the import from completing.
-
-This check covers duplicates within the imported Batch. Duplicate detection against records from other Batches is performed later by HOPE during merge processing.
-
-This Batch-level check is separate from regular record validation.
-
-Batch reprocessing clears existing errors, including duplicate identity errors, but does not run the duplicate identity check again.
+After applying any selected Transformers, Country Workspace checks the RDI Batch for [duplicate identities](../index.md#duplicate-identities).
 
 ### Validation after import
 

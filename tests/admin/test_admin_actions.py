@@ -91,7 +91,11 @@ def test_reprocess_records_post_apply_success(model_admin, rf, mapping_importer)
     # Ensure program uses the same checker as the mapping importer
     program = CountryProgramFactory(household_checker=mapping_importer.data_checker)
     hh = CountryHouseholdFactory(
-        batch__program=program, raw_data={"old_field": "value"}, flex_fields={}, last_checked="2023-01-01"
+        batch__program=program,
+        batch__system_fields={"identity_fields": {"household": {"name": "new_field", "strip": True}}},
+        raw_data={"old_field": "value"},
+        flex_fields={},
+        last_checked="2023-01-01",
     )
     request = rf.post("/", {"apply": "true", "mapping_importer": str(mapping_importer.id)})
     add_middleware_to_request(request, user)
@@ -101,6 +105,7 @@ def test_reprocess_records_post_apply_success(model_admin, rf, mapping_importer)
 
     assert response.status_code == 302
     hh.refresh_from_db()
+    assert "household" not in hh.batch.system_fields["identity_fields"]
     assert hh.flex_fields.get("new_field") == "value"
     assert hh.last_checked is None
     assert hh.errors == {}

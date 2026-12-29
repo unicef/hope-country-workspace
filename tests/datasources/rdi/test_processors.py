@@ -804,7 +804,6 @@ def test_import_from_rdi(  # noqa: PLR0915
     read_sheets_mock = mocker.patch("country_workspace.datasources.rdi.processors.read_sheets")
     process_beneficiaries_mock = mocker.patch("country_workspace.datasources.rdi.processors.process_beneficiaries")
     postprocessing_mock = mocker.patch("country_workspace.datasources.rdi.processors.run_batch_postprocessing")
-    collision_mock = mocker.patch("country_workspace.datasources.rdi.processors.detect_and_mark_collisions_for_batch")
 
     if config["master_detail"]:
         read_sheets_mock.return_value = household_sheet, individual_sheet
@@ -880,7 +879,6 @@ def test_import_from_rdi(  # noqa: PLR0915
         household_transformer_id=config.get("household_transformer_id"),
         individual_transformer_id=config.get("individual_transformer_id"),
     )
-    collision_mock.assert_called_once_with(batch)
 
 
 def test_import_from_rdi_honors_cancellation_before_processing(mocker: MockerFixture, config: Config) -> None:

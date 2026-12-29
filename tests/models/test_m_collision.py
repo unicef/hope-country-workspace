@@ -53,8 +53,8 @@ def test_detect_and_mark_within_batch_duplicates(batch, hh_dup_pair):
     assert "DUP" in hh2.errors["identity"]
 
 
-def test_detect_and_mark_cross_batch_is_not_cw_concern(hh_cross_batch_pair):
-    """CW does NOT mark cross-batch collisions — HOPE handles those during merge."""
+def test_detect_and_mark_ignores_other_batches(hh_cross_batch_pair):
+    """Cross-batch collisions belong to the RDP selection only."""
     from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 
     new_batch, incoming = hh_cross_batch_pair
@@ -88,7 +88,7 @@ def test_detect_and_mark_skips_empty_identity_values(batch, hh_empty_uid_pair):
 
 
 def test_detect_and_mark_none_uid_is_noop(batch, hh_none_uid):
-    """Branch: `if not records` — uid=None is excluded entirely by the ORM filter."""
+    """A null identity is ignored."""
     from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 
     detect_and_mark_collisions_for_batch(batch)
@@ -97,8 +97,7 @@ def test_detect_and_mark_none_uid_is_noop(batch, hh_none_uid):
     assert "identity" not in hh_none_uid.errors
 
 
-def test_detect_and_mark_zero_uid_hits_empty_values_branch(batch, hh_zero_uid):
-    """Branch: `if not values: return` — uid=0 passes the DB filter but is falsy in Python."""
+def test_detect_and_mark_unique_zero_uid(batch, hh_zero_uid):
     from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 
     detect_and_mark_collisions_for_batch(batch)
@@ -108,7 +107,7 @@ def test_detect_and_mark_zero_uid_hits_empty_values_branch(batch, hh_zero_uid):
 
 
 def test_detect_and_mark_skips_save_when_error_already_up_to_date(batch, hh_dup_pair):
-    """Branch: `if record.errors.get("identity") != msg` is False — no redundant save."""
+    """An unchanged identity error does not trigger a second save."""
     from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
 
     msg = "Duplicate 'uid' value 'DUP' found within the same batch."
@@ -139,33 +138,84 @@ def test_detect_and_mark_individual_checker_marks_within_batch_duplicate(ind_bat
     assert "identity" in ind2.errors
 
 
-def test_household_validate_with_checker_preserves_identity_error(hh_with_identity_error):
-    """validate_with_checker must not wipe an identity error set during import."""
-    assert hh_with_identity_error.validate_with_checker() is False
+def test_household_validation_clears_stale_identity_error(hh_with_identity_error) -> None:
+    hh_with_identity_error.validate_with_checker()
     hh_with_identity_error.refresh_from_db()
-    assert "identity" in hh_with_identity_error.errors
+    assert "identity" not in hh_with_identity_error.errors
 
 
-def test_household_validate_with_checker_does_not_add_identity_error(hh_same_uid_pair_with_members):
-    """validate_with_checker never introduces identity errors — only import does."""
-    _, hh2 = hh_same_uid_pair_with_members
-    hh2.validate_with_checker()
-    hh2.refresh_from_db()
-    assert "identity" not in hh2.errors
+def test_household_validation_detects_collision(hh_same_uid_pair_with_members) -> None:
+    _, household = hh_same_uid_pair_with_members
+    assert not household.validate_with_checker()
+    household.refresh_from_db()
+    assert "SAME" in household.errors["identity"]
 
 
-def test_individual_validate_with_checker_preserves_identity_error(ind_with_identity_error):
-    """Individual.validate_with_checker must not wipe an identity error set during import."""
-    assert ind_with_identity_error.validate_with_checker() is False
+def test_individual_validation_clears_stale_identity_error(ind_with_identity_error) -> None:
+    assert ind_with_identity_error.validate_with_checker()
     ind_with_identity_error.refresh_from_db()
-    assert "identity" in ind_with_identity_error.errors
+    assert "identity" not in ind_with_identity_error.errors
 
 
-def test_individual_validate_with_checker_does_not_add_identity_error(ind_same_uid_second):
-    """Individual.validate_with_checker never introduces identity errors."""
-    ind_same_uid_second.validate_with_checker()
+def test_individual_validation_detects_collision(ind_same_uid_second) -> None:
+    assert not ind_same_uid_second.validate_with_checker()
     ind_same_uid_second.refresh_from_db()
-    assert "identity" not in ind_same_uid_second.errors
+    assert "IND-KEY" in ind_same_uid_second.errors["identity"]
+
+
+@pytest.mark.parametrize(("left", "right"), [(42, "42"), (0, "0"), ("A", " A\t")])
+def test_validation_checks_cleaned_identity_values(ind_batch, left, right, mocker) -> None:
+    from testutils.factories import CountryIndividualFactory
+
+    from country_workspace.contrib.hope import collision
+    from country_workspace.workspaces.admin.cleaners.validate import validate_queryset
+
+    mocker.patch("country_workspace.notifications.handlers.send_bitcaster_event_task.delay")
+    lookup = mocker.spy(collision, "get_collision_ids")
+    for value in (left, right):
+        CountryIndividualFactory(batch=ind_batch, household=None, flex_fields={"uid": value})
+
+    assert validate_queryset(ind_batch.individual_set.all(), chunk_size=1) == {"valid": 0, "invalid": 2}
+    assert ind_batch.individual_set.filter(errors__has_key="identity").count() == 2
+    lookup.assert_called_once()
+
+
+def test_validation_after_checker_change_uses_entire_batch(ind_batch, ind_dup_pair, mocker) -> None:
+    from country_workspace.contrib.hope import collision
+    from country_workspace.workspaces.admin.cleaners.validate import validate_queryset
+
+    mocker.patch("country_workspace.notifications.handlers.send_bitcaster_event_task.delay")
+    first, second = ind_dup_pair
+    collision.detect_and_mark_collisions_for_batch(ind_batch)
+    lookup = mocker.spy(collision, "get_collision_ids")
+    ind_batch.program.individual_checker.members.get().save()
+    first.refresh_from_db()
+    assert first.last_checked is None
+    assert "identity" not in first.errors
+
+    selected = ind_batch.individual_set.filter(pk=first.pk)
+    assert validate_queryset(selected) == {"valid": 0, "invalid": 1}
+    first.refresh_from_db()
+    assert "IND-DUP" in first.errors["identity"]
+    lookup.assert_not_called()
+
+    removed = ind_batch.individual_set.filter(pk=second.pk)
+    collision.invalidate_removed_identities(removed)
+    removed.update(removed=True)
+    assert validate_queryset(selected) == {"valid": 1, "invalid": 0}
+    first.refresh_from_db()
+    assert first.errors == {}
+    lookup.assert_called_once()
+
+
+def test_household_validation_checks_member_collisions(ind_dup_pair) -> None:
+    first, second = ind_dup_pair
+    household = first.household
+    assert not household.validate_with_checker()
+    assert "Some members did not validate" in household.errors["dct"]
+    for member in (first, second):
+        member.refresh_from_db()
+        assert "IND-DUP" in member.errors["identity"]
 
 
 def test_individual_validate_with_checker_no_identity_checker_no_error(ind_no_checker):
@@ -173,3 +223,82 @@ def test_individual_validate_with_checker_no_identity_checker_no_error(ind_no_ch
     ind_no_checker.validate_with_checker()
     ind_no_checker.refresh_from_db()
     assert "identity" not in ind_no_checker.errors
+
+
+def test_changed_identity_prefix_clears_old_collisions(ind_batch, ind_dup_pair, identity_checker) -> None:
+    from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch, ensure_identity_checks
+
+    detect_and_mark_collisions_for_batch(ind_batch)
+    member = identity_checker.members.get()
+    member.prefix = "new_"
+    member.save()
+    ensure_identity_checks(ind_batch.individual_set.all(), ind_batch.program)
+    assert not ind_batch.individual_set.filter(system_fields__has_key="identity_collision").exists()
+    ind_batch.refresh_from_db()
+    assert ind_batch.system_fields["identity_fields"]["individual"]["name"] == "new_uid"
+
+
+def test_changed_strip_setting_rechecks_values(ind_batch, ind_dup_pair, identity_checker) -> None:
+    from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch, ensure_identity_checks
+
+    first, _ = ind_dup_pair
+    rows = ind_batch.individual_set.all()
+    rows.filter(pk=first.pk).update(flex_fields={"uid": " IND-DUP "})
+    detect_and_mark_collisions_for_batch(ind_batch)
+    assert rows.filter(system_fields__identity_collision=True).count() == 2
+    uid = identity_checker.get_field("uid")
+    uid.attributes = {"strip": False}
+    uid.save()
+    ensure_identity_checks(rows, ind_batch.program)
+    assert not rows.filter(system_fields__has_key="identity_collision").exists()
+
+
+def test_partial_validation_after_cleaning_clears_both_sides(ind_batch, ind_dup_pair) -> None:
+    from country_workspace.contrib.hope.collision import detect_and_mark_collisions_for_batch
+    from country_workspace.workspaces.admin.cleaners.regex import regex_update_impl
+
+    first, second = ind_dup_pair
+    second.system_fields = {"other": True}
+    second.errors = {"other": "invalid"}
+    second.save(update_fields=["system_fields", "errors"])
+    detect_and_mark_collisions_for_batch(ind_batch)
+    regex_update_impl(ind_batch.individual_set.filter(pk=second.pk), {"field": "uid", "regex": "DUP", "subst": "NEW"})
+    assert first.validate_with_checker()
+    second.refresh_from_db()
+    assert second.system_fields == {"other": True}
+    assert second.errors == {"other": "invalid"}
+    assert second.last_checked is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_parallel_validation_jobs_share_one_batch_check(ind_batch, ind_dup_pair, mocker) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django.db import connections
+
+    from country_workspace.contrib.hope import collision
+    from country_workspace.models import AsyncJob
+    from country_workspace.workspaces.admin.cleaners import validate
+
+    mocker.patch.object(validate, "config", CHUNK_SIZE_FOR_VALIDATION_TASK=1)
+    mocker.patch.object(validate.validation_completed_signal, "send")
+    mocker.patch.object(AsyncJob, "queue")
+    lookup = mocker.spy(collision, "get_collision_ids")
+    validate.create_validation_jobs(
+        "Validate", ind_batch.imported_by, ind_batch.program, ind_batch.individual_set.all()
+    )
+    first, second = ind_batch.jobs.order_by("pk")
+    ready = Barrier(2, timeout=10)
+
+    def run(job: AsyncJob) -> dict[str, int]:
+        try:
+            ready.wait()
+            return job.execute()
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(run, [first, second])) == [{"valid": 0, "invalid": 1}] * 2
+    assert first.execute() == {"valid": 0, "invalid": 1}
+    lookup.assert_called_once()

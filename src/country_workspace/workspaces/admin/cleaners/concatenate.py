@@ -6,7 +6,7 @@ from django.db import transaction
 
 from country_workspace.utils.flex_fields import get_checker_fields
 
-from .base import BaseActionForm, update_checksum
+from .base import BaseActionForm, bulk_update_flex_fields
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
@@ -116,7 +116,6 @@ def concatenate_field_impl(
                 records_to_save.append(record)
 
         if save and records_to_save:
-            fields = update_checksum(records_to_save, {"flex_fields"})
-            records.model.objects.bulk_update(records_to_save, list(fields), batch_size=1000)
+            bulk_update_flex_fields(records.model, records_to_save, {destination_field})
 
     return ret

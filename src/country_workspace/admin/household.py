@@ -9,12 +9,12 @@ from django.http import HttpRequest, HttpResponse
 from ..models import Household
 from ..utils.imports import validate_alien_fields
 from .actions import reprocess_records
-from .base import BaseModelAdmin
+from .base import BeneficiaryAdmin
 from .filters import IsValidFilter
 
 
 @admin.register(Household)
-class HouseholdAdmin(BaseModelAdmin):
+class HouseholdAdmin(BeneficiaryAdmin):
     actions = [reprocess_records]
     list_display = ("name", "country_office", "program", "batch", "originating_id", "removed")
     list_filter = (

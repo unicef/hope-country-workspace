@@ -17,6 +17,8 @@ from country_workspace.workspaces.admin.cleaners.concatenate import (
 
 class DummyRecords:
     def __init__(self, records: list, bulk_update: MagicMock):
+        for record in records:
+            record.batch_id = 1
         self._records = records
         self.model = SimpleNamespace(objects=SimpleNamespace(bulk_update=bulk_update))
 
@@ -26,6 +28,7 @@ class DummyRecords:
 
 @pytest.fixture(autouse=True)
 def mock_checker_fields(mocker: MockerFixture):
+    mocker.patch("country_workspace.workspaces.admin.cleaners.base.invalidate_identity_checks")
     return mocker.patch(
         "country_workspace.workspaces.admin.cleaners.concatenate.get_checker_fields",
         return_value=[("first_name", "First Name"), ("full_name", "Full Name")],

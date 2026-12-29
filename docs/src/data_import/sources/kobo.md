@@ -314,9 +314,7 @@ Household roles are assigned as described in **[Household roles](#household-role
 
 ### Duplicate identities
 
-Apart from external collectors, the current Kobo import flow does not perform duplicate identity detection.
-
-Regular validation checks each record separately and does not detect identity collisions between records.
+Once all submissions have been imported and any selected Transformers applied, Country Workspace checks the entire Kobo Batch for [duplicate identities](../index.md#duplicate-identities).
 
 ### Validation after import
 

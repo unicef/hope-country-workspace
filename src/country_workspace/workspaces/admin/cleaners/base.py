@@ -1,7 +1,9 @@
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import TYPE_CHECKING
 
 from django import forms
+
+from country_workspace.contrib.hope.collision import invalidate_identity_checks
 
 if TYPE_CHECKING:
     from country_workspace.types import Beneficiary
@@ -14,6 +16,15 @@ def update_checksum(records: Iterable["Beneficiary"], initial_fields: set[str]) 
         if update_fields := record.update_checksum(initial_fields):
             fields.update(update_fields)
     return fields
+
+
+def bulk_update_flex_fields(
+    model: type["Beneficiary"], records: Collection["Beneficiary"], targets: Collection[str]
+) -> None:
+    """Persist cleaned fields and invalidate the affected batch identity checks."""
+    invalidate_identity_checks(model, {record.batch_id for record in records}, fields=targets)
+    fields = update_checksum(records, {"flex_fields"})
+    model.objects.bulk_update(records, fields, batch_size=1000)
 
 
 class BaseActionForm(forms.Form):

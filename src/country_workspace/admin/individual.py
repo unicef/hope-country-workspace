@@ -12,7 +12,7 @@ from ..models import Individual
 from ..utils.imports import validate_alien_fields
 from ..utils.import_flow.structural_fields import STRUCTURAL_FIELD_LOCK_ERROR, find_locked_field_changes
 from .actions import reprocess_records
-from .base import BaseModelAdmin
+from .base import BeneficiaryAdmin
 from .filters import IsValidFilter
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 @admin.register(Individual)
-class IndividualAdmin(BaseModelAdmin):
+class IndividualAdmin(BeneficiaryAdmin):
     actions = [reprocess_records]
     list_display = ("name", "household", "country_office", "program", "batch", "originating_id", "removed")
     search_fields = ("name", "originating_id")

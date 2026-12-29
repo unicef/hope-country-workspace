@@ -178,27 +178,38 @@ def test_qs_individuals_for_push_includes_members_and_collectors(program: Progra
 
 @pytest.mark.parametrize("master_detail", [False, True], ids=["people", "households"])
 def test_set_rdp_beneficiaries_removed(rdp: Rdp, master_detail: bool) -> None:
-    from testutils.factories import CountryHouseholdFactory, CountryIndividualFactory
+    from testutils.factories import BatchFactory, CountryHouseholdFactory, CountryIndividualFactory
 
     rdp.program.is_social_worker_program = not master_detail
     rdp.program.save(update_fields=["is_social_worker_program"])
 
-    if master_detail:
-        household = CountryHouseholdFactory(batch__program=rdp.program, individuals=0)
-        individual = CountryIndividualFactory(batch=household.batch, household=household)
+    config = {"name": "uid", "strip": True}
+    batch = BatchFactory(
+        program=rdp.program, system_fields={"identity_fields": {"household": config, "individual": config}}
+    )
+    household = CountryHouseholdFactory(batch=batch, individuals=0) if master_detail else None
+    individual = CountryIndividualFactory(batch=batch, household=household, system_fields={"identity_collision": True})
+    if household:
         rdp.households.set([household])
     else:
-        individual = CountryIndividualFactory(household=None, batch__program=rdp.program)
         rdp.individuals.set([individual])
 
     set_rdp_beneficiaries_removed(rdp=rdp, removed=True)
 
     individual.refresh_from_db()
     assert individual.removed is True
+    batch.refresh_from_db()
+    assert batch.system_fields["identity_fields"] == {"household": config}
 
-    if master_detail:
+    if household:
         household.refresh_from_db()
         assert household.removed is True
+
+    batch.system_fields["identity_fields"]["individual"] = config
+    batch.save(update_fields=["system_fields"])
+    set_rdp_beneficiaries_removed(rdp=rdp, removed=False)
+    batch.refresh_from_db()
+    assert batch.system_fields["identity_fields"] == ({} if master_detail else {"household": config})
 
 
 @pytest.mark.parametrize(
