@@ -76,7 +76,7 @@ dependencies = [
   "sentry-sdk>=2.7.1",
   "social-auth-app-django",
   "torch>=2.7.1",
-  "unicef-security>=1.10",
+  "unicef-security>=1.13",
 ]
 urls.Documentation = "https://unicef.github.io/hope-country-workspace/"
 urls.Homepage = "https://github.com/unicef/hope-country-workspace"
