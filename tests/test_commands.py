@@ -723,3 +723,77 @@ def test_migrate_flex_files_goes_past_a_batch_without_files(
 def test_migrate_flex_files_rejects_an_empty_batch_size() -> None:
     with pytest.raises(CommandError, match="--batch-size must be at least 1"):
         call_command("migrate_flex_files", "--batch-size", "0")
+
+
+@pytest.fixture
+def two_failing_individuals(legacy_individual, other_legacy_individual, monkeypatch):
+    """Neither individual can be converted, and only one failure may be reported."""
+    import country_workspace.management.commands.migrate_flex_files as module
+
+    def failing_write(record, *args, **kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(module, "write_flex_file", failing_write)
+    monkeypatch.setattr(module, "MAX_REPORTED_FAILURES", 1)
+    return legacy_individual, other_legacy_individual
+
+
+def test_migrate_flex_files_keeps_only_the_first_failures(two_failing_individuals, mocker: MockerFixture) -> None:
+    from country_workspace.management.commands.migrate_flex_files import Command
+
+    first, _ = two_failing_individuals
+    report = mocker.spy(Command, "_report")
+
+    with pytest.raises(CommandError, match=r"^2 record\(s\) failed: individual #%d: boom$" % first.pk):
+        call_command("migrate_flex_files", "--model", "individual", "--continue-on-error", stdout=StringIO())
+
+    stats = report.call_args.args[-1]
+    assert stats.failed == 2
+    assert stats.failures == ["individual #%d: boom" % first.pk]
+
+
+@pytest.fixture
+def individual_deleted_during_the_run(legacy_individual, other_legacy_individual, monkeypatch):
+    """The second individual, deleted by someone else while the first one is being converted."""
+    import country_workspace.management.commands.migrate_flex_files as module
+    from country_workspace.models import Individual
+
+    original_write = module.write_flex_file
+
+    def write_during_delete(record, *args, **kwargs):
+        Individual.objects.filter(pk=other_legacy_individual.pk).delete()
+        return original_write(record, *args, **kwargs)
+
+    monkeypatch.setattr(module, "write_flex_file", write_during_delete)
+    return other_legacy_individual
+
+
+def test_migrate_flex_files_skips_a_record_deleted_during_the_run(
+    legacy_individual, individual_deleted_during_the_run
+) -> None:
+    out = StringIO()
+
+    call_command("migrate_flex_files", "--model", "individual", stdout=out)
+
+    assert legacy_individual.flex_field_files.count() == 1
+    assert "individual: converted 1 record(s)" in out.getvalue()
+    assert "(scanned 2, unreadable 0, failed 0)" in out.getvalue()
+
+
+@pytest.fixture
+def converted_individual(legacy_individual):
+    call_command("migrate_flex_files", stdout=StringIO())
+    legacy_individual.refresh_from_db()
+    return legacy_individual
+
+
+def test_migrate_flex_files_reverse_dry_run_writes_nothing(converted_individual) -> None:
+    flex_file = converted_individual.flex_field_files.get()
+    out = StringIO()
+
+    call_command("migrate_flex_files", "--reverse", "--dry-run", stdout=out)
+
+    converted_individual.refresh_from_db()
+    assert converted_individual.flex_fields["photo"] == flex_file.reference
+    assert converted_individual.flex_field_files.filter(pk=flex_file.pk).exists()
+    assert "[dry-run] individual: restored 1 record(s), 1 file(s)" in out.getvalue()
