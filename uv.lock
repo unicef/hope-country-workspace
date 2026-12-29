@@ -987,7 +987,7 @@ wheels = [
 
 [[package]]
 name = "django-celery-boost"
-version = "0.9.0"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "celery" },
@@ -995,9 +995,9 @@ dependencies = [
     { name = "django-concurrency" },
     { name = "sentry-sdk" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/29/aac238c214db1af46f40b3ebf99b299fbbf6d1f855f1b82e9f17e42abe7a/django_celery_boost-0.9.0.tar.gz", hash = "sha256:55eb0ecca99b69d46ff64d7b77b49ea69fd4f48ca9f003cd44b5e5e8cd8d1137", size = 12127, upload-time = "2026-10-19T07:55:58.656Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/88/6e/e6023da991a370ee0def726428a0016ecae0a482e2a03c3a568cda2b8f2b/django_celery_boost-0.10.0.tar.gz", hash = "sha256:5e96162249efc463165a49ec1c11ad30069ba977291306de1bead4bf792686fd", size = 17813, upload-time = "2026-12-18T14:10:01.746Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/b6/01386ec9c85897f26f1345eef60cfac2e08b2457d01b8578e19237680c3d/django_celery_boost-0.9.0-py3-none-any.whl", hash = "sha256:b908851c60d5f6deebbfedd40b40045d98ea7a730debf2e380854dc9017110d3", size = 15577, upload-time = "2026-10-19T07:55:57.026Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/b5/d6474b4afd47f80fb342456133965e17ac0fb0d604f19e6add167e0b83b7/django_celery_boost-0.10.0-py3-none-any.whl", hash = "sha256:b6fb4792a35020732a7d6645593e67cf78da192504a9f396351969c772836755", size = 22908, upload-time = "2026-12-18T14:10:00.702Z" },
 ]
 
 [[package]]
@@ -1764,7 +1764,7 @@ requires-dist = [
     { name = "django-anymail", extras = ["mailjet"], specifier = ">=13" },
     { name = "django-cacheops", specifier = ">=7.1" },
     { name = "django-celery-beat", specifier = ">=2.6" },
-    { name = "django-celery-boost", specifier = ">=0.8" },
+    { name = "django-celery-boost", specifier = ">=0.10" },
     { name = "django-celery-results", specifier = ">=2.5.1" },
     { name = "django-concurrency", specifier = ">=2.6" },
     { name = "django-constance", specifier = ">=4.1.3" },
