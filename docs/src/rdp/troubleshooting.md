@@ -22,7 +22,7 @@ When an operation fails, the operation shows `FAILURE` and the RDP remains `PEND
 
 Under **Operations**, check the status and log. Expand **Show last error** if available. Use **Retry operations** for eligible failed operations or for another operation state that explicitly supports manual recovery.
 
-For OCR, use **Processed** and **Last result** to see whether a `RUNNING` attempt is still receiving results. Restart a `RUNNING` attempt only when further results are no longer expected. Completed OCR work is preserved and stale results from the previous attempt are ignored. A `RUNNING` biometric operation should not be restarted because DedupEngine may still be processing it.
+For OCR, use **Processed**, **Batches returned** and **Last result** to see whether a `RUNNING` attempt is still receiving results. When the `expire_stale_ocr_results` periodic task is scheduled, batches that do not return within `OCR_RESULT_TIMEOUT_MINUTES` expire and the operation fails on its own. Restart a `RUNNING` attempt only when further results are no longer expected. Completed OCR work is preserved and stale results from the previous attempt are ignored. A `RUNNING` biometric operation should not be restarted because DedupEngine may still be processing it.
 
 Before retrying OCR, check that the global `OCR` flag is enabled and that RabbitMQ and the Hope Documents and Country Workspace consumers are working. See **[OCR configuration](operations/ocr.md#configuration)**. Disabling OCR does not unblock an unfinished RDP. Re-enable OCR to retry or cancel the RDP when allowed.
 
