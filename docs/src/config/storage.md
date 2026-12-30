@@ -81,7 +81,7 @@ New uploads (manual edits, [Import pictures](../data_import/picture_import.md), 
 python manage.py migrate_flex_files --model all
 ```
 
-It scans `Household`/`Individual` records for inline base64 values, writes one `FlexFieldFile` row per distinct payload, and rewrites `flex_fields`/`raw_data` to reference it. The command is idempotent and resumable (`--start-pk`, `--limit`), supports `--dry-run`, and can convert files back inline with `--reverse` (handy for rolling back). Run it after `migrate`, while holding the `lock:migrate_flex_files` cache lock (acquired automatically; skip with `--no-lock` only for a single-writer maintenance window).
+It scans `Household`/`Individual` records for inline base64 values, writes one `FlexFieldFile` row per distinct payload, and rewrites `flex_fields`/`raw_data` to reference it. The command is idempotent and resumable (`--start-pk`, `--limit`), supports `--dry-run`, and can convert files back inline with `--reverse` (handy for rolling back). Records are loaded one at a time, so memory depends on the largest record and not on the table size or `--batch-size` (records scanned per query). Each record is locked while it is converted. Run it in its own pod or job rather than inside a live web container, whose memory limit it would share. Run it after `migrate`, while holding the `lock:migrate_flex_files` cache lock (acquired automatically; skip with `--no-lock` only for a single-writer maintenance window).
 
 ## Environment values
 
