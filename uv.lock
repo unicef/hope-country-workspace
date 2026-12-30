@@ -1690,6 +1690,7 @@ dependencies = [
     { name = "hope-flex-fields" },
     { name = "hope-smart-export" },
     { name = "hope-smart-import" },
+    { name = "hope-sync" },
     { name = "notebook" },
     { name = "numpy" },
     { name = "openpyxl" },
@@ -1790,6 +1791,7 @@ requires-dist = [
     { name = "hope-flex-fields", specifier = ">=0.12" },
     { name = "hope-smart-export", specifier = ">=0.3" },
     { name = "hope-smart-import", specifier = ">=0.5" },
+    { name = "hope-sync", specifier = ">=0.2" },
     { name = "notebook", specifier = ">=7.6.3" },
     { name = "numpy", specifier = ">=2.3" },
     { name = "openpyxl", specifier = ">=3.1.5" },
@@ -1903,6 +1905,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f9/64/49847b6030215961c13f088658b7d9426231f197c49c07dd4c28189bef50/hope_smart_import-0.5.1.tar.gz", hash = "sha256:97cbcea7f6248ad0649d4c00d84579c28509dca3cf47d151c8f0948cc069c86f", size = 1226684, upload-time = "2025-07-09T10:50:07.7Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/72/1c/4fdc891ded15c3b460a37285a4be45c3ce7cbc06f11f310d5e23b73b1bae/hope_smart_import-0.5.1-py3-none-any.whl", hash = "sha256:b02aa57dbde03a83d3d61cec94da5ce7822a3e1119c6f670f8fc2c2e057ff088", size = 5646, upload-time = "2025-07-09T10:50:05.742Z" },
+]
+
+[[package]]
+name = "hope-sync"
+version = "0.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/90/1e/6c78eed3092150e89e7b08ee4c8ebd16b3651fa776ac3d7342becf4b090c/hope_sync-0.2.tar.gz", hash = "sha256:b7ff6c1a1213324c4536de211638a211bdf66c8224a39867a3760c17d73d6f17", size = 15972, upload-time = "2026-12-29T13:38:47.724Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7d/fd/b69c46eb0a5561be9022d4201fcacd485bd5c4acfdaaef435f8be176183b/hope_sync-0.2-py3-none-any.whl", hash = "sha256:14260d8283f1902967bca1ab7938580ebcf9062e7bad6f5595e247cad43b3956", size = 19794, upload-time = "2026-12-29T13:38:46.517Z" },
 ]
 
 [[package]]

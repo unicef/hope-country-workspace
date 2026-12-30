@@ -1,6 +1,4 @@
 from enum import StrEnum, auto
-from functools import reduce
-from operator import add
 from typing import TypedDict, Mapping, Final, NotRequired
 
 from admin_extra_buttons.api import button
@@ -9,6 +7,7 @@ from django.contrib import messages
 from django.http import HttpRequest
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
+from hope_sync import Stats
 from strategy_field.utils import fqn
 
 from country_workspace.contrib.hope.exceptions import HopeSyncError
@@ -40,12 +39,6 @@ class SyncAdminConfig(TypedDict):
     targets: list[TargetConfig]
 
 
-class Stats(TypedDict):
-    errors: list[str]
-    add: int
-    upd: int
-
-
 class SyncAdminMixin(ExtraButtonsMixin):
     sync_config: SyncAdminConfig
 
@@ -74,13 +67,10 @@ class SyncAdminMixin(ExtraButtonsMixin):
             self.message_user(request, str(e), level=messages.ERROR)
             return
 
-        if errors := reduce(add, (t["errors"] for t in totals.values() if t)):
-            self.message_user(request, " | ".join(errors), level=messages.ERROR)
-        else:
-            summary = " | ".join(
-                f"{t}: {s['add']} created - {s['upd']} updated" if s else "" for t, s in totals.items()
-            )
-            self.message_user(request, summary, level=messages.SUCCESS)
+        summary = " | ".join(
+            f"{t}: {s['add']} created - {s['upd']} updated - {s['skip']} skipped" for t, s in totals.items()
+        )
+        self.message_user(request, summary, level=messages.SUCCESS)
 
 
 TARGET_TO_HANDLER_PATH_MAPPING: Final[Mapping[Target, str]] = {
