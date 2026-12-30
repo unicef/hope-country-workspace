@@ -1806,7 +1806,7 @@ requires-dist = [
     { name = "sentry-sdk", specifier = ">=2.7.1" },
     { name = "social-auth-app-django" },
     { name = "torch", specifier = ">=2.7.1" },
-    { name = "unicef-security", specifier = ">=1.13" },
+    { name = "unicef-security", specifier = ">=1.14" },
 ]
 
 [package.metadata.requires-dev]
@@ -4852,7 +4852,7 @@ wheels = [
 
 [[package]]
 name = "unicef-security"
-version = "1.13.0"
+version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "celery" },
@@ -4866,9 +4866,9 @@ dependencies = [
     { name = "requests" },
     { name = "social-auth-app-django" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7a/8b/e85afc01fcea40cc8969071f97ccfd9e07bbba9df9f4bc04f67a8d511da7/unicef_security-1.13.0.tar.gz", hash = "sha256:b3055435ce4361c1eff4a4e338151ca3b2f27125d4e5bee55b0de23e99d12450", size = 14660, upload-time = "2026-12-28T04:51:25.781Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/c9/10c6cfa9b8c7b5f07473e77e40219545b66c1b6f4a3849414dad73740ad3/unicef_security-1.14.0.tar.gz", hash = "sha256:e5e8b99058e4e3f5561a1eb78eae7a6529e108a44008e02760b09c8723871a04", size = 14829, upload-time = "2026-12-30T13:01:02.299Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/f1/8a10127f1b3755bcb06f4ba0993850aad0f1c03efe85a46968aceb34c982/unicef_security-1.13.0-py2.py3-none-any.whl", hash = "sha256:f221a0ad5f5eece862bef276bde7a1decbbc3233e6d38edbe30ed81b0b5943b7", size = 23662, upload-time = "2026-12-28T04:51:24.633Z" },
+    { url = "https://files.pythonhosted.org/packages/37/97/ffa68b1ef1cc60347b8b7e47047ac25e04f1e16de466b303e5728ef02509/unicef_security-1.14.0-py2.py3-none-any.whl", hash = "sha256:f78ad5b7cb33f346057ac7753a023a876d4642ae1399e3d8f3b7547e0dcf7a58", size = 23867, upload-time = "2026-12-30T13:01:01.159Z" },
 ]
 
 [[package]]

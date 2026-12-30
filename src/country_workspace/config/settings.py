@@ -92,6 +92,7 @@ MIDDLEWARE = (
 
 AUTHENTICATION_BACKENDS = (
     "social_core.backends.azuread_tenant.AzureADTenantOAuth2",
+    "unicef_security.backends.PermissionsBackend",
     "country_workspace.workspaces.backend.TenantBackend",
     *env("EXTRA_AUTHENTICATION_BACKENDS"),
 )
