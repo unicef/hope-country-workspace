@@ -185,6 +185,8 @@ On the Fieldset change page, use:
 - **Test** to open a generated form with all fields from this Fieldset and validate sample input before using the Fieldset in a [DataChecker](#datachecker);
 - **Detect changes** to compare the Fieldset with its Content Type, when Content Type is configured.
 
+When the Fieldset contains admin area fields (**Geo Location Lvl 1** to **Lvl 4**), **Test** shows an **Office** selector. Admin area codes are checked against the areas of that Office, which is preselected from the Office chosen in the Workspace. Choosing another Office here applies only to this check and does not change the Workspace selection.
+
 #### Fields
 
 Use **Fields** to manage [Flex Fields](#flex-field) inside the Fieldset.
@@ -343,6 +345,8 @@ On the DataChecker change page, use:
 - **Validate** to upload a sample import file and check how its rows are validated;
 - **Create XLS importer** to download an XLSX import template generated from the DataChecker fields;
 - **Test** to open a generated form with all fields from this DataChecker and validate sample input.
+
+When the DataChecker contains admin area fields (**Geo Location Lvl 1** to **Lvl 4**), **Validate** and **Test** show an **Office** selector. Admin area codes are checked against the areas of that Office, which is preselected from the Office chosen in the Workspace. Choosing another Office here applies only to this check and does not change the Workspace selection.
 
 ## Required HOPE Core fields
 

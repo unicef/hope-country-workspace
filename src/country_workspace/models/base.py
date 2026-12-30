@@ -9,6 +9,8 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from country_workspace.cache.manager import cache_manager
+from country_workspace.context import area_choices_ctx
+from country_workspace.state import state
 from country_workspace.utils.flex_fields import get_obj_checksum
 
 if TYPE_CHECKING:
@@ -130,8 +132,12 @@ class Validable(Cachable, models.Model):
 
     def validate_with_checker(self) -> bool:
         update_fields = []
-        errors = self.checker.validate([self.flex_fields])
-        cleaned = self.checker.form.cleaned_data
+        # Validate against the record's own Office/Program, whatever the caller has selected:
+        # admin area choices are built from `state.tenant` when the checker form is created.
+        program = self.batch.program
+        with area_choices_ctx(reuse=True), state.set(tenant=program.country_office, program=program):
+            errors = self.checker.validate([self.flex_fields])
+            cleaned = self.checker.form.cleaned_data
         new_errors = next(iter((errors or {}).values()), {})
 
         if new_errors != (self.errors or {}):

@@ -1,0 +1,14 @@
+{% comment %}
+    Office used for admin area choices (Geo Location Lvl 1-4). Applied only to this action;
+    the Workspace Office selection is not changed.
+{% endcomment %}
+{% if office_form %}
+    <form method="get" id="office-form">
+        {{ office_form.tenant.errors }}
+        {{ office_form.tenant.label_tag }} {{ office_form.tenant }}
+        <input type="submit" value="Use office" />
+        <p class="help">
+            Admin area fields are validated against this Office.
+        </p>
+    </form>
+{% endif %}

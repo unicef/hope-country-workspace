@@ -1,0 +1,3 @@
+{% if office_form %}
+    <input type="hidden" name="{{ office_form.tenant.html_name }}" value="{{ office_form.tenant.value|default_if_none:'' }}" />
+{% endif %}
