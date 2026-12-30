@@ -57,7 +57,8 @@ class CountryJobAdmin(
 
     def get_form(self, request: "HttpRequest", obj: "CountryAsyncJob | None" = None, **kwargs: Any) -> Any:
         form = super().get_form(request, obj, **kwargs)
-        form.base_fields["description"].widget.attrs["style"] = "width: 800px;"
+        if "description" in form.base_fields:
+            form.base_fields["description"].widget.attrs["style"] = "width: 800px;"
         return form
 
     def has_add_permission(self, request: "HttpRequest") -> bool:

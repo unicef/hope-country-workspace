@@ -6,7 +6,7 @@ from pytest_mock import MockerFixture
 
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
 from country_workspace.workspaces.admin import _import_data as import_data_mod
-from country_workspace.workspaces.admin import program as program_admin_mod
+from country_workspace.workspaces.admin.program import admin as program_admin_mod
 from country_workspace.workspaces.admin._import_data import KOBO_IMPORT_JOB_DESCRIPTION
 
 pytestmark = pytest.mark.django_db
@@ -225,6 +225,7 @@ def test_set_defaults_post(program_admin, mock_request, mocker: MockerFixture, i
     program = program_admin._program
     mock_request.method = "POST"
     data = QueryDict("", mutable=True)
+    data["_program_version"] = str(program.version)
     data.setlist("fields", ["field1", "field3"])
     mock_request.POST = data
 

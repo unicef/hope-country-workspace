@@ -1,0 +1,15 @@
+{% extends "workspace/program/wizard/base.html" %}
+{% load i18n %}
+{% block step_content %}
+    <fieldset class="module aligned">
+        {% include "workspace/program/wizard/settings_rows.html" with fields=form.settings_fields %}
+        {% if form.checker_fields %}
+            <details id="data-checkers" class="my-4" {% if form.checkers_changed or form.errors %}open{% endif %}>
+                <summary class="cursor-pointer font-semibold">
+                    {% translate "DataCheckers" %}
+                </summary>
+                {% include "workspace/program/wizard/settings_rows.html" with fields=form.checker_fields %}
+            </details>
+        {% endif %}
+    </fieldset>
+{% endblock step_content %}

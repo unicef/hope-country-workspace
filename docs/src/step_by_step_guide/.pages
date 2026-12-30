@@ -1,6 +1,7 @@
 nav:
   - Overview: index.md
   - Getting started: getting_started.md
+  - Configure a Programme: configure_programme.md
   - Data import: data_import.md
   - Data preparation: data_preparation.md
   - Registration Data Push: rdp.md

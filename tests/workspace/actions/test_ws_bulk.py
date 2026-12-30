@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 import io
 from typing import TYPE_CHECKING, Any
 from unittest import mock
@@ -150,12 +150,12 @@ def test_create_bulk_update_template(household: "CountryHousehold", force_migrat
 def test_create_bulk_update_template_with_errors(program):
     CountryHouseholdFactory.create_batch(2, batch__program=program)
     CountryHouseholdFactory.create_batch(
-        3, batch__program=program, last_checked=(timezone.now() - datetime.timedelta(days=3)), errors={}
+        3, batch__program=program, last_checked=(timezone.now() - dt.timedelta(days=3)), errors={}
     )
     CountryHouseholdFactory.create_batch(
         4,
         batch__program=program,
-        last_checked=(timezone.now() - datetime.timedelta(days=4)),
+        last_checked=(timezone.now() - dt.timedelta(days=4)),
         errors={"cool_error": "cooler error text"},
     )
     selected_fields = stub.header_base + stub.header_add["ind"] + stub.header_last

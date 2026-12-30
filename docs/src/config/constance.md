@@ -25,6 +25,29 @@ All configuration variables are organized into logical sections for easy managem
 
     Default group to assign to any new user.
 
+### DataChecker Defaults
+
+Choose a [DataChecker](../data_validation/datachecker_configuration.md) by name
+for each record type. The selections apply to **all Offices**. Check that each
+template has the fields required for that record type before saving.
+
+| Setting | Used for | Built-in checker when left blank |
+| --- | --- | --- |
+| `DEFAULT_HOUSEHOLD_DATACHECKER_PK` | Households | HOPE Household core |
+| `DEFAULT_INDIVIDUAL_DATACHECKER_PK` | Members of households | HOPE Individual core |
+| `DEFAULT_PEOPLE_DATACHECKER_PK` | People without households | HOPE People core |
+
+[Programme sync](data_sync.md#step-1-sync-offices-beneficiary-groups-and-programmes)
+assigns these checkers to new Programmes. Changing a default leaves existing
+assignments in place. Users can choose the new default as a starting point
+in [Configure Programme](../step_by_step_guide/configure_programme.md).
+
+- **Blank** (`---------`, stored as `0`) looks up the built-in checker by name.
+  If it is missing, the new Programme has no checker for that record type.
+- **Missing DataChecker** means the selected checker was deleted. Sync cannot
+  assign it to a new Programme that needs it. Select a replacement or clear
+  the selection to use the built-in checker, save and retry sync.
+
 ### Cache
 
 - **`CACHE_TIMEOUT`** (integer, default: `86400`)

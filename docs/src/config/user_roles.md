@@ -105,7 +105,18 @@ Users need access to the page as well as permission to perform the action.
 
 - **`workspaces.change_countryprogram`** - Can change country program
 
-    Required for **Configure Columns**, **Configure Alien Fields to Ignore**, **Set Defaults** and **Update Dedup Settings**.
+    Required for [**Configure Programme**](../step_by_step_guide/configure_programme.md),
+    **Configure Columns**, **Configure Alien Fields to Ignore**, **Set Defaults** and **Update Dedup Settings**.
+    The wizard checks for an unexpired role that covers the selected Programme
+    or the whole Office, both when opening the wizard and when saving.
+
+### Mapping Importers in the wizard
+
+To see [Mapping Importers](../data_import/mapping_transformers.md#mapping-importers)
+on **Review & Save**, users need `country_workspace.view_mappingimporter`.
+To copy them to a new DataChecker, they also need `country_workspace.add_mappingimporter`.
+The wizard checks these permissions for the selected Office.
+Users can save the Programme without copying mappings.
 
 ### Beneficiary (Household/Individual) Permissions
 

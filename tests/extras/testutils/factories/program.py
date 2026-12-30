@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 
 import factory
 
@@ -29,7 +29,7 @@ class ProgramFactory(AutoRegisterModelFactory):
     hope_id = factory.Sequence(lambda n: f"program-{n}")
     name = factory.Sequence(lambda n: f"Program {n}")
     code = factory.Sequence(lambda n: f"{n:04d}")
-    start_date = datetime.date(2024, 1, 1)
+    start_date = dt.date(2024, 1, 1)
     household_checker = factory.SubFactory(DataCheckerFactory)
     individual_checker = factory.SubFactory(DataCheckerFactory)
     beneficiary_group = factory.SubFactory(BeneficiaryGroupFactory)

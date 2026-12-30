@@ -1,6 +1,8 @@
+from contextlib import suppress
 from unittest.mock import patch
 
 import pytest
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from hope_flex_fields.models import DataChecker
 from hope_flex_fields.models import DataCheckerFieldset
@@ -19,6 +21,7 @@ from country_workspace.signals import (
     _process_datachecker_change,
     collect_invalidations,
     invalidate_entities_on_datachecker_change,
+    invalidate_program,
 )
 from country_workspace.validators.registry import NoopValidator
 from tests.extras.testutils.factories import (
@@ -325,6 +328,25 @@ def test_no_invalidation_on_other_field_change(program, households_with_errors):
         assert hh.errors == {"x": "1"}
 
 
+@pytest.mark.parametrize("field", ["individual_checker", "individual_checker_id"])
+def test_partial_save_only_invalidates_for_saved_changes(program, checked_household, field):
+    program.individual_checker = DataCheckerFactory()
+    program.save(update_fields=["household_checker"])
+    checked_household.refresh_from_db()
+    assert checked_household.last_checked == CHECKED
+
+    program.save(update_fields=[field])
+    checked_household.refresh_from_db()
+    assert checked_household.last_checked is None
+
+
+def test_columns_skip_validation_lookup(program, django_assert_num_queries):
+    with django_assert_num_queries(0):
+        invalidate_entities_on_datachecker_change(
+            sender=type(program), instance=program, update_fields=frozenset({"individual_columns", "version"})
+        )
+
+
 @pytest.fixture
 def synclog_for_refresh():
     from country_workspace.models import SyncLog
@@ -363,6 +385,27 @@ def test_collect_invalidations_empty():
         with collect_invalidations():
             pass
         mock_process.assert_not_called()
+
+
+def test_collect_invalidations_flushes_after_caught_exception(hh_flexfield, checked_household):
+    with transaction.atomic(), suppress(ValueError), collect_invalidations():
+        hh_flexfield.attrs = {"label": "Updated"}
+        hh_flexfield.save(update_fields=["attrs"])
+        raise ValueError("Invalid lookup")
+
+    checked_household.refresh_from_db()
+    assert checked_household.last_checked is None
+
+
+def test_collect_invalidations_skips_broken_transaction_and_clears_state(program, checked_household):
+    with transaction.atomic(), collect_invalidations():
+        invalidate_program(program)
+        with pytest.raises(IntegrityError):
+            DataChecker.objects.create(name=program.household_checker.name)
+
+    invalidate_program(program)
+    checked_household.refresh_from_db()
+    assert checked_household.last_checked is None
 
 
 def test_synclog_refresh_skips_save_when_attrs_unchanged(synclog_for_refresh):
@@ -437,6 +480,11 @@ def test_collect_invalidations_deduplicates_multiple_signal_sources(program, hh_
         with collect_invalidations():
             hh_flexfield.attrs = {"label": "New"}
             hh_flexfield.save(update_fields=["attrs"])
+
+            with collect_invalidations():
+                program.beneficiary_validator = fqn(FullHouseholdValidator)
+                program.save(update_fields=["beneficiary_validator"])
+            mock_process.assert_not_called()
 
             fs.description = "Updated"
             fs.save(update_fields=["description"])

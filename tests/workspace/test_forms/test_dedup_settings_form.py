@@ -1,6 +1,6 @@
 from django import forms
 
-from country_workspace.workspaces.admin.forms import DedupSettingsForm
+from country_workspace.workspaces.admin.program.forms import DedupSettingsForm
 
 
 def test_dedup_settings_form_init() -> None:

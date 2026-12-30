@@ -1,0 +1,44 @@
+{% load i18n %}
+<div class="my-4">
+    <h3 class="type-label">
+        {% translate "Mapping Importers" %}
+    </h3>
+    {% if section.can_copy %}
+        <p class="helptext">
+            {% translate "Select mappings to copy to the new DataChecker. Only selected mappings will be available for import and reprocessing." %}
+        </p>
+    {% endif %}
+    {% for key, mapping, missing in section.mappings %}
+        <div class="flex items-start gap-3 my-2 text-sm">
+            {% if section.can_copy %}
+                <label>
+                    <input type="checkbox" name="copy" value="{{ key }}" {% if key in copies %}checked{% endif %} />
+                    <span class="sr-only">{% blocktranslate with name=mapping.name %}Copy {{ name }}{% endblocktranslate %}</span>
+                </label>
+            {% endif %}
+            <div class="min-w-0 flex-1">
+                <details>
+                    <summary class="cursor-pointer type-value">
+                        <strong>{{ mapping.name }}</strong>
+                        {% if section.change.current and section.change.current != section.change.checker %}
+                            {% if mapping.data_checker_id == section.change.current.pk %}
+                                · {{ section.change.current.name }}
+                            {% else %}
+                                · {{ section.change.checker.name }}
+                            {% endif %}
+                        {% endif %}
+                        {% if mapping.description %}
+                            · {{ mapping.description }}
+                        {% endif %}
+                    </summary>
+                    <pre class="whitespace-pre-wrap break-words">{{ mapping.rules }}</pre>
+                </details>
+                {% for rule in missing %}
+                    <p class="wizard-warning">
+                        {% translate "Target field removed" %} · <code>{{ rule }}</code>
+                    </p>
+                {% endfor %}
+            </div>
+        </div>
+    {% endfor %}
+</div>

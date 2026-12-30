@@ -1,19 +1,38 @@
 # DataChecker configuration
 
-DataChecker configuration is used to validate beneficiary data in CW.
+A DataChecker defines the fields and validation rules for one record type in Country Workspace.
 
 ## DataChecker context
 
-A DataChecker defines the fields and validation rules for a record.
-In the [Program validation settings](../program.md#validation-configuration),
-select **Household checker** and **Individual checker** for a household-based Program.
-For a people-only Program, select **Individual checker**.
+A household-based Programme uses a **Household checker** and an **Individual checker**.
+A people-only Programme uses the **Individual checker** for People.
 
 DataChecker fields must fully match the beneficiary data structure expected by HOPE Core. HOPE Core is the source of truth for field names, required fields, field types, and validation expectations.
 
+## Programme-specific DataCheckers
+
+Use [**Configure Programme**](../step_by_step_guide/configure_programme.md)
+to adapt fields for one Programme. On **Review & Save**, check the action
+for each record type, even if you skipped its step.
+
+- **Create and assign** makes a copy for this Programme. The wizard copies
+  built-in checkers, [configured defaults](../config/constance.md#datachecker-defaults)
+  and checkers shared with another Programme or record type. This also happens
+  when you start from a different checker. The original stays available.
+- **Update** changes a checker used only by this Programme and record type.
+  The wizard can update it in place if it is neither built-in nor a configured default.
+
+A copy can still use the original Fieldsets. When you edit a field in a shared
+Fieldset, the wizard copies that Fieldset before applying the edit.
+Changes made directly to a shared Fieldset in Staff Administration can affect
+every checker that uses it.
+
+If you need existing [Mapping Importers](../data_import/mapping_transformers.md#mapping-importers)
+for a new checker, select them on **Review & Save** before saving.
+
 ## Where to find it
 
-DataChecker configuration is managed in the Django admin under **Home › Flex Fields**.
+To manage reusable definitions and Fieldsets, open **Home › Flex Fields** in Staff Administration.
 
 This section contains:
 
@@ -256,6 +275,27 @@ To create a new Flex Field:
 On the Flex Field change page, use **Test** to open a simple form and check how the field behaves with real input.
 
 Do not change **Name** after data has already been imported unless the same change is also expected by HOPE Core.
+
+#### Configuring choices for a new field
+
+If the wizard reports missing choices, save the Programme first. For a field that gets its choices from HOPE, [sync the field lookups](../config/data_sync.md#step-3-sync-flex-fields-lookups).
+
+For a custom field such as `school_type`, set the choices on the **Flex Field**. This keeps the shared Field Definition unchanged.
+
+1. In **Staff Administration**, open **Home › Flex Fields › Flex Fields** and search for the field name shown on **Review & Save**.
+2. Open the row for the custom Fieldset used by your Programme's DataChecker.
+3. Under **Overrides › Attrs**, add `choices` to the existing JSON object. Keep the other attributes, including `label` and `required`.
+4. Click **Save and continue editing**, then **Test** to check the available options.
+
+For example, this field accepts the codes `public` and `private` during import and displays **Public** and **Private** in forms.
+
+```json
+{
+  "label": "School type",
+  "required": true,
+  "choices": [["public", "Public"], ["private", "Private"]]
+}
+```
 
 ### DataChecker
 

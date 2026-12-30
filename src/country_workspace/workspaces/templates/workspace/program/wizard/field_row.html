@@ -1,0 +1,17 @@
+<td class="text-gray-500">
+    {{ field_type }}
+</td>
+<td>
+    {% if controls.label %}
+        {% include controls.label.template_name with widget=controls.label %}
+    {% else %}
+        {{ label }}
+    {% endif %}
+</td>
+<td class="text-center">
+    {% if controls.required %}
+        {% include controls.required.template_name with widget=controls.required %}
+    {% else %}
+        {{ required|yesno }}
+    {% endif %}
+</td>

@@ -79,6 +79,8 @@ Alternatively, pictures can be added after the workbook has been imported by usi
 
 Some beneficiary data is represented by repeating groups of related fields. For example, the **HOPE Document** and **HOPE Account** Fieldsets allow several documents or accounts to be imported for the same Individual.
 
+See how to [configure a national ID](../../step_by_step_guide/configure_programme.md#documents-and-accounts) and [fill in the Excel columns](../../step_by_step_guide/data_import.md#national-ids-in-excel).
+
 Workbook columns must produce the field names expected by the Program's Individual DataChecker after any Mapping Importer is applied, including the configured Fieldset prefixes. See **[Fieldsets](../../data_validation/datachecker_configuration.md#fieldset)** and **[Prefixes](../../data_validation/datachecker_configuration.md#prefixes)** for details.
 
 Workbook columns can also use the HOPE Core account naming convention, such as `account__mobile__number` or `account__bank__financial_institution_pk`. Country Workspace automatically converts these `account__{type}__{field}` columns into the fields expected by the **HOPE Account** Fieldset (e.g. `mobile_number`), without requiring a Mapping Importer or Program default field. See **[Repeating fieldsets](kobo.md#repeating-fieldsets)** for details.

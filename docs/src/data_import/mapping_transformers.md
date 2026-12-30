@@ -45,6 +45,19 @@ A Mapping Importer belongs to one Office and one DataChecker.
 
 When configuring it in the Analyst / Collector Workspace, the Office is taken from the selected working context. Only DataCheckers used by enabled Programs in that Office are available.
 
+### Keep mappings when changing DataCheckers
+
+When [Configure Programme](../step_by_step_guide/configure_programme.md#review-and-save)
+creates a DataChecker, **Review & Save** lists available mappings in the same
+Office for the current checker and the chosen template. Expand each mapping to
+inspect its rules. Select the mappings you need for future imports or Batch
+reprocessing. The originals stay with their original checkers.
+
+**Target field removed** means a rule refers to a field being removed.
+Copying preserves the rule as written. Check the target and update the mapping
+in **Mappings** before using it. If **Create and assign** lists mappings
+without checkboxes, check your [mapping permissions](../config/user_roles.md#mapping-importers-in-the-wizard).
+
 ### Write mapping rules
 
 Enter one rule per line using this format:

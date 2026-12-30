@@ -8,7 +8,7 @@ from pytest_mock import MockerFixture
 
 from country_workspace.rdp.policy import ActionCheck
 from country_workspace.state import state
-from country_workspace.workspaces.admin import program as program_admin_mod
+from country_workspace.workspaces.admin.program import admin as program_admin_mod
 from country_workspace.workspaces.admin.program import CountryProgramAdmin
 from country_workspace.workspaces.models import CountryProgram
 

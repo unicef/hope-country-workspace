@@ -15,11 +15,11 @@ from country_workspace.models import Batch, Household, Individual
 from country_workspace.utils.import_flow import records
 from country_workspace.utils.import_flow.records import (
     _normalize_source,
-    _split_ignored_fields,
     build_import_processor,
     get_ignored_fields,
     import_processor_context,
     process_import_record,
+    split_ignored_fields,
     validate_import_files,
 )
 
@@ -55,7 +55,7 @@ def test_normalize_source(source: Batch.BatchSource | str | None, expected: str 
     ],
 )
 def test_split_ignored_fields(value: str | None, expected: set[str]) -> None:
-    assert _split_ignored_fields(value) == expected
+    assert split_ignored_fields(value) == expected
 
 
 def test_get_ignored_fields_uses_program_fields(mocker: MockerFixture) -> None:

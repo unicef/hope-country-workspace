@@ -1,12 +1,16 @@
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import sentry_sdk
 from django.apps import apps
 from django.db import models
 from django.utils.module_loading import import_string
 from django_celery_boost.models import CeleryTaskModel
+from django_celery_results.models import TaskResult
 
 from country_workspace.storages import MEDIA_STORAGE
+
+if TYPE_CHECKING:
+    from .program import Program
 
 
 class GracefulJobCancellationError(Exception):
@@ -100,3 +104,14 @@ class AsyncJob(CeleryTaskModel, models.Model):
             if sid:
                 self.sentry_id = sid
                 self.save(update_fields=["sentry_id"])
+
+
+def pending_jobs(program: "Program") -> models.QuerySet[AsyncJob]:
+    """Include queued jobs whose current run has no TaskResult yet."""
+    status = TaskResult.objects.filter(task_id=models.OuterRef("curr_async_result_id")).values("status")[:1]
+    active = AsyncJob.ACTIVE_STATUSES - {AsyncJob.QUEUED}
+    return (
+        AsyncJob.objects.filter(program=program, curr_async_result_id__isnull=False)
+        .alias(celery_status=models.Subquery(status))
+        .filter(models.Q(celery_status__in=active) | models.Q(celery_status__isnull=True))
+    )
