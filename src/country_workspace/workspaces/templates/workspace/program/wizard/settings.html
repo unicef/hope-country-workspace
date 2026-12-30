@@ -8,6 +8,9 @@
                 <summary class="cursor-pointer font-semibold">
                     {% translate "DataCheckers" %}
                 </summary>
+                <p class="helptext max-w-prose">
+                    {{ help_texts.data_checkers }}
+                </p>
                 {% include "workspace/program/wizard/settings_rows.html" with fields=form.checker_fields %}
             </details>
         {% endif %}

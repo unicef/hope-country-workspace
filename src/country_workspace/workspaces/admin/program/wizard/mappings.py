@@ -11,7 +11,7 @@ from country_workspace.utils.import_flow.account_columns import expand_account_c
 from country_workspace.utils.json import json_checksum
 
 from ..policy import has_active_role
-from .draft import SCOPES
+from .constants import SCOPES
 
 if TYPE_CHECKING:
     from country_workspace.models import Program, User

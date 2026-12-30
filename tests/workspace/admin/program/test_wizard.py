@@ -7,6 +7,7 @@ from django.contrib.messages.storage.fallback import FallbackStorage
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 from hope_flex_fields.fields import IdentityField
+from strategy_field.utils import fqn
 from testutils.factories import (
     CountryProgramFactory,
     DataCheckerFactory,
@@ -17,6 +18,10 @@ from testutils.factories import (
 )
 
 from country_workspace.contrib.hope import constants
+from country_workspace.contrib.hope.account_attachments import AccountAttachmentsField
+from country_workspace.contrib.hope.beneficiary_reference import BeneficiaryReferenceModelChoiceField
+from country_workspace.contrib.hope.validators import FullHouseholdValidator
+from country_workspace.validators.registry import NoopValidator
 from country_workspace.workspaces.admin.program.wizard import wizard_step
 from country_workspace.workspaces.admin.program.wizard.save import prepare_review
 
@@ -76,6 +81,8 @@ def test_step_titles_and_navigation(wizard_page, social):
         heading = page.select_one(".page-title-row h2").get_text(" ", strip=True)
         assert " ".join(heading.split()) == f"{title} · Step {number} of {len(steps)}"
         assert [b["value"] for b in page.select("#programme-setup .submit-row button")] == actions
+        if step in {"household", "individual"}:
+            assert f"in the {title} list" in page.select_one("#help-columns").text
         if not step:
             form = page.select_one("#programme-setup")
             assert "Household Programme" not in form.text
@@ -83,11 +90,27 @@ def test_step_titles_and_navigation(wizard_page, social):
             checkers = form.select_one("details#data-checkers")
             assert checkers.summary.get_text(strip=True) == "DataCheckers"
             assert not checkers.has_attr("open")
+            assert bool(form.select_one("select[name=beneficiary_validator]")) is not social
+            assert bool(form.select_one("#help-beneficiary_validator[popover]")) is not social
+            assert form.select_one("#help-alien_validation_enabled[popover]")
             assert ("School DataChecker" in checkers.text) is not social
             assert "Student DataChecker" in checkers.text
             data = _data(form)
             del data["alien_validation_enabled"]
             assert wizard_page(program, data | {"action": "review"}).url == "/?step=review"
+
+
+@pytest.mark.parametrize("validator", [None, fqn(FullHouseholdValidator)])
+def test_people_ignore_posted_household_validator(wizard_page, session, validator):
+    program = CountryProgramFactory(is_social_worker_program=True, beneficiary_validator=validator)
+    page = _form(wizard_page(program))
+    assert not page.select_one("[name=beneficiary_validator]")
+    data = _data(page) | {"action": "review", "beneficiary_validator": fqn(NoopValidator)}
+    del data["alien_validation_enabled"]
+    assert wizard_page(program, data).url == "/?step=review"
+    draft = session[f"programme_setup:{program.pk}"]
+    assert draft["settings"] == {"alien_validation_enabled": False}
+    assert "beneficiary_validator" not in prepare_review(program, draft).settings
 
 
 @pytest.mark.parametrize(("social", "step"), [(False, "household"), (True, "individual")])
@@ -601,13 +624,19 @@ def test_inline_defaults_keep_table_edits_and_apply_one_typed_value_at_a_time(wi
         assert step["fields"]["count"]["label"] == "Count"
         assert name not in step.get("set_defaults", {})
         editor = _form(wizard_page(program, url=url))
+        assert not editor.select_one("#defaults [name=action]")
         assert editor.select_one(f"#fields[open] #default-{name} [name=default-{name}]")
         assert len(editor.select("[name^=default-]")) == 1
         values = _data(editor) | data | {"action": "apply_defaults", f"default-{name}": value}
         page = _form(wizard_page(program, url=wizard_page(program, values, url=url).url))
         assert page.select_one(f'#fields[open] #field-{name} [value="clear_default:{name}"]')
-    assert [item.text.strip() for item in page.select("#defaults dd")] == ["· No", "· 0", "· 2026-12-01"]
-    assert not page.select_one("#defaults button, #defaults input")
+    assert [" ".join(item.stripped_strings) for item in page.select("#defaults dd")] == ["· No", "· 0", "· 2026-12-01"]
+    assert page.select_one("#help-default-summary[popover]")
+    assert [button["value"] for button in page.select("#defaults button[name=action]")] == [
+        "edit_default:active",
+        "edit_default:count",
+        "edit_default:date",
+    ]
     saved = session[key]["beneficiaries"]["individual"]["set_defaults"]
     assert saved["active"] is False
     assert saved["count"] == 0
@@ -625,7 +654,7 @@ def test_default_actions_only_accept_available_fields(wizard_page, session):
         individual_checker=checker, system_fields={"default_fields": {"individual": {"items": 0, "uid": "legacy"}}}
     )
     page = _form(wizard_page(program, step="individual"))
-    assert page.select_one('[value="edit_default:items"]')
+    assert page.select_one('#defaults button[value="edit_default:items"][aria-label]')
     assert "legacy" in page.select_one("#defaults").text
     assert page.select_one('#field-uid [value="clear_default:uid"]')
     assert not page.select_one('[value="edit_default:uid"]')
@@ -726,6 +755,7 @@ def test_missing_choice_stays_visible_and_invalid_until_cleared(wizard_page, ses
 
 def test_fields_show_only_main_rows_and_open_on_error(wizard_page):
     checker = DataCheckerFactory(fields=[("email", forms.CharField)])
+    type_name = checker.fieldsets.get().fields.get().definition.name
     member = DataCheckerFieldsetFactory(checker=checker, fieldset__name=constants.DOCUMENT_FIELDSET_NAME, prefix="id_")
     FlexFieldFactory(fieldset=member.fieldset, name="number", definition__field_type=forms.CharField)
     program = CountryProgramFactory(individual_checker=checker)
@@ -733,8 +763,12 @@ def test_fields_show_only_main_rows_and_open_on_error(wizard_page):
     fields = page.select_one("#fields")
     assert not fields.has_attr("open")
     assert fields.summary.text.strip() == "Fields (1)"
+    for target in ("help-columns", "help-default-fields", "help-default-documents1"):
+        assert page.select_one(f'button[type=button][popovertarget="{target}"]')
+        (help_text,) = page.select(f"#{target}[popover]")
+        assert help_text.get_text(strip=True)
     assert fields.select_one("details#add-field:not([open])")
-    assert [th.text.strip() for th in fields.select("thead th")] == [
+    assert [th.find(string=True, recursive=False).strip() for th in fields.select("thead th")] == [
         "Field Name",
         "Type",
         "Label",
@@ -750,12 +784,30 @@ def test_fields_show_only_main_rows_and_open_on_error(wizard_page):
     ]
     assert not fields.select_one("[name=columns], [name$=_show]")
     row = fields.select_one("#field-email")
-    assert row.td.text.strip() == "CharField"
+    assert row.td.text.strip() == type_name
     assert row.select_one("td:nth-of-type(2) [name=flex_fields__email_label]")
     data = _data(page) | {"scope": "individual", "columns": ["id"], "action": "review", "flex_fields__email_label": ""}
     invalid = _form(wizard_page(program, data, "individual"))
     assert invalid.select_one("#fields[open] #field-email .errorlist")
     assert invalid.text.count("Please correct the errors below.") == 1
+
+
+def test_add_field_excludes_specialised_definitions(wizard_page, session):
+    program = CountryProgramFactory()
+    allowed = FieldDefinitionFactory(field_type=IdentityField)
+    excluded = [
+        FieldDefinitionFactory(field_type=AccountAttachmentsField),
+        FieldDefinitionFactory(field_type=BeneficiaryReferenceModelChoiceField),
+    ]
+    page = _form(wizard_page(program, step="individual"))
+    select = page.select_one('select.django-select2[name=add-definition][data-width="style"]')
+    assert select.select_one(f'option[value="{allowed.pk}"]').text == allowed.name
+    data = _data(page) | {"action": "add_field", "scope": "individual", "add-name": "custom", "add-label": "Custom"}
+    for definition in excluded:
+        assert not select.select_one(f'option[value="{definition.pk}"]')
+        invalid = _form(wizard_page(program, data | {"add-definition": definition.pk}, "individual"))
+        assert invalid.select_one("#add-field[open] .errorlist")
+        assert not session[f"programme_setup:{program.pk}"]["beneficiaries"]
 
 
 def test_add_field_keeps_table_edits_and_ignores_posted_target(wizard_page, session):
@@ -786,6 +838,7 @@ def test_add_field_keeps_table_edits_and_ignores_posted_target(wizard_page, sess
     assert page.select_one("[name=flex_fields__local_age_required][checked]")
     assert page.select_one("[name=columns][value=flex_fields__local_age]:not([checked])")
     assert page.select_one('#field-local_age [value="edit_default:local_age"]')
+    assert page.select_one("#field-local_age td").text.strip() == definition.name
     draft = session[f"programme_setup:{program.pk}"]
     step = draft["beneficiaries"]["individual"]
     assert step["fields"]["email"]["label"] == "Contact"
@@ -899,34 +952,74 @@ def test_add_and_discard_group(wizard_page, session, group, template, types, soc
     key = f"programme_setup:{program.pk}"
     page = _form(wizard_page(program, step="individual"))
     section = page.select_one(f"#{group}")
-    assert [item["value"] for item in section.select("datalist option")] == [f"{t}_" for t in types]
-    assert fieldset.validation in section.text
+    assert [item["value"] for item in section.select("datalist option")] == list(types)
+    assert fieldset.validation not in section.text
+    assert "Show validation rules" not in section.text
+    example = "national_id" if group == "documents" else "bank"
+    assert section.select_one(f'[name="{group}-field_prefix"][required][placeholder="e.g. {example}"]')
+    assert ("Document type" if group == "documents" else "Account type") in section.text
     assert "not grouped" not in section.text
     assert page.select_one("button[type=submit]").has_attr("disabled")
     data = _data(page) | {"scope": "individual", "columns": ["name", "id"], "action": f"{group}:add"}
-    for prefix in ("bad_%s_%s", "x" * 31):
-        invalid = _form(wizard_page(program, data | {f"{group}-field_prefix": prefix}, "individual"))
+    for code in ("", "_", "%s_passport", "%S_passport", "bad_%s_%s", "x" * 30):
+        invalid = _form(wizard_page(program, data | {f"{group}-field_prefix": code}, "individual"))
         assert invalid.select_one(f"#{group}[open] .errorlist")
         assert invalid.text.count("Please correct the errors below.") == 1
         assert not session[key]["beneficiaries"]
 
-    for prefix in ("local", ""):
+    for code, prefix in (
+        (types[0], f"{types[0]}_"),
+        (f"{types[0]}_", f"{types[0]}_"),
+        ("local_ID", "local_id_"),
+        ("x" * 29, "x" * 29 + "_"),
+    ):
         data.update(version=session[key]["version"])
-        assert wizard_page(program, data | {f"{group}-field_prefix": prefix}, "individual").status_code == 302
+        assert wizard_page(program, data | {f"{group}-field_prefix": code}, "individual").status_code == 302
         page = _form(wizard_page(program, step="individual"))
         section = page.select_one(f"#{group}")
+        assert session[key]["beneficiaries"]["individual"]["added_fieldsets"] == [
+            {"fieldset_id": fieldset.pk, "prefix": prefix}
+        ]
+        assert not section.select_one(f'datalist option[value="{prefix[:-1]}"]')
         column = f"flex_fields__{prefix}number"
         assert len(page.select(f"[name=columns][value={column}]:not([checked])")) == 1
         assert not section.select_one("[name=columns]")
         assert section.select_one("details tbody th").text.strip() == f"{prefix}number"
         assert section.select_one(f'[value="edit_default:{prefix}number"]')
         assert "New" in section.text
-        assert ("not grouped" in section.text) == (not prefix)
         remove = page.select_one(f'#{group} button[value^="{group}:remove:new-"]')["value"]
         post = data | {"version": session[key]["version"], "action": remove, "columns": ["name", "id", column]}
         assert wizard_page(program, post, "individual").status_code == 302
         assert not session[key]["beneficiaries"]
         assert f"individual:fieldset:{fieldset.pk}" not in session[key]["checksums"]
+
+
+@pytest.mark.parametrize(
+    ("existing", "entered"),
+    [("national_id", "national_id"), ("national_id", "NATIONAL_ID_"), ("National_ID", "national_id")],
+)
+def test_group_type_suggestions_and_legacy_prefixes(wizard_page, existing, entered):
+    doc = FieldsetFactory(name=constants.DOCUMENT_FIELDSET_NAME, group="documents")
+    FlexFieldFactory(fieldset=doc, name="number", definition__field_type=forms.CharField)
+    member = DataCheckerFieldsetFactory(fieldset=doc, prefix=f"{existing}_")
+    for prefix in ("", "legacy_%s_id"):
+        DataCheckerFieldsetFactory(checker=member.checker, fieldset=doc, prefix=prefix)
+    program = CountryProgramFactory(individual_checker=member.checker)
+    page = _form(wizard_page(program, step="individual"))
+    assert page.select_one("#documents #field-number")
+    assert page.select_one("#documents #field-legacy_number_id")
+    assert page.select_one(f"#documents #field-{existing}_number")
+    assert "No prefix" in page.select_one("#documents").text
+    assert not page.select_one('#documents datalist option[value="national_id"]')
+    data = _data(page) | {"scope": "individual", "action": "documents:add", "documents-field_prefix": entered}
+    duplicate = _form(wizard_page(program, data, "individual"))
+    assert "already been added" in duplicate.select_one("#documents .errorlist").text
+    removed = wizard_page(program, data | {"action": f"documents:remove:{member.pk}"}, "individual")
+    page = _form(wizard_page(program, url=removed.url))
+    assert page.select_one("#documents del").get_text(strip=True) == existing
+    assert not page.select_one('#documents datalist option[value="national_id"]')
+    retry = _form(wizard_page(program, data | _data(page), "individual"))
+    assert "Undo" in retry.select_one("#documents .errorlist").text
 
 
 def test_deleted_group_template_requires_cancel(wizard_page, session):
@@ -971,7 +1064,7 @@ def test_remove_and_undo_document_preserve_the_other_prefix(wizard_page, session
     assert page.select_one("[name=columns][value=flex_fields__id_alt_number]")
     assert not page.select_one('#defaults, [value="edit_default:id_number"]')
     assert page.select_one('#documents [value="edit_default:id_alt_number"]')
-    assert page.select_one("#documents del").text == "id_"
+    assert page.select_one("#documents del").get_text(strip=True) == "id"
     assert "id_number" not in page.select_one("#documents").text
     assert prepare_review(program, session[key]).beneficiaries["individual"].clear_defaults == {"id_number"}
     data = _data(page) | {"scope": "individual", "columns": ["id"]}
@@ -982,9 +1075,10 @@ def test_remove_and_undo_document_preserve_the_other_prefix(wizard_page, session
     assert not prepare_review(program, session[key]).kinds
     restored = _form(wizard_page(program, step="individual"))
     assert "123" in restored.select_one("#defaults").text
-    assert restored.select_one('[value="edit_default:id_number"]')
+    edit = restored.select_one('#defaults button[value="edit_default:id_number"]')
     assert restored.select_one("[name=columns][value=flex_fields__id_number][checked]")
-    editor = _form(wizard_page(program, url="/?step=individual&default=id_number"))
+    data = _data(restored) | {"scope": "individual", "action": edit["value"]}
+    editor = _form(wizard_page(program, url=wizard_page(program, data, "individual").url))
     row = editor.select_one("#documents[open] details[open] #field-id_number")
     assert row.select_one("[name=default-id_number]")["value"] == "123"
     assert not editor.select_one("#fields[open], #documents details[open] #field-id_alt_number")

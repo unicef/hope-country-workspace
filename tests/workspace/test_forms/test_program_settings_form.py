@@ -25,8 +25,8 @@ def _initial(program, draft):
     return {field.name: field.value() for field in form}
 
 
-@pytest.mark.parametrize(("social", "validator"), [(False, FullHouseholdValidator), (True, NoopValidator)])
-def test_unassigned_settings_reach_save_only_after_review(social, validator):
+@pytest.mark.parametrize("social", [False, True])
+def test_unassigned_settings_reach_save_only_after_review(social):
     household = DataCheckerFactory(name=constants.HOUSEHOLD_CHECKER_NAME)
     individual = DataCheckerFactory(name=constants.INDIVIDUAL_CHECKER_NAME)
     people = DataCheckerFactory(name=constants.PEOPLE_CHECKER_NAME)
@@ -36,11 +36,11 @@ def test_unassigned_settings_reach_save_only_after_review(social, validator):
     draft = new_draft()
     data = _initial(program, draft)
     assert ("household_checker" in data) is not social
-    assert data["beneficiary_validator"] == fqn(validator)
+    assert ("beneficiary_validator" in data) is not social
     form = ProgramSettingsForm(data, program=program, draft=draft)
     assert form.is_valid(), form.errors
     assert not form.checker_fields
-    assert form.draft["settings"] == {"beneficiary_validator": fqn(validator)}
+    assert form.draft["settings"] == ({} if social else {"beneficiary_validator": fqn(FullHouseholdValidator)})
     assert not form.draft["beneficiaries"]
 
     draft = json.loads(json.dumps(form.draft))
@@ -54,11 +54,12 @@ def test_unassigned_settings_reach_save_only_after_review(social, validator):
     assert program.beneficiary_validator is None
     save_configuration(program, draft, draft["review"]["id"], can_change=lambda p: p.pk == program.pk)
     program.refresh_from_db()
-    assert isinstance(program.beneficiary_validator, validator)
     assert program.individual_checker.name == f"{program.unicef_id} {'People' if social else 'Individual'}"
     if social:
+        assert program.beneficiary_validator is None
         assert program.household_checker is None
     else:
+        assert isinstance(program.beneficiary_validator, FullHouseholdValidator)
         assert program.household_checker.name == f"{program.unicef_id} Household"
 
 

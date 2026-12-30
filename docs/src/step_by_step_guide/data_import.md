@@ -25,7 +25,7 @@ On the **Individuals** sheet, enter the ID details on the student's own row. Use
 
 Leave all `national_id_` cells blank for a student without an ID. If you have a scan, [embed the image](../data_import/sources/xlsx.md#embedded-images) in `national_id_image` or [import pictures](../data_import/picture_import.md) later.
 
-For a people-only Programme, the **People** sheet uses `pp_national_id_document_number` and `pp_national_id_country`. Keep `pp_` in the workbook. In the wizard, the prefix is still `national_id_`.
+For a people-only Programme, the **People** sheet uses `pp_national_id_document_number` and `pp_national_id_country`. Keep `pp_` in the workbook. In the wizard, use `national_id` as the **Document type**.
 
 ## 2. Configure and start the import
 

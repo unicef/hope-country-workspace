@@ -87,7 +87,8 @@ form label:has(> input[type="checkbox"]) {
     @apply mx-auto my-3 block;
   }
 
-  select {
+  select,
+  .select2-container {
     @apply w-64 max-w-full;
   }
 
@@ -116,6 +117,17 @@ form label:has(> input[type="checkbox"]) {
 
 #programme-setup :is(#fields, #alien-fields, .wizard-fields, .wizard-add-field) .errorlist {
   @apply errors my-1;
+}
+
+.wizard-help {
+  @apply w-80 max-w-[90vw] rounded border border-gray-200 bg-white p-3 text-left text-sm font-normal normal-case tracking-normal whitespace-normal text-ink shadow-md;
+
+  @supports (position-area: bottom) {
+    inset: auto;
+    margin: 4px;
+    position-area: bottom;
+    position-try-fallbacks: flip-block;
+  }
 }
 
 .wizard-warning {

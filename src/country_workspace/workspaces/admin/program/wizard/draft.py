@@ -10,10 +10,10 @@ from hope_flex_fields.models import DataChecker, DataCheckerFieldset, FieldDefin
 from hope_flex_fields.models.flexfield import _attrs_mapping  # type: ignore[import-untyped]
 from strategy_field.utils import fqn  # type: ignore[import-untyped]
 
-from country_workspace.models import Household, Individual
 from country_workspace.models.program import BeneficiaryScope
 from country_workspace.utils.json import json_checksum, stable_json
 
+from .constants import SCOPES
 from .labels import beneficiary_label
 
 if TYPE_CHECKING:
@@ -25,10 +25,6 @@ if TYPE_CHECKING:
 
 
 type Members = list[tuple[DataCheckerFieldset, list[FlexField]]]
-SCOPES: dict[BeneficiaryScope, type[Household] | type[Individual]] = {
-    BeneficiaryScope.HOUSEHOLD: Household,
-    BeneficiaryScope.INDIVIDUAL: Individual,
-}
 
 
 class SettingsEdit(TypedDict, total=False):

@@ -1,10 +1,15 @@
 {% load i18n %}
-{% if name == form.default_input.name %}
+{% if not summary and name == form.default_input.name %}
     {{ form.default_input.errors }}
     <label class="sr-only" for="{{ form.default_input.id_for_label }}">
         {% blocktranslate %}Default for {{ name }}{% endblocktranslate %}
     </label>
     {{ form.default_input }}
+    {% if grouped %}
+        <p class="helptext">
+            {{ help_texts.group_default }}
+        </p>
+    {% endif %}
     <button type="submit" name="action" value="apply_defaults" class="btn-text btn-small">
         {% translate "Apply" %}
     </button>
@@ -13,14 +18,19 @@
     </button>
 {% elif name in form.table.defaults %}
     {% if field.can_default and not form.editor %}
-        <button type="submit" name="action" value="edit_default:{{ name }}" class="font-medium text-[var(--link-fg)] hover:underline">
-            <span class="sr-only">{% blocktranslate %}Edit default for {{ name }}{% endblocktranslate %}</span>
-            {{ field.default_display }}
-        </button>
+        {% with value=field.default_display %}
+            <button type="submit"
+                    name="action"
+                    value="edit_default:{{ name }}"
+                    class="font-medium text-[var(--link-fg)] hover:underline"
+                    aria-label="{% blocktranslate %}Edit default for {{ name }} ({{ value }}){% endblocktranslate %}">
+                {{ value }}
+            </button>
+        {% endwith %}
     {% else %}
         {{ field.default_display }}
     {% endif %}
-    {% if not form.editor %}
+    {% if not summary and not form.editor %}
         <button type="submit" name="action" value="clear_default:{{ name }}" class="btn-text btn-small">
             {% translate "Clear" %}<span class="sr-only"> {{ name }}</span>
         </button>

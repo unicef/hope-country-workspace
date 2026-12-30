@@ -8,8 +8,9 @@ from hope_flex_fields.attributes.default import DefaultAttributeHandler  # type:
 from country_workspace.contrib.hope.constants import ACCOUNT_FIELDSET_NAME, DOCUMENT_FIELDSET_NAME
 from country_workspace.validators.registry import beneficiary_validator_registry
 
-from .draft import SCOPES, alien_fields, field_attributes
-from .labels import column_label, format_value
+from .constants import SCOPES
+from .draft import alien_fields, field_attributes
+from .labels import column_label, format_value, group_label
 from .mappings import can_access_mappings, mapping_checksum, review_mappings
 from .validation import supports_default
 
@@ -105,12 +106,6 @@ def _field_rows(change: "BeneficiaryChanges", defaults: dict[str, str]) -> dict[
     return rows
 
 
-def _checker_action(change: "BeneficiaryChanges") -> str:
-    if change.action == "copy":
-        return _("Create and assign")
-    return _("Update") if change.action == "update" else ""
-
-
 def _section(
     program: "Program", scope: "BeneficiaryScope", change: "BeneficiaryChanges", *, active: bool
 ) -> dict[str, Any]:
@@ -118,7 +113,6 @@ def _section(
     defaults, warnings = _defaults(change, program.get_default_fields_for(model))
     section: dict[str, Any] = {
         "change": change,
-        "checker_action": _checker_action(change),
         "removed_fields": sorted(change.removed_fields),
         "default_errors": sorted(change.default_errors.items()),
         "warnings": warnings,
@@ -155,8 +149,8 @@ def _section(
     for title, template in ((_("Documents"), DOCUMENT_FIELDSET_NAME), (_("Accounts"), ACCOUNT_FIELDSET_NAME)):
         groups = [item for item in change.fieldsets if item.member.fieldset.name == template]
         edits = _list_edits(
-            added=[item.member.prefix or _("No prefix") for item in groups if item.action == "reuse"],
-            removed=[item.member.prefix or _("No prefix") for item in groups if item.action == "remove"],
+            added=[group_label(item.member.prefix) for item in groups if item.action == "reuse"],
+            removed=[group_label(item.member.prefix) for item in groups if item.action == "remove"],
         )
         rows.append((title, edits))
     rows.extend(_field_rows(change, defaults).items())

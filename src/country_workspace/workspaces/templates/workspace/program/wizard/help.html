@@ -1,0 +1,8 @@
+{% load i18n %}
+<button type="button"
+        class="inline-flex size-6 items-center justify-center align-middle text-primary hover:bg-gray-100 rounded-full"
+        aria-label="{% blocktranslate %}About {{ label }}{% endblocktranslate %}"
+        popovertarget="help-{{ topic }}{% if scope %}-{{ scope }}{{ index }}{% endif %}">
+    <span aria-hidden="true" class="size-4 rounded-full border border-current text-xs font-bold leading-[14px] normal-case">i</span>
+</button>
+<span id="help-{{ topic }}{% if scope %}-{{ scope }}{{ index }}{% endif %}" popover class="wizard-help">{{ text }}</span>

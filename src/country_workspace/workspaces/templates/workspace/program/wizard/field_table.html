@@ -18,6 +18,7 @@
             {% endif %}
             <th scope="col">
                 {% translate "Default" %}
+                {% include "workspace/program/wizard/help.html" with topic="default" scope=group.prefix|default:"fields" index=forloop.counter text=help_texts.defaults label=_("Defaults") only %}
             </th>
         </tr>
     </thead>

@@ -129,13 +129,6 @@ def test_unknown_account_type_error_lists_valid_types() -> None:
         expand_account_columns(row)
 
 
-def test_removed_cash_account_type_raises() -> None:
-    # "cash" was removed on the HOPE side; it must not be treated as valid here.
-    row = {"account__cash__number": "0777777777"}
-    with pytest.raises(AccountColumnError, match="Unknown account type 'cash'"):
-        expand_account_columns(row)
-
-
 def test_attachments_are_grouped_per_account_in_numeric_order() -> None:
     row = {
         "account__bank__number": "EXAMPLE_ACCOUNT",

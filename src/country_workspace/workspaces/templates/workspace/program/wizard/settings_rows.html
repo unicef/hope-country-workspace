@@ -3,11 +3,16 @@
     <div class="form-row">
         <div class="flex-container">
             {{ field.label_tag }} {{ field }}
+            {% with text=help_texts|get_item:field.name %}
+                {% if text %}
+                    {% include "workspace/program/wizard/help.html" with topic=field.name text=text label=field.label only %}
+                {% endif %}
+            {% endwith %}
         </div>
         {% with confirmation=form.confirmations|get_item:field.name %}
             {% if confirmation %}
                 <div class="wizard-warning" role="alert">
-                    {% translate "Switching DataCheckers will discard the following unsaved changes." %}
+                    {% translate "Switching DataCheckers will discard only the following unsaved changes." %}
                     <strong class="block">{{ confirmation.categories|join:" · " }}</strong>
                     <div class="flex-container checkbox-row">
                         <label>

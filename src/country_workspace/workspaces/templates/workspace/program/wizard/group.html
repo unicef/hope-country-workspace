@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n workspace_collections %}
 <details id="{{ group.prefix }}"
          class="my-4"
          {% if form.focused_member and form.focused_member.fieldset == group.fieldset or group.removed or group == form.group or request.GET.group == group.prefix %}open{% endif %}>
@@ -11,7 +11,7 @@
                 <div class="form-row flex items-start gap-4">
                     <details class="min-w-0 flex-1" {% if form.focused_member == member %}open{% endif %}>
                         <summary class="cursor-pointer">
-                            <code>{{ member.prefix|default:_("No prefix") }}</code>
+                            <code>{{ group.type_codes|get_item:action }}</code>
                             {% if not member.pk %}
                                 {% translate "New" %}
                             {% endif %}
@@ -32,29 +32,24 @@
             {% endwith %}
         {% endfor %}
         {% if not form.editor %}
-            {% for action, item in group.removed.items %}
+            {% for action in group.removed %}
                 <div class="form-row">
-                    <del>{{ item.member.prefix|default:_("No prefix") }}</del>
+                    <del>{{ group.type_codes|get_item:action }}</del>
                     <button type="submit" name="action" value="{{ action }}" class="button secondary">
                         {% translate "Undo" %}
                     </button>
                 </div>
             {% endfor %}
         {% endif %}
-        {% if group.fieldset.has_validation_rules %}
-            <details>
-                <summary class="cursor-pointer">
-                    {% translate "Show validation rules" %}
-                </summary>
-                <pre class="whitespace-pre-wrap">{{ group.fieldset.validation }}</pre>
-            </details>
-        {% endif %}
         {% if not form.editor %}
+            <p class="helptext">
+                {{ help_texts|get_item:group.prefix }}
+            </p>
             <div class="wizard-add-field">
                 {{ group.as_div }}
                 <datalist id="{{ group.prefix }}-types">
                     {% for type in group.types %}
-                        <option value="{{ type }}_">
+                        <option value="{{ type }}">
                         </option>
                     {% endfor %}
                 </datalist>

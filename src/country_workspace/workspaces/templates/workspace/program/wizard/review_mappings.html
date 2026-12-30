@@ -2,10 +2,11 @@
 <div class="my-4">
     <h3 class="type-label">
         {% translate "Mapping Importers" %}
+        {% include "workspace/program/wizard/help.html" with topic="mappings" scope=step text=help_texts.mappings label=_("Mapping importers") only %}
     </h3>
     {% if section.can_copy %}
         <p class="helptext">
-            {% translate "Select mappings to copy to the new DataChecker. Only selected mappings will be available for import and reprocessing." %}
+            {{ help_texts.copy_mappings }}
         </p>
     {% endif %}
     {% for key, mapping, missing in section.mappings %}
@@ -33,11 +34,14 @@
                     </summary>
                     <pre class="whitespace-pre-wrap break-words">{{ mapping.rules }}</pre>
                 </details>
-                {% for rule in missing %}
+                {% if missing %}
                     <p class="wizard-warning">
-                        {% translate "Target field removed" %} · <code>{{ rule }}</code>
+                        {% translate "These rules target missing fields. Validation may discard the mapped values. Update the rules in Mappings before use." %}
+                        {% for rule in missing %}
+                            <code class="block break-words">{{ rule }}</code>
+                        {% endfor %}
                     </p>
-                {% endfor %}
+                {% endif %}
             </div>
         </div>
     {% endfor %}

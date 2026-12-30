@@ -10,7 +10,10 @@
     {{ form.columns.errors }}
     <div role="group" aria-labelledby="columns-title" class="wizard-columns">
         <div class="flex items-center gap-3">
-            <strong id="columns-title">{% translate "Columns" %}</strong>
+            <div>
+                <strong id="columns-title">{% translate "Columns" %}</strong>
+                {% include "workspace/program/wizard/help.html" with topic="columns" text=help_texts.columns label=_("Columns") only %}
+            </div>
             <input type="checkbox"
                    id="show-all-columns"
                    class="sr-only"
@@ -47,6 +50,7 @@
     {% if form.default_rows %}
         <div id="defaults" class="my-4">
             <strong>{% translate "Defaults" %} ({{ form.default_rows|length }})</strong>
+            {% include "workspace/program/wizard/help.html" with topic="default" scope="summary" text=help_texts.defaults label=_("Defaults") only %}
             <dl class="wizard-options mt-2 text-sm">
                 {% for row in form.default_rows %}
                     <div>
@@ -54,7 +58,8 @@
                             {{ row.label }}
                         </dt>
                         <dd class="inline font-medium">
-                            · {{ row.default_display }}
+                            ·
+                            {% include "workspace/program/wizard/default_cell.html" with name=row.label field=row summary=True %}
                         </dd>
                     </div>
                 {% endfor %}
@@ -71,11 +76,17 @@
             <summary class="cursor-pointer font-semibold">
                 {% translate "Fields" %} ({{ rows|length }})
             </summary>
+            <p class="helptext">
+                {{ help_texts.fields }}
+            </p>
             {% if form.add_field %}
                 <details id="add-field" class="my-2" {% if form.add_field.is_bound %}open{% endif %}>
                     <summary class="btn-text btn-small">
                         {% translate "Add field" %}
                     </summary>
+                    <p class="helptext">
+                        {{ help_texts.add_field }}
+                    </p>
                     <div class="wizard-add-field">
                         {{ form.add_field.as_div }}
                         <button type="submit" name="action" value="add_field" class="button">
@@ -105,6 +116,9 @@
             <summary id="alien-fields-title" class="cursor-pointer font-semibold">
                 {% translate "Alien Fields to Ignore" %} ({{ form.alien_fields.value|length }})
             </summary>
+            <p class="helptext">
+                {{ help_texts.alien_fields }}
+            </p>
             <div class="wizard-add-field">
                 <div>
                     {{ form.new_alien_field.errors }}
@@ -121,9 +135,6 @@
                     {{ field }}
                 {% endfor %}
             </div>
-            <p class="helptext">
-                {% translate "This programme ignores checked fields during import and Alien Field validation." %}
-            </p>
             {% for warning in warnings %}
                 <p class="wizard-warning">
                     {{ warning }}

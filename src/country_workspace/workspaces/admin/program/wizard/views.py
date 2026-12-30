@@ -12,6 +12,7 @@ from django.utils.translation import gettext as _
 from country_workspace.models.program import BeneficiaryScope
 
 from ..policy import can_configure_program, can_view_blocking_job
+from .constants import HELP_TEXTS
 from .draft import ProgramConfigurationDraft, edit_draft, new_draft
 from .forms import BeneficiaryForm, ProgramSettingsForm
 from .labels import beneficiary_label
@@ -96,7 +97,13 @@ def wizard_step(request: HttpRequest, context: dict[str, Any]) -> HttpResponse:
         ):
             return HttpResponseBadRequest()
 
-    context = {**context, "targets": targets, "step_number": index + 1, "step_count": len(steps)}
+    context = {
+        **context,
+        "targets": targets,
+        "step_number": index + 1,
+        "step_count": len(steps),
+        "help_texts": HELP_TEXTS,
+    }
     if step == "review":
         context["edit_steps"] = {
             scope or "settings": beneficiary_label(program, scope) if scope else _("Programme Settings")
@@ -193,6 +200,7 @@ def _show_step(
     form: BeneficiaryForm | ProgramSettingsForm
     try:
         if step:
+            context["help_texts"] = HELP_TEXTS | {"columns": HELP_TEXTS["columns"] % {"label": context["title"]}}
             form = BeneficiaryForm(
                 request.POST or None,
                 program=program,

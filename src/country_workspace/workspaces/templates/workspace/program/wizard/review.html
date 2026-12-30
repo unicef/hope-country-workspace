@@ -49,25 +49,28 @@
                 </button>
             </div>
             {% with section=sections|get_item:step %}
-                {% if section.checker_action %}
-                    {% with change=section.change %}
+                {% with change=section.change %}
+                    {% if change.action == "copy" %}
                         <p class="type-value">
-                            {% translate "DataChecker" %} · {{ section.checker_action }}
-                            <strong>{{ change.new_checker_name|default:change.checker.name }}</strong>
+                            {% translate "New DataChecker" %}
+                            {% include "workspace/program/wizard/help.html" with topic="checker" scope=step text=help_texts.checker label=_("New DataChecker") only %}
+                            · <strong>{{ change.new_checker_name }}</strong>
                         </p>
-                        {% if change.action == "copy" %}
-                            <p class="helptext">
-                                {% translate "Based on" %} {{ change.checker.name }}
-                            </p>
-                        {% endif %}
+                        <p class="helptext">
+                            {% translate "Based on" %} {{ change.checker.name }}
+                        </p>
                         {% if change.current and change.current != change.checker %}
                             <p class="helptext">
                                 {% translate "Currently using" %} {{ change.current.name }}.
-                                {% translate "The previous DataChecker will be kept. This programme will use the new checker's fields and rules." %}
+                                {{ help_texts.switch_checker }}
                             </p>
                         {% endif %}
-                    {% endwith %}
-                {% endif %}
+                    {% elif change.action == "update" %}
+                        <p class="type-value">
+                            {% translate "Updated DataChecker" %} · <strong>{{ change.checker.name }}</strong>
+                        </p>
+                    {% endif %}
+                {% endwith %}
                 {% for name, messages in section.default_errors %}
                     <p class="errornote errors my-2" role="alert">
                         {% blocktranslate %}Default for <strong>{{ name }}</strong>{% endblocktranslate %} · {{ messages|join:" " }}
@@ -123,7 +126,7 @@
                     </details>
                 {% endif %}
                 {% if section.mappings %}
-                    {% include "workspace/program/wizard/review_mappings.html" with section=section copies=draft.copies only %}
+                    {% include "workspace/program/wizard/review_mappings.html" with section=section copies=draft.copies step=step help_texts=help_texts only %}
                 {% endif %}
             {% endwith %}
         </section>

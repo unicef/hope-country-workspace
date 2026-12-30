@@ -1,23 +1,26 @@
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django import forms
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
+from django_select2.forms import Select2Widget  # type: ignore[import-untyped]
 from hope_flex_fields.models import DataCheckerFieldset, FieldDefinition, Fieldset, FlexField  # type: ignore[import-untyped]
 from hope_flex_fields.utils import namefy  # type: ignore[import-untyped]
 from strategy_field.utils import fqn  # type: ignore[import-untyped]
 
 from country_workspace.contrib.hope import constants
+from country_workspace.contrib.hope.account_attachments import AccountAttachmentsField
+from country_workspace.contrib.hope.beneficiary_reference import BeneficiaryReferenceModelChoiceField
 from country_workspace.contrib.hope.required_choice_field import SelectWithEmptyOption
 from country_workspace.contrib.hope.validators import FullHouseholdValidator
 from country_workspace.utils.import_flow.records import split_ignored_fields
 from country_workspace.utils.json import json_checksum
-from country_workspace.validators.registry import NoopValidator, beneficiary_validator_registry
+from country_workspace.validators.registry import beneficiary_validator_registry
 from country_workspace.workspaces.models import CountryProgram
 
-from .changes import GROUPS, prepare_fields, standard_checkers_for, standard_columns
+from .changes import prepare_fields, standard_checkers_for, standard_columns
+from .constants import GROUPS, SCOPES
 from .draft import (
-    SCOPES,
     ProgramConfigurationDraft,
     alien_fields,
     check_settings,
@@ -31,7 +34,7 @@ from .draft import (
     select_checker,
     set_default,
 )
-from .labels import beneficiary_label, column_label, format_value
+from .labels import beneficiary_label, column_label, format_value, group_label
 from .validation import default_field, field_names, supports_default, validate_structure
 
 if TYPE_CHECKING:
@@ -58,12 +61,11 @@ class ProgramSettingsForm(forms.Form):
         self.draft = draft
         self.confirmations: dict[str, dict[str, Any]] = {}
         check_settings(program, draft)
-        default_validator = NoopValidator if program.is_social_worker_program else FullHouseholdValidator
-        self.initial.update(
-            version=draft["version"],
-            beneficiary_validator=fqn(program.beneficiary_validator or default_validator),
-            alien_validation_enabled=program.alien_validation_enabled,
-        )
+        self.initial.update(version=draft["version"], alien_validation_enabled=program.alien_validation_enabled)
+        if program.is_social_worker_program:
+            del self.fields["beneficiary_validator"]
+        else:
+            self.initial["beneficiary_validator"] = fqn(program.beneficiary_validator or FullHouseholdValidator)
         self.initial.update(draft["settings"])
         self.settings_fields = self.visible_fields()
         self.checker_fields: list[forms.BoundField] = []
@@ -131,10 +133,9 @@ class ProgramSettingsForm(forms.Form):
         if self.errors:
             return data
         candidate = edit_draft(self.draft, data["version"])
-        candidate["settings"] = {
-            "beneficiary_validator": data["beneficiary_validator"],
-            "alien_validation_enabled": data["alien_validation_enabled"],
-        }
+        candidate["settings"] = {"alien_validation_enabled": data["alien_validation_enabled"]}
+        if "beneficiary_validator" in data:
+            candidate["settings"]["beneficiary_validator"] = data["beneficiary_validator"]
         candidate["settings"] = check_settings(self.program, candidate)
         for scope in self.standards:
             key = f"{scope}_checker"
@@ -179,7 +180,7 @@ class FieldRow(forms.MultiValueField):
             controls["required"] = forms.BooleanField(required=False)
         for key, control in controls.items():
             control.widget.attrs["aria-label"] = f"{key.title()} {name}"
-        widget = FieldRowWidget(controls, field_type=field.base_type(), **initial)
+        widget = FieldRowWidget(controls, field_type=field.definition.name, **initial)
         self.parts = widget.parts
         self.initial_required = initial["required"]
         self.readonly = readonly
@@ -351,7 +352,14 @@ class AddFieldForm(forms.Form):
     prefix = "add"
     name = FlexField._meta.get_field("name").formfield(label=_("Field Name"))
     definition = forms.ModelChoiceField(
-        label=_("Type"), queryset=FieldDefinition.objects.only("name").order_by("name"), empty_label=_("Select type")
+        label=_("Type"),
+        queryset=FieldDefinition.objects.exclude(
+            field_type__in=(AccountAttachmentsField, BeneficiaryReferenceModelChoiceField)
+        )
+        .only("name")
+        .order_by("name"),
+        empty_label=_("Select type"),
+        widget=Select2Widget(attrs={"data-width": "style"}),
     )
     label = forms.CharField(label=_("Label"))
     required = forms.BooleanField(label=_("Required"), required=False)
@@ -382,7 +390,7 @@ class AddFieldForm(forms.Form):
 
 
 class GroupForm(forms.Form):
-    field_prefix = DataCheckerFieldset._meta.get_field("prefix").formfield(label=_("Full prefix"))
+    field_prefix = DataCheckerFieldset._meta.get_field("prefix").formfield(required=True)
 
     def __init__(
         self,
@@ -396,21 +404,39 @@ class GroupForm(forms.Form):
     ) -> None:
         super().__init__(*args, **kwargs)
         self.title = title
-        self.types = types
         self.fieldset = fieldset
-        self.fields["field_prefix"].widget.attrs.update(
-            list=f"{self.prefix}-types", placeholder="national_id_" if self.prefix == "documents" else "bank_"
-        )
+        field = self.fields["field_prefix"]
+        if self.prefix == "documents":
+            field.label, placeholder = _("Document type"), _("e.g. national_id")
+        else:
+            field.label, placeholder = _("Account type"), _("e.g. bank")
+        field.widget.attrs.update(list=f"{self.prefix}-types", placeholder=placeholder)
         self.active = {}
+        self.type_codes = {}
         for i, (member, names) in table.groups.items():
             if fieldset and member.fieldset_id == fieldset.pk:
                 rows = [table[f"flex_fields__{name}"] for name in names]
-                self.active[f"{self.prefix}:remove:{member.pk or f'new-{i}'}"] = (member, rows)
-        self.removed = {
-            f"{self.prefix}:undo:{item.member.pk}": item
-            for item in change.fieldsets
-            if item.action == "remove" and item.member.fieldset == fieldset
-        }
+                action = f"{self.prefix}:remove:{member.pk or f'new-{i}'}"
+                self.active[action] = (member, rows)
+                self.type_codes[action] = group_label(member.prefix)
+        self.removed = {}
+        for item in change.fieldsets:
+            if item.action == "remove" and item.member.fieldset == fieldset:
+                action = f"{self.prefix}:undo:{item.member.pk}"
+                self.removed[action] = item
+                self.type_codes[action] = group_label(item.member.prefix)
+        self.used_codes = {code.lower() for code in self.type_codes.values()}
+        self.types = [code for code in types if code.lower() not in self.used_codes]
+
+    def clean_field_prefix(self) -> str:
+        code = self.cleaned_data["field_prefix"].strip("_").lower()
+        if not code or "%s" in code:
+            raise forms.ValidationError(_("Enter a valid type."))
+        if any(self.type_codes[action].lower() == code for action in self.removed):
+            raise forms.ValidationError(_("Use Undo to restore this type."))
+        if code in self.used_codes:
+            raise forms.ValidationError(_("This type has already been added."))
+        return f"{code}_"
 
     def apply(self, step: "BeneficiaryDraft", action: str) -> None:
         if action in self.active:
@@ -420,10 +446,9 @@ class GroupForm(forms.Form):
         elif self.fieldset and self.is_bound:
             if not self.is_valid():
                 raise forms.ValidationError(_CORRECT_ERRORS)
-            prefix = self.cleaned_data["field_prefix"]
-            if any(item.member.prefix == prefix for item in self.removed.values()):
-                raise forms.ValidationError(_("Use Undo to restore this prefix."))
-            step.setdefault("added_fieldsets", []).append({"fieldset_id": self.fieldset.pk, "prefix": prefix})
+            step.setdefault("added_fieldsets", []).append(
+                {"fieldset_id": self.fieldset.pk, "prefix": self.cleaned_data["field_prefix"]}
+            )
         else:
             raise forms.ValidationError(_("Invalid document or account action."))
 
@@ -482,7 +507,8 @@ class BeneficiaryForm(forms.Form):
         self.original_columns = set(columns)
         self.standard = standard_columns(self.program, self.scope, columns)
         self.column_keys = [*self.standard, *self.table.fields]
-        self.fields["columns"].choices = [(key, column_label(self.program, key)) for key in self.column_keys]
+        field = cast("forms.MultipleChoiceField", self.fields["columns"])
+        field.choices = [(key, column_label(self.program, key)) for key in self.column_keys]
         edits = step.get("columns", {})
         self.initial["columns"] = [key for key in self.column_keys if edits.get(key, key in self.original_columns)]
 
@@ -491,7 +517,8 @@ class BeneficiaryForm(forms.Form):
         self.original_aliens = alien_fields(self.program, self.scope)
         ignored = step.get("alien_fields", self.original_aliens)
         names = normalize_alien_fields(self.original_aliens + ignored)
-        self.fields["alien_fields"].choices = [(name, name) for name in names]
+        field = cast("forms.MultipleChoiceField", self.fields["alien_fields"])
+        field.choices = [(name, name) for name in names]
         self.initial["alien_fields"] = ignored
         self.ignored = self.previous_ignored = split_ignored_fields("\n".join(ignored))
 

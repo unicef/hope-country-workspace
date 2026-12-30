@@ -13,14 +13,13 @@ from hope_flex_fields.models import (  # type: ignore[import-untyped]
     FlexField,
 )
 
-from country_workspace.contrib.hope import constants
 from country_workspace.contrib.hope.sync.context_programs import get_default_checkers
 from country_workspace.models.program import BeneficiaryScope, Program
 from country_workspace.utils.import_flow.records import split_ignored_fields
 
 from ..policy import ChangeKind, settings_change_kinds
+from .constants import BUILTIN_CHECKER_NAMES, GROUPS, SCOPES, TEMPLATES
 from .draft import (
-    SCOPES,
     BeneficiaryDraft,
     FieldEdit,
     ProgramConfigurationDraft,
@@ -40,17 +39,6 @@ if TYPE_CHECKING:
 
     from ..policy import ConfigurationCheck
     from .draft import Members, NewField
-
-
-BUILTIN_CHECKER_NAMES = {name for _, name in constants.CHECKER_DEFAULTS.values()}
-GROUPS = {constants.DOCUMENT_FIELDSET_NAME, constants.ACCOUNT_FIELDSET_NAME}
-TEMPLATES = GROUPS | {
-    constants.HOUSEHOLD_FIELDSET_NAME,
-    constants.INDIVIDUAL_BASE_FIELDSET_NAME,
-    constants.INDIVIDUAL_FIELDSET_NAME,
-    constants.PEOPLE_FIELDSET_NAME,
-    constants.ADMINAREAS_FIELDSET_NAME,
-}
 
 
 @dataclass

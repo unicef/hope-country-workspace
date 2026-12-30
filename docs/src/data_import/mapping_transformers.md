@@ -53,9 +53,9 @@ Office for the current checker and the chosen template. Expand each mapping to
 inspect its rules. Select the mappings you need for future imports or Batch
 reprocessing. The originals stay with their original checkers.
 
-**Target field removed** means a rule refers to a field being removed.
-Copying preserves the rule as written. Check the target and update the mapping
-in **Mappings** before using it. If **Create and assign** lists mappings
+If a target field is being removed, the wizard lists the affected rules below the mapping.
+Copying preserves those rules. Validation may discard values mapped to missing fields.
+Update the rules in **Mappings** before using the mapping. If **New DataChecker** lists mappings
 without checkboxes, check your [mapping permissions](../config/user_roles.md#mapping-importers-in-the-wizard).
 
 ### Write mapping rules

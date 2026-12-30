@@ -17,8 +17,9 @@ from country_workspace.validators.registry import beneficiary_validator_registry
 from country_workspace.workspaces.models import CountryProgram
 
 from ..policy import ChangeKind, ProgramConfigurationPolicy
-from .changes import BUILTIN_CHECKER_NAMES, TEMPLATES, build_configuration_changes
-from .draft import SCOPES, custom_fieldsets
+from .changes import build_configuration_changes
+from .constants import BUILTIN_CHECKER_NAMES, SCOPES, TEMPLATES
+from .draft import custom_fieldsets
 from .mappings import copy_mappings, selected_mappings
 
 if TYPE_CHECKING:

@@ -20,6 +20,10 @@ def column_label(program: Program, name: str) -> str:
     return {"name": _("Name"), "id": _("ID")}.get(name, name.removeprefix("flex_fields__"))
 
 
+def group_label(prefix: str) -> str:
+    return prefix.strip("_") or _("No prefix")
+
+
 def format_value(value: Any, *, field_type: type[forms.Field] = forms.Field, as_json: bool = False) -> str:
     if not as_json and not issubclass(field_type, forms.JSONField):
         if isinstance(value, bool):

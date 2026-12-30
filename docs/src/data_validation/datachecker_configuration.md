@@ -1,6 +1,6 @@
 # DataChecker configuration
 
-A DataChecker defines the fields and validation rules for one record type in Country Workspace.
+A DataChecker defines the fields for a record, which ones are required and what values they accept.
 
 ## DataChecker context
 
@@ -15,11 +15,11 @@ Use [**Configure Programme**](../step_by_step_guide/configure_programme.md)
 to adapt fields for one Programme. On **Review & Save**, check the action
 for each record type, even if you skipped its step.
 
-- **Create and assign** makes a copy for this Programme. The wizard copies
+- **New DataChecker** means the wizard will create and assign a copy to this Programme. The wizard copies
   built-in checkers, [configured defaults](../config/constance.md#datachecker-defaults)
   and checkers shared with another Programme or record type. This also happens
   when you start from a different checker. The original stays available.
-- **Update** changes a checker used only by this Programme and record type.
+- **Updated DataChecker** means the wizard will change a checker used only by this Programme and record type.
   The wizard can update it in place if it is neither built-in nor a configured default.
 
 A copy can still use the original Fieldsets. When you edit a field in a shared

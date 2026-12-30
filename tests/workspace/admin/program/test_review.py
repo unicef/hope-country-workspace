@@ -61,7 +61,9 @@ def _rows(review, scope="individual"):
 
 
 def _checker(review):
-    return " ".join(review.response.html.select_one("#review-individual > p.type-value").stripped_strings)
+    title = review.response.html.select_one("#review-individual > p.type-value")
+    label = " ".join(title.find_all(string=True, recursive=False))
+    return f"{' '.join(label.split())} {title.strong.text}"
 
 
 @pytest.mark.parametrize("social", [False, True])
@@ -78,12 +80,13 @@ def test_review_skips_field_steps_and_only_saves_once(app, social):
         review = _page(app, program, "review")
         assert old["review_id"].value != review["review_id"].value
         assert ("Alien Validation Enabled", "Yes → No") in _rows(review, "settings")
-        assert _checker(review) == f"DataChecker · Create and assign {expected}"
+        assert _checker(review) == f"New DataChecker · {expected}"
         assert f"Based on {checker.name}" in review.text
         assert mapping.name in review.text
         assert not review["copy"].checked
         steps = ["settings", "individual"] if social else ["settings", "household", "individual"]
-        assert [button["value"] for button in review.response.html.select("#programme-setup section button")] == steps
+        edit_buttons = '#programme-setup section button[name="action"]'
+        assert [button["value"] for button in review.response.html.select(edit_buttons)] == steps
         assert review.response.html.select_one("#review-individual h2").text.strip() == label
         old.submit("action", value="cancel")
         old.submit("action", value="save")
@@ -98,7 +101,7 @@ def test_review_skips_field_steps_and_only_saves_once(app, social):
         page = _next(_page(app, program), "review")
         assert page.text.count("No changes") == 1
         assert "No changes to save" in page.text
-        assert [button["value"] for button in page.response.html.select("#programme-setup section button")] == steps
+        assert [button["value"] for button in page.response.html.select(edit_buttons)] == steps
         assert not page.response.html.select_one('#programme-setup :is(table, [value="save"])')
         assert page.response.html.select_one('#programme-setup [value="cancel"]').text.strip() == "Back to Programme"
 
@@ -192,7 +195,7 @@ def test_review_unchanged_copy_preserves_validation_with_an_unfinished_rdp(app, 
     RdpFactory(program=program, status=Rdp.PushStatus.FAILURE)
     with select_office(app, program.country_office, program):
         review = _next(_page(app, program), "review")
-        assert _checker(review) == f"DataChecker · Create and assign {program.unicef_id} Individual"
+        assert _checker(review) == f"New DataChecker · {program.unicef_id} Individual"
         assert not _warnings(review)
         assert not review["copy"].checked
         review["copy"] = True
@@ -216,6 +219,27 @@ def test_review_explains_missing_programme_code_when_copying(app, source):
         assert not review.response.html.select_one('#programme-setup [value="save"]')
 
 
+def test_review_help_is_scoped_to_each_beneficiary(app):
+    program = CountryProgramFactory(
+        household_checker__name=constants.HOUSEHOLD_CHECKER_NAME,
+        individual_checker__name=constants.INDIVIDUAL_CHECKER_NAME,
+    )
+    for checker in (program.household_checker, program.individual_checker):
+        MappingImporterFactory(office=program.country_office, data_checker=checker)
+    with select_office(app, program.country_office, program):
+        review = _next(_page(app, program), "review")
+        targets = set()
+        for scope in ("household", "individual"):
+            section = review.response.html.select_one(f"#review-{scope}")
+            buttons = section.select('button[type="button"][popovertarget]')
+            assert len(buttons) == 2
+            for button in buttons:
+                target = button["popovertarget"]
+                assert target not in targets
+                targets.add(target)
+                assert section.find(id=target, popover=True).get_text(strip=True)
+
+
 def test_review_shows_generated_name_and_only_copies_selected_mapping(app, source):
     program, mapping = source
     MappingImporterFactory(office=program.country_office, data_checker=program.individual_checker, name="Z")
@@ -224,7 +248,7 @@ def test_review_shows_generated_name_and_only_copies_selected_mapping(app, sourc
         review = _copy_review(app, program)
         assert foreign.name not in review.text
         expected = f"{program.unicef_id} Individual"
-        assert _checker(review) == f"DataChecker · Create and assign {expected}"
+        assert _checker(review) == f"New DataChecker · {expected}"
         assert f"Based on {mapping.data_checker.name}" in review.text
         assert "Currently using" not in review.text
         assert review.response.html.select_one("#review-individual details:not([open]) pre")
@@ -262,7 +286,7 @@ def test_review_shows_source_when_copying_a_different_checker(app):
         fields["flex_fields__age_label"] = "Local age"
         review = _next(fields, "review")
         expected = f"{program.unicef_id} Individual"
-        assert _checker(review) == f"DataChecker · Create and assign {expected}"
+        assert _checker(review) == f"New DataChecker · {expected}"
         assert f"Currently using {current.name}" in review.text
         assert f"Based on {standard.name}" in review.text
         assert "old=legacy" in _warnings(review)
@@ -288,7 +312,7 @@ def test_switch_does_not_list_label_and_required_restored_to_current_values(app)
         fields["flex_fields__code_label"] = "Local"
         fields["flex_fields__code_required"] = True
         review = _next(fields, "review")
-        assert "Create and assign" in _checker(review)
+        assert "New DataChecker" in _checker(review)
         assert not _rows(review)
         review.submit("action", value="save")
         program.refresh_from_db()
@@ -310,7 +334,7 @@ def test_switch_to_configured_default_lists_only_removed_fields_and_affected_set
         settings = _page(app, program)
         settings["individual_checker"] = str(default.pk)
         review = _next(settings, "review")
-        assert _checker(review) == f"DataChecker · Create and assign {program.unicef_id} Individual"
+        assert _checker(review) == f"New DataChecker · {program.unicef_id} Individual"
         assert f"Based on {default.name}" in review.text
         assert "No changes" not in review.response.html.select_one("#review-settings").text
         assert "new_name" not in review.text
@@ -349,6 +373,7 @@ def test_mapping_rights_are_independent_of_programme_changes(app, user, source, 
         review = _copy_review(app, program)
         assert (mapping.name in review.text) is view
         assert (mapping.rules in review.text) is view
+        assert "Select the mappings to copy" not in review.text
         assert "copy" not in review.fields
         review.submit("action", value="save")
         program.refresh_from_db()
@@ -370,7 +395,7 @@ def test_switch_to_default_offers_both_mapping_sources_and_warns_about_lost_targ
         summaries = {s.text: s.parent.text for s in review.response.html.select("#review-individual summary strong")}
         assert mapping.data_checker.name in summaries[mapping.name]
         assert current.name in summaries[local.name]
-        assert "Only selected mappings will be available for import and reprocessing." in review.text
+        assert "Select the mappings to copy" in review.text
         assert len(review.fields["copy"]) == 2
         assert not any(box.checked for box in review.fields["copy"])
         assert "external=legacy" in review.response.html.select_one("#review-individual p.wizard-warning code").text
@@ -407,8 +432,9 @@ def test_review_warns_when_removing_a_document_from_an_existing_checker(app):
     with select_office(app, program.country_office, program):
         fields = _next(_page(app, program, "individual"), f"documents:remove:{member.pk}")
         review = _next(fields, "review")
-        assert _checker(review) == f"DataChecker · Update {member.checker.name}"
-        assert _rows(review) == [("Columns", "Removed · id_image"), ("Documents", "Removed · id_")]
+        assert _checker(review) == f"Updated DataChecker · {member.checker.name}"
+        assert not review.response.html.select_one("#review-individual > p.type-value button")
+        assert _rows(review) == [("Columns", "Removed · id_image"), ("Documents", "Removed · id")]
         assert review.response.html.select_one("#review-individual details li").text.strip() == "id_image"
         assert "HOPE Storage" in _warnings(review)
         assert "Columns removed with their fields" not in _warnings(review)
@@ -440,8 +466,9 @@ def test_review_warns_only_about_rules_mapping_to_removed_account_fields(app):
     with select_office(app, program.country_office, program):
         fields = _next(_page(app, program, "individual"), f"accounts:remove:{member.pk}")
         review = _next(fields, "review")
-        warnings = review.response.html.select("#review-individual p.wizard-warning code")
-        assert [rule.text for rule in warnings] == affected
+        (warning,) = review.response.html.select("#review-individual p.wizard-warning:has(code)")
+        assert "Update the rules in Mappings" in warning.text
+        assert [rule.text for rule in warning.select("code")] == affected
 
 
 def test_review_groups_added_accounts_and_new_fields(app):
@@ -451,7 +478,7 @@ def test_review_groups_added_accounts_and_new_fields(app):
     definition = FieldDefinitionFactory(field_type=forms.CharField)
     with select_office(app, program.country_office, program):
         fields = _page(app, program, "individual")
-        fields["accounts-field_prefix"] = "local_"
+        fields["accounts-field_prefix"] = "local"
         fields = _next(fields, "accounts:add")
         fields["add-name"] = "Local ID"
         fields["add-definition"] = str(definition.pk)
@@ -462,7 +489,7 @@ def test_review_groups_added_accounts_and_new_fields(app):
         review = _next(editor, "review")
         assert len(review.response.html.select("#review-individual table")) == 1
         assert _rows(review) == [
-            ("Accounts", "Added · local_"),
+            ("Accounts", "Added · local"),
             ("local_id", f"New field · {definition.name} · Optional", "Label · Local code", "Default · unknown"),
         ]
 
@@ -754,7 +781,7 @@ def test_multiple_choice_default_display_and_save(app, codes, display):
         editor = _next(_page(app, program, "individual"), "edit_default:partners")
         editor["default-partners"] = codes
         fields = _next(editor, "apply_defaults")
-        assert fields.response.html.select_one("#defaults dd").text.strip() == f"· {display}"
+        assert fields.response.html.select_one("#defaults dd").get_text(" ", strip=True) == f"· {display}"
         assert fields.response.html.select_one("#default-partners button").text.strip().endswith(display)
         review = _next(fields, "review")
         assert _rows(review) == [("partners", f"Default · B → {display}")]
@@ -816,7 +843,7 @@ def test_review_keeps_json_string_quotes_when_clearing_or_removing_an_account(ap
         assert _rows(review) == [("bank_data", 'Default · "0" → Cleared')]
         fields = _next(_next(review, "individual"), f"accounts:remove:{member.pk}")
         assert _rows(_next(fields, "review")) == [
-            ("Accounts", "Removed · bank_"),
+            ("Accounts", "Removed · bank"),
             ("bank_data", 'Default · "0" → Cleared'),
         ]
 
@@ -942,10 +969,11 @@ def test_group_columns_survive_default_editing(app, group, template):
         assert {
             section.code.text: section.select_one("tbody th").text.strip()
             for section in fields.response.html.select(f"#{group} details:has(table)")
-        } == {"id_": "id_number", "id_%s_alt": "id_number_alt"}
+        } == {"id": "id_number", "id_%s_alt": "id_number_alt"}
         columns = ["id", "flex_fields__id_number", "flex_fields__id_number_alt"]
         fields["columns"] = columns
         editor = _next(fields, "edit_default:id_number")
+        assert editor.response.html.select_one("#default-id_number .helptext")
         assert editor.response.html.select_one(
             f"#{group}[open] details[open] #field-id_number [name=default-id_number]"
         )
@@ -953,6 +981,8 @@ def test_group_columns_survive_default_editing(app, group, template):
         assert [box.value for box in editor.fields["columns"] if box.checked] == columns
         editor["default-id_number"] = "123"
         fields = _next(editor, "apply_defaults")
+        assert fields.response.html.select_one('#defaults [value="edit_default:id_number"]')
+        assert not fields.response.html.select_one("#default-id_number .helptext")
         editor = _next(fields, "edit_default:id_number")
         editor["default-id_number"] = "456"
         fields = _next(editor, "cancel_defaults")
