@@ -26,7 +26,7 @@ def set_deduplication_id(apps: Apps, schema_editor: BaseDatabaseSchemaEditor) ->
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("country_workspace", "0077_program_is_social_worker_program"),
+        ("country_workspace", "0078_rdp_operation_request_unit_result"),
     ]
 
     operations = [

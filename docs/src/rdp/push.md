@@ -8,7 +8,7 @@ See **[Review and Clean RDP](review.md)** for review decisions.
 
 ## Push flow
 
-When the RDP is ready to continue, Country Workspace changes its status to `PUSH_PENDING`.
+When the RDP is ready to continue, Country Workspace changes its status to `PUSH_PENDING` (**Push in progress**).
 
 ```mermaid
 flowchart TD
@@ -33,13 +33,13 @@ See **[Lifecycle and statuses](lifecycle.md)** for the complete RDP state flow.
 
 If the RDP has no previous HOPE RDI, Country Workspace can proceed directly to the data push.
 
-When a previous RDI exists, Country Workspace requests its reset. If HOPE accepts the reset, or Country Workspace cannot confirm the reset outcome, the RDP remains `PUSH_PENDING` and waits for the push-ready callback.
+When a previous RDI exists, Country Workspace requests its reset. If HOPE accepts the reset, or Country Workspace cannot confirm the reset outcome, the RDP remains `PUSH_PENDING` and waits for the push-ready callback. The **Prepare HOPE for RDP push** job can show **Success** during this wait.
 
 If HOPE reports that the previous RDI does not exist, Country Workspace can proceed directly to the data push. If the RDI was already merged, the RDP completes as `SUCCESS` without sending the beneficiary data again. If its merge is still in progress, the push attempt changes to `FAILURE`.
 
 ## Send beneficiary data
 
-Before sending data, Country Workspace runs push preflight validation. When it succeeds, Country Workspace creates a new RDI, sends the beneficiary records, and completes the RDI.
+Before sending data, Country Workspace runs push preflight validation. When it succeeds, Country Workspace creates a new RDI and saves its **HOPE RDI ID** before sending the beneficiary records and completing the RDI.
 
 This reuses the beneficiary validation described in **[Before creating an RDP](create.md#before-creating-an-rdp)**.
 
@@ -49,11 +49,13 @@ A processing error during this stage changes the RDP to `FAILURE`.
 
 ## Retry a failed push
 
-An RDP in `FAILURE` can be retried with **Retry push to HOPE** after the cause of the failure has been resolved.
+If the RDP shows `FAILURE`, check the latest attempt in **Processing history**. Open any failed step to read the error. See **[Troubleshooting](troubleshooting.md#push-failed)**.
 
-Retry creates a new push attempt, returns the RDP to `PUSH_PENDING`, and repeats the HOPE preparation flow. Any previous RDI is handled before new beneficiary data is sent.
+Once the cause is resolved, click **Retry push to HOPE** on the same RDP. You need permission to push, and all configured **[RDP operations](operations/index.md)** must have succeeded. Retry is unavailable during Program cleanup.
 
-All **[RDP operations](operations/index.md)** must have completed successfully before the push can be retried.
+A retry returns the RDP to `PUSH_PENDING` and repeats **[HOPE preparation](#prepare-hope-core)**. It keeps the same beneficiary selection and operation results. During preparation, **HOPE RDI ID** may still refer to the previous attempt.
+
+If the retry requires a new transfer, Country Workspace runs preflight validation again. If HOPE confirms the previous RDI was already merged, the RDP reaches `SUCCESS` without another transfer.
 
 See **[Recover a stuck push](lifecycle.md#recover-a-stuck-push)** if an active push remains in `PUSH_PENDING` and can no longer continue.
 
@@ -67,7 +69,7 @@ See **[External collectors](../data_import/sources/kobo.md#external-collectors)*
 
 ## After a successful push
 
-After a successful push, Country Workspace stores the HOPE RDI ID and changes the RDP to `SUCCESS`.
+The `SUCCESS` status next to the RDP name confirms that the push is complete. The **HOPE RDI ID** identifies the corresponding import in HOPE Core.
 
 For household-based Programs, the selected Households and their members are marked as removed. For people-only Programs, the selected People are marked as removed.
 

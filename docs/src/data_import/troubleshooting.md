@@ -1,6 +1,6 @@
 # Troubleshooting imports
 
-This page covers issues common to all data import sources. For problems specific to RDI, Aurora, or Kobo, see the relevant page under [Data sources](sources/index.md).
+This page covers issues common to all data import sources. For source-specific problems, see the relevant page under [Data sources](sources/index.md).
 
 ## The import job failed
 
@@ -20,7 +20,7 @@ A Batch can also remain in **Loading** when processing fails before finalization
 
 Check the source-specific import behavior and the related background jobs.
 
-Aurora and Kobo imports are incremental and normally import only records that are newer than the last successfully imported record. RDI record selection depends on the workbook structure and configured identifier fields.
+Aurora, Kobo, and ONA / INFORM imports are incremental and normally import only records that are newer than the last successfully imported record. RDI record selection depends on the workbook structure and configured identifier fields.
 
 ## Imported fields or values are unexpected
 
@@ -48,6 +48,6 @@ Correct the processing configuration and reprocess the Batch, or correct the aff
 
 ## Reprocessing did not apply changes from the source
 
-Reprocessing uses the source data stored with the existing Batch. It does not reload changes made later in the original workbook, Aurora Registration, or Kobo project.
+Reprocessing uses the source data stored with the existing Batch. It does not reload changes made later in the original workbook or external data source.
 
-For RDI, start a new import using the updated workbook. Aurora and Kobo do not automatically reload changes to records or submissions that were already imported; see the troubleshooting section for the relevant data source.
+For RDI, start a new import using the updated workbook. Aurora, Kobo, and ONA / INFORM do not automatically reload changes to records or submissions that were already imported; see the troubleshooting section for the relevant data source.

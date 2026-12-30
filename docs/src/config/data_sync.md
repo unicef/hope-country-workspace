@@ -25,6 +25,37 @@ Admin › COUNTRY WORKSPACE › Offices
 
 Click the **[Sync]** button. This will schedule a Celery task to sync all the relevant data from HOPE.
 
+Records are matched to HOPE by their HOPE id. If ids changed in HOPE (for example after HOPE data was reloaded on a
+dev environment), the sync fails with duplicate key errors or creates duplicate records. Relink the existing records
+first, then sync again:
+
+```
+./manage.py relink_hope_ids --dry-run          # show what would change, save nothing
+./manage.py relink_hope_ids                    # all models
+./manage.py relink_hope_ids offices programs   # only some models
+```
+
+Each record is matched by a natural key and gets HOPE's current id:
+
+| Model | Matched by |
+|---|---|
+| Offices | code |
+| Beneficiary groups | name |
+| Programmes | office code + programme code |
+| Countries | ISO code 2 |
+| Area types | country + area level + name |
+| Areas | P code |
+
+Records without that key are skipped. These cases are reported as conflicts and left unchanged:
+
+- more than one local record matches (for programmes, also when one of them already has the new HOPE id);
+- the local record's current HOPE id still exists in HOPE, so the key now belongs to another record;
+- the HOPE id of a record already belongs to another local record;
+- a programme's office is not linked to the HOPE business area that now has the office code (the office was reported
+  as a conflict, or offices were not relinked yet);
+- a programme's type (social worker or not) differs from HOPE and the programme already has data, jobs or a
+  cleanup in progress.
+
 ### Step 2: Sync Countries, Admin Area Types, and Admin Areas
 
 Navigate to:

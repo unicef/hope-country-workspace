@@ -76,7 +76,8 @@ Country Workspace currently supports importing beneficiary data from:
 
 - **[RDI (Excel file)](sources/xlsx.md)**;
 - **[Aurora](sources/aurora.md)**;
-- **[Kobo](sources/kobo.md)**.
+- **[Kobo](sources/kobo.md)**;
+- **[ONA / INFORM](sources/ona.md)**, when enabled.
 
 An overview of the available sources and their requirements is provided in **[Data sources](sources/index.md)**.
 

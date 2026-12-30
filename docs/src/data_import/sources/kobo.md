@@ -189,7 +189,7 @@ The submission above becomes:
 
 An item can also carry its own `"title"`, which is then sent to HOPE Core instead of the file name.
 
-The same `account__{type}__attachment_{N}` questions work for Individuals in household-based Programs and for People in people-only Programs. File references are kept when the Batch is [reprocessed](#reprocess-the-batch).
+Use these `account__{type}__attachment_{N}` questions for Individuals in household-based Programs. File references are kept when the Batch is [reprocessed](#reprocess-the-batch).
 
 HOPE Core accepts at most **10 attachments per account**, each up to **10 MB**, of type **pdf, xlsx, jpg, jpeg or png**. Records with more attachments fail validation in Country Workspace. Files that are too large or of another type stop the push and are reported on the job.
 
