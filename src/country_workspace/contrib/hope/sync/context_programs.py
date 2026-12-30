@@ -120,6 +120,17 @@ def post_process_program(program: Program, created: bool) -> None:
         program.save(update_fields=update_fields)
 
 
+def program_type_change_blocked(program: Program) -> bool:
+    """Return True if the program's type cannot change: it has data, non-cleanup jobs or cleanup in progress."""
+    return bool(
+        program.cleanup_in_progress
+        or Batch.objects.filter(program=program).exists()
+        or Rdp.objects.filter(program=program).exists()
+        or Rdi.objects.filter(program=program).exists()
+        or program.jobs.exclude(action="country_workspace.tasks.clean_program_data").exists()
+    )
+
+
 def prepare_program(record: Record, defaults: dict[str, Any]) -> dict[str, Any]:
     """Set the program type from HOPE; refuse a type change for a program that already has data.
 
@@ -141,13 +152,7 @@ def prepare_program(record: Record, defaults: dict[str, Any]) -> dict[str, Any]:
         .exclude(is_social_worker_program=is_social_worker_program)
         .first()
     )
-    if program is not None and (
-        program.cleanup_in_progress
-        or Batch.objects.filter(program=program).exists()
-        or Rdp.objects.filter(program=program).exists()
-        or Rdi.objects.filter(program=program).exists()
-        or program.jobs.exclude(action="country_workspace.tasks.clean_program_data").exists()
-    ):
+    if program is not None and program_type_change_blocked(program):
         raise HopeSyncError(
             f"Program type mismatch: CW is_social_worker_program={program.is_social_worker_program}, "
             f"HOPE is_social_worker_program={is_social_worker_program}. "
