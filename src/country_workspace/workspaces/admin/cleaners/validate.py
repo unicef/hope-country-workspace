@@ -12,7 +12,7 @@ from django.db import transaction
 from django.db.models import Model, QuerySet, Prefetch
 from django.db.models.query import prefetch_related_objects
 
-from country_workspace.context import batch_ctx
+from country_workspace.context import area_choices_ctx, batch_ctx
 from country_workspace.models import AsyncJob, Household, Individual, Program
 from country_workspace.state import state
 from country_workspace.utils.imports import validate_alien_fields
@@ -88,7 +88,7 @@ def validate_queryset(queryset: QuerySet[Model], chunk_size: int = 2000, **kwarg
         if not first:
             return {"valid": valid, "invalid": invalid}
 
-        with state.set(tenant=first.country_office, program=first.program):
+        with area_choices_ctx(), state.set(tenant=first.country_office, program=first.program):
             if issubclass(queryset.model, Household):
                 # Reverse-FK prefetch for Household.members; include forward FKs for Individuals
                 prefetch_members = Prefetch(

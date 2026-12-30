@@ -18,6 +18,7 @@ class OfficeAdmin(SyncAdminMixin, BaseModelAdmin):
     ordering = ("name",)
     sync_config = SyncAdminConfig(
         targets=[
+            TargetConfig(target=Target.COUNTRIES),  # offices refer to them
             TargetConfig(target=Target.OFFICES),
             TargetConfig(target=Target.BENEFICIARY_GROUPS),
             TargetConfig(target=Target.PROGRAMS),

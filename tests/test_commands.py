@@ -18,12 +18,21 @@ from responses import RequestsMock
 from country_workspace.management.commands.sync import (
     Command as SyncCommand,
     run_flex_fields_sync,
-    run_geo_sync,
-    run_program_sync,
 )
+from country_workspace.contrib.hope.sync.runner import GEO_SYNCS, PROGRAM_SYNCS
 import country_workspace.management.commands.gen_rdi as gen_rdi_cmd
+from country_workspace.models import Program
 from country_workspace.models.flex_file import FlexFieldFile
 from country_workspace.utils.gen_rdi import GenerationMode, GeneratorConfig
+from testutils.factories import (
+    AreaFactory,
+    AreaTypeFactory,
+    BatchFactory,
+    CountryFactory,
+    OfficeFactory,
+    ProgramFactory,
+)
+from testutils.factories.program import BeneficiaryGroupFactory
 
 
 if TYPE_CHECKING:
@@ -155,50 +164,6 @@ def test_upgrade_sync(mocker: MockerFixture, environment: dict[str, str]) -> Non
     handle_mock.assert_called_once()
 
 
-@pytest.mark.parametrize("delta_sync", [False, True])
-def test_run_program_sync(mocker: MockerFixture, delta_sync: bool) -> None:
-    offices_stats = {"add": 1, "upd": 2, "errors": []}
-    bg_stats = {"add": 0, "upd": 0, "errors": []}
-    programs_stats = {"add": 3, "upd": 4, "errors": []}
-    sync_offices_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_offices", return_value=offices_stats
-    )
-    sync_beneficiary_groups_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_beneficiary_groups", return_value=bg_stats
-    )
-    sync_programs_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_programs", return_value=programs_stats
-    )
-
-    result = run_program_sync(delta_sync=delta_sync)
-
-    sync_offices_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_beneficiary_groups_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_programs_mock.assert_called_once_with(delta_sync=delta_sync)
-    assert result == {"offices": offices_stats, "beneficiary_groups": bg_stats, "programs": programs_stats}
-
-
-@pytest.mark.parametrize("delta_sync", [False, True])
-def test_run_geo_sync(mocker: MockerFixture, delta_sync: bool) -> None:
-    countries_stats = {"add": 1, "upd": 0, "errors": []}
-    area_types_stats = {"add": 0, "upd": 2, "errors": []}
-    areas_stats = {"add": 5, "upd": 1, "errors": []}
-    sync_countries_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_countries", return_value=countries_stats
-    )
-    sync_area_types_mock = mocker.patch(
-        "country_workspace.management.commands.sync.sync_area_types", return_value=area_types_stats
-    )
-    sync_areas_mock = mocker.patch("country_workspace.management.commands.sync.sync_areas", return_value=areas_stats)
-
-    result = run_geo_sync(delta_sync=delta_sync)
-
-    sync_countries_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_area_types_mock.assert_called_once_with(delta_sync=delta_sync)
-    sync_areas_mock.assert_called_once_with(delta_sync=delta_sync)
-    assert result == {"countries": countries_stats, "area_types": area_types_stats, "areas": areas_stats}
-
-
 def test_run_flex_fields_sync(mocker: MockerFixture) -> None:
     refresh = mocker.patch("country_workspace.management.commands.sync.SyncLog.objects.refresh", return_value=7)
 
@@ -208,47 +173,26 @@ def test_run_flex_fields_sync(mocker: MockerFixture) -> None:
     assert result == {"refreshed": 7}
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.xdist_group("remote")
 @pytest.mark.parametrize(
-    (
-        "cli_args",
-        "run_program_sync_expected",
-        "run_geo_sync_expected",
-        "run_flex_fields_sync_expected",
-        "delta_expected",
-    ),
+    ("cli_args", "names", "flex_fields", "delta_sync"),
     [
-        ([], 1, 1, 1, False),
-        (["--only-context-programs"], 1, 0, 0, False),
-        (["--only-context-geo"], 0, 1, 0, False),
-        (["--only-flex-fields"], 0, 0, 1, False),
-        (["--delta"], 1, 1, 1, True),
+        ([], [*PROGRAM_SYNCS, *GEO_SYNCS], True, False),
+        (["--only-context-programs"], [*PROGRAM_SYNCS], False, False),
+        (["--only-context-geo"], [*GEO_SYNCS], False, False),
+        (["--only-flex-fields"], None, True, False),
+        (["--delta"], [*PROGRAM_SYNCS, *GEO_SYNCS], True, True),
     ],
 )
 def test_sync(
-    mocker: MockerFixture,
-    environment: dict[str, str],
-    cli_args: list[str],
-    run_program_sync_expected: int,
-    run_geo_sync_expected: int,
-    run_flex_fields_sync_expected: int,
-    delta_expected: bool,
+    mocker: MockerFixture, cli_args: list[str], names: list[str] | None, flex_fields: bool, delta_sync: bool
 ) -> None:
-    out = StringIO()
-    run_program_sync_mock = mocker.patch("country_workspace.management.commands.sync.run_program_sync")
-    run_geo_sync_mock = mocker.patch("country_workspace.management.commands.sync.run_geo_sync")
-    run_flex_fields_sync_mock = mocker.patch("country_workspace.management.commands.sync.run_flex_fields_sync")
+    run_hope_sync = mocker.patch("country_workspace.management.commands.sync.run_hope_sync", return_value={})
+    run_flex_fields = mocker.patch("country_workspace.management.commands.sync.run_flex_fields_sync")
 
-    call_command("sync", *cli_args, stdout=out)
+    call_command("sync", *cli_args, stdout=StringIO())
 
-    assert run_program_sync_mock.call_count == run_program_sync_expected
-    assert run_geo_sync_mock.call_count == run_geo_sync_expected
-    assert run_flex_fields_sync_mock.call_count == run_flex_fields_sync_expected
-    if run_program_sync_expected:
-        run_program_sync_mock.assert_called_with(delta_sync=delta_expected)
-    if run_geo_sync_expected:
-        run_geo_sync_mock.assert_called_with(delta_sync=delta_expected)
+    assert run_hope_sync.call_args_list == ([] if names is None else [mocker.call(names, delta_sync=delta_sync)])
+    assert run_flex_fields.call_count == flex_fields
 
 
 @pytest.mark.parametrize(
@@ -797,3 +741,199 @@ def test_migrate_flex_files_reverse_dry_run_writes_nothing(converted_individual)
     assert converted_individual.flex_fields["photo"] == flex_file.reference
     assert converted_individual.flex_field_files.filter(pk=flex_file.pk).exists()
     assert "[dry-run] individual: restored 1 record(s), 1 file(s)" in out.getvalue()
+
+
+@pytest.fixture
+def hope_records(mocker: MockerFixture) -> dict[str, list[dict[str, Any]]]:
+    records: dict[str, list[dict[str, Any]]] = {}
+    client = mocker.patch("country_workspace.management.commands.relink_hope_ids.HopeClient").return_value
+    client.get.side_effect = lambda path, params=None: iter(records.get(path, []))
+    return records
+
+
+def _program(hope_id: str, code: str, is_social_worker_program: Any = False) -> dict[str, Any]:
+    return {
+        "id": hope_id,
+        "business_area_code": "0060",
+        "code": code,
+        "is_social_worker_program": is_social_worker_program,
+    }
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry_run"])
+def test_relink_hope_ids(hope_records: dict[str, list[dict[str, Any]]], dry_run: bool) -> None:
+    office = OfficeFactory(hope_id="office-old", code="0060")
+    group = BeneficiaryGroupFactory(hope_id="group-old", name="Household")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    country = CountryFactory(hope_id="country-old", iso_code2="AF")
+    area_type = AreaTypeFactory(hope_id="area-type-old", country=country, area_level=1, name="Province")
+    area = AreaFactory(hope_id="area-old", p_code="AF01", area_type=area_type)
+    hope_records.update(
+        {
+            "business-areas": [{"id": "office-new", "code": "0060"}],
+            "beneficiary-groups": [{"id": "group-new", "name": "Household"}],
+            "programs": [_program("program-new", "P1")],
+            "lookups/country": [{"id": "country-new", "iso_code2": "AF"}],
+            # HOPE refers to the area type's country by its new id, so countries must be relinked first.
+            "areatypes": [{"id": "area-type-new", "country": "country-new", "area_level": 1, "name": "Province"}],
+            "areas": [{"id": "area-new", "p_code": "AF01"}],
+        }
+    )
+    out = StringIO()
+
+    call_command("relink_hope_ids", dry_run=dry_run, stdout=out, stderr=StringIO())
+
+    for instance, name in [
+        (office, "office"),
+        (group, "group"),
+        (program, "program"),
+        (country, "country"),
+        (area_type, "area-type"),
+        (area, "area"),
+    ]:
+        instance.refresh_from_db()
+        assert instance.hope_id == f"{name}-{'old' if dry_run else 'new'}"
+    assert out.getvalue().count("would relink 1," if dry_run else "relinked 1,") == 6
+    assert ("Dry run: nothing was saved." in out.getvalue()) is dry_run
+
+
+def test_relink_hope_ids_skips(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    ProgramFactory(hope_id="program-a", code="DUP", country_office=office)
+    ProgramFactory(hope_id="program-b", code="DUP", country_office=office)
+    hope_records.update(
+        {
+            "business-areas": [
+                {"id": "office-1", "code": "0060"},  # already linked
+                {"id": "office-2", "code": "9999"},  # no local office with this code
+                {"id": "office-3", "code": ""},  # no natural key
+                {"id": None, "code": "0060"},  # no id
+            ],
+            "programs": [_program("program-new", "DUP")],  # ambiguous
+        }
+    )
+    out, err = StringIO(), StringIO()
+
+    call_command("relink_hope_ids", stdout=out, stderr=err)
+
+    office.refresh_from_db()
+    assert office.hope_id == "office-1"
+    assert set(Program.objects.values_list("hope_id", flat=True)) == {"program-a", "program-b"}
+    assert "offices: relinked 0, 0 conflict(s)" in out.getvalue()
+    assert "programs: relinked 0, 1 conflict(s)" in out.getvalue()
+    assert "more than one local record matches" in err.getvalue()
+
+
+def test_relink_hope_ids_selected_models(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    out = StringIO()
+    call_command("relink_hope_ids", "areas", "offices", stdout=out)
+    assert out.getvalue().splitlines() == ["offices: relinked 0, 0 conflict(s)", "areas: relinked 0, 0 conflict(s)"]
+
+
+def test_relink_hope_ids_unknown_model() -> None:
+    with pytest.raises(CommandError, match="Unknown model"):
+        call_command("relink_hope_ids", "households")
+
+
+def test_relink_hope_ids_requests_stable_ordering(mocker: MockerFixture) -> None:
+    client = mocker.patch("country_workspace.management.commands.relink_hope_ids.HopeClient").return_value
+    client.get.return_value = iter([])
+    call_command("relink_hope_ids", "areas", stdout=StringIO())
+    client.get.assert_called_once_with("areas", params={"format": "json", "ordering": "id"})
+
+
+def test_relink_hope_ids_current_id_still_in_hope(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    # The office's code was reused in HOPE by another business area; the office's own id still exists there.
+    office = OfficeFactory(hope_id="office-old", code="0060")
+    hope_records["business-areas"] = [{"id": "office-new", "code": "0060"}, {"id": "office-old", "code": "0061"}]
+    out, err = StringIO(), StringIO()
+
+    call_command("relink_hope_ids", "offices", stdout=out, stderr=err)
+
+    office.refresh_from_db()
+    assert office.hope_id == "office-old"
+    assert "current hope_id 'office-old' still exists in HOPE" in err.getvalue()
+    assert "offices: relinked 0, 1 conflict(s)" in out.getvalue()
+
+
+def test_relink_hope_ids_duplicate_already_linked(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    # A previous sync already created a duplicate programme with the new HOPE id.
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    ProgramFactory(hope_id="program-new", code="P1", country_office=office)
+    hope_records["business-areas"] = [{"id": "office-1", "code": "0060"}]
+    hope_records["programs"] = [_program("program-new", "P1")]
+    out, err = StringIO(), StringIO()
+
+    call_command("relink_hope_ids", "programs", stdout=out, stderr=err)
+
+    assert "more than one local record matches (hope_ids: program-new, program-old)" in err.getvalue()
+    assert "programs: relinked 0, 1 conflict(s)" in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("hope_is_social", "has_data", "relinked"),
+    [
+        (False, True, True),  # same type
+        (True, False, True),  # type differs, no data: the next sync can change the type
+        (True, True, False),  # type differs and the programme has data
+        (None, False, False),  # invalid type in HOPE
+    ],
+    ids=["same_type", "type_differs_no_data", "type_differs_with_data", "invalid_type"],
+)
+def test_relink_hope_ids_program_type(
+    hope_records: dict[str, list[dict[str, Any]]],
+    hope_is_social: bool | None,
+    has_data: bool,
+    relinked: bool,
+) -> None:
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office, is_social_worker_program=False)
+    if has_data:
+        BatchFactory(program=program, country_office=office)
+    hope_records["business-areas"] = [{"id": "office-1", "code": "0060"}]
+    hope_records["programs"] = [_program("program-new", "P1", hope_is_social)]
+    err = StringIO()
+
+    call_command("relink_hope_ids", "programs", stdout=StringIO(), stderr=err)
+
+    program.refresh_from_db()
+    assert program.hope_id == ("program-new" if relinked else "program-old")
+    assert bool(err.getvalue()) is not relinked
+
+
+def test_relink_hope_ids_new_id_used_by_other_record(hope_records: dict[str, list[dict[str, Any]]]) -> None:
+    office = OfficeFactory(hope_id="office-1", code="0060")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    ProgramFactory(hope_id="program-new", code="P2", country_office=office)
+    hope_records["business-areas"] = [{"id": "office-1", "code": "0060"}]
+    hope_records["programs"] = [_program("program-new", "P1")]
+    err = StringIO()
+
+    call_command("relink_hope_ids", "programs", stdout=StringIO(), stderr=err)
+
+    program.refresh_from_db()
+    assert program.hope_id == "program-old"
+    assert "hope_id 'program-new' already belongs to another local record" in err.getvalue()
+
+
+@pytest.mark.parametrize("models", [(), ("programs",)], ids=["office_conflict", "offices_not_relinked"])
+def test_relink_hope_ids_program_office_not_linked(
+    hope_records: dict[str, list[dict[str, Any]]], models: tuple[str, ...]
+) -> None:
+    office = OfficeFactory(hope_id="office-old", code="0060")
+    program = ProgramFactory(hope_id="program-old", code="P1", country_office=office)
+    hope_records["business-areas"] = [{"id": "office-new", "code": "0060"}]
+    if not models:
+        # Code 0060 now belongs to another business area in HOPE; the office's own id is still there.
+        hope_records["business-areas"].append({"id": "office-old", "code": "0061"})
+    hope_records["programs"] = [_program("program-new", "P1")]
+    err = StringIO()
+
+    call_command("relink_hope_ids", *models, stdout=StringIO(), stderr=err)
+
+    program.refresh_from_db()
+    office.refresh_from_db()
+    assert office.hope_id == "office-old"
+    assert program.hope_id == "program-old"
+    assert "office '0060' (hope_id 'office-old') is not linked to the HOPE business area" in err.getvalue()

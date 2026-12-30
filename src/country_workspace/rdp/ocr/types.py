@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal, ReadOnly, TypedDict
 
 from django.db.models import TextChoices
@@ -38,6 +39,50 @@ class OcrResultMessage(TypedDict):
     batch_index: int
     batch_total: int
     documents: list[OcrDocumentResult]
+
+
+class OcrUnitResult(TypedDict):
+    """Result received from Hope Documents for one OCR unit."""
+
+    batch_id: str
+    received_at: str
+    status: Literal["ok", "error"]
+    found: bool
+    match: list[str | float] | None
+    error: str | None
+
+
+class OcrBatchStatus(TextChoices):
+    NOT_PUBLISHED = "NOT_PUBLISHED", _("Not published yet")
+    AWAITING = "AWAITING", _("Awaiting results")
+    RETURNED = "RETURNED", _("Returned")
+    EXPIRED = "EXPIRED", _("Expired")
+    NOT_SENT = "NOT_SENT", _("Not sent")
+
+
+class OcrBatchRow(TypedDict):
+    """One OCR request (batch) of the current attempt with the state of its units."""
+
+    batch_id: str
+    index: int
+    size: int
+    returned: int
+    pending: int
+    failed: int
+    status: OcrBatchStatus
+    publish_outcome: str | None
+    published_at: datetime | None
+    received_at: datetime | None
+    last_result_at: datetime | None
+    expired_at: datetime | None
+
+
+class OcrBatchStats(TypedDict):
+    total: int
+    returned: int
+    awaiting: int
+    expired: int
+    not_sent: int
 
 
 class OcrFindingType(TextChoices):
