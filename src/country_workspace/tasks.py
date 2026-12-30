@@ -19,9 +19,10 @@ from country_workspace.cache.handlers import suppress_cache_updates
 from country_workspace.cache.manager import cache_manager
 from country_workspace.config.celery import app
 from country_workspace.contrib.dedup_engine import make_biographic_client, make_biometric_client
+from country_workspace.contrib.hope.sync.runner import run_hope_sync
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.exceptions import RemoteError, RemoteUnavailableError
-from country_workspace.management.commands.sync import run_flex_fields_sync, run_geo_sync, run_program_sync
+from country_workspace.management.commands.sync import run_flex_fields_sync
 from country_workspace.models import AsyncJob, Batch, Rdp, Rdi, Household, Individual, Program
 from country_workspace.models.jobs import GracefulJobCancellationError
 from country_workspace.models.rdp import NON_TERMINAL_RDP_STATUSES
@@ -210,52 +211,53 @@ def sync_hope_data() -> dict[str, dict[str, Any]]:
 
     Runs the same routines exposed by the ``sync`` management command:
 
-    * programs / offices / beneficiary groups (delta sync);
-    * countries / area types / areas (delta sync);
+    * countries, offices, beneficiary groups, programs, area types and areas,
+      in dependency order (delta sync);
     * HOPE flex field lookups (equivalent of the ``sync_flex_fields`` admin
       button).
 
-    Programs and geo run in *delta* mode so each hourly tick only fetches
+    The first group runs in *delta* mode so each hourly tick only fetches
     records changed since the previous successful sync, keeping load on
-    HOPE small. Errors in one block do not prevent the others from
-    running; failures are logged and reported to Sentry instead of being
-    re-raised, so a transient HOPE outage does not flood the worker with
-    retries.
+    HOPE small. An error in one sync does not prevent unrelated ones from
+    running; only the syncs that depend on it are not run. Failures are
+    logged and reported to Sentry instead of being re-raised, so a
+    transient HOPE outage does not flood the worker with retries.
 
-    Returns a per-block dict with the underlying sync stats so the result
-    is inspectable from Flower / the Django admin. Successful entries look
-    like::
+    Returns one entry per sync so the result is inspectable from Flower /
+    the Django admin::
 
         {
-            "programs": {
-                "status": "ok",
-                "details": {
-                    "offices": {"add": 1, "upd": 2, "errors": []},
-                    ...
-                },
-            },
-            "geo": {"status": "ok", "details": {...}},
+            "countries": {"status": "ok", "details": {"add": 1, "upd": 2, ...}},
+            "offices": {"status": "error", "error": "<message>"},
+            "programs": {"status": "blocked", "blocked_by": ["offices"]},
+            ...
             "flex_fields": {"status": "ok", "details": {"refreshed": 5}},
         }
-
-    On failure the corresponding block carries ``{"status": "error",
-    "error": "<message>"}`` instead of ``details``.
     """
     results: dict[str, dict[str, Any]] = {}
-    runners = (
-        ("programs", lambda: run_program_sync(delta_sync=True)),
-        ("geo", lambda: run_geo_sync(delta_sync=True)),
-        ("flex_fields", run_flex_fields_sync),
-    )
-    for label, runner in runners:
-        try:
-            details = runner()
-        except Exception as exc:
-            logger.exception("Periodic HOPE %s sync failed", label)
-            sentry_sdk.capture_exception(exc)
-            results[label] = {"status": "error", "error": str(exc)}
-        else:
-            results[label] = {"status": "ok", "details": details}
+    try:
+        synced = run_hope_sync(delta_sync=True)
+    except Exception as exc:
+        logger.exception("Periodic HOPE sync could not start")
+        sentry_sdk.capture_exception(exc)
+        results["hope"] = {"status": "error", "error": str(exc)}
+    else:
+        for name, result in synced.items():
+            if result.error:
+                sentry_sdk.capture_exception(result.error)
+                results[name] = {"status": "error", "error": str(result.error)}
+            elif result.blocked_by:
+                results[name] = {"status": "blocked", "blocked_by": list(result.blocked_by)}
+            else:
+                results[name] = {"status": "ok", "details": result.stats}
+    try:
+        details = run_flex_fields_sync()
+    except Exception as exc:
+        logger.exception("Periodic HOPE flex_fields sync failed")
+        sentry_sdk.capture_exception(exc)
+        results["flex_fields"] = {"status": "error", "error": str(exc)}
+    else:
+        results["flex_fields"] = {"status": "ok", "details": details}
     return results
 
 

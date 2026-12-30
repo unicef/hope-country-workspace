@@ -7,6 +7,7 @@ from country_workspace.cache.manager import cache_manager
 from country_workspace.config.celery import app, init_sentry
 from country_workspace.constants import HOUSEHOLD_ROLE_REF_FIELDS
 from country_workspace.exceptions import RemoteError
+from country_workspace.contrib.hope.sync.runner import SyncResult
 from country_workspace.models import Household, Individual, Batch, Rdp, Rdi, AsyncJob
 from country_workspace.models.jobs import GracefulJobCancellationError
 from country_workspace.tasks import (
@@ -473,40 +474,50 @@ def test_clean_program_data_deletes_collector_referenced_within_deleted_program(
 
 
 def test_sync_hope_data_runs_delta_and_flex_fields(mocker):
-    program_details = {"offices": {"add": 1, "upd": 0, "errors": []}}
-    geo_details = {"countries": {"add": 0, "upd": 3, "errors": []}}
-    flex_details = {"refreshed": 5}
-    program_runner = mocker.patch("country_workspace.tasks.run_program_sync", return_value=program_details)
-    geo_runner = mocker.patch("country_workspace.tasks.run_geo_sync", return_value=geo_details)
-    flex_runner = mocker.patch("country_workspace.tasks.run_flex_fields_sync", return_value=flex_details)
+    stats = {"add": 1, "upd": 0, "skip": 0, "errors": []}
+    hope_runner = mocker.patch(
+        "country_workspace.tasks.run_hope_sync", return_value={"countries": SyncResult(stats=stats)}
+    )
+    flex_runner = mocker.patch("country_workspace.tasks.run_flex_fields_sync", return_value={"refreshed": 5})
 
     result = sync_hope_data.run()
 
-    program_runner.assert_called_once_with(delta_sync=True)
-    geo_runner.assert_called_once_with(delta_sync=True)
+    hope_runner.assert_called_once_with(delta_sync=True)
     flex_runner.assert_called_once_with()
     assert result == {
-        "programs": {"status": "ok", "details": program_details},
-        "geo": {"status": "ok", "details": geo_details},
-        "flex_fields": {"status": "ok", "details": flex_details},
+        "countries": {"status": "ok", "details": stats},
+        "flex_fields": {"status": "ok", "details": {"refreshed": 5}},
     }
 
 
-def test_sync_hope_data_isolates_failures(mocker):
-    mocker.patch("country_workspace.tasks.run_program_sync", side_effect=RuntimeError("boom"))
-    geo_runner = mocker.patch(
-        "country_workspace.tasks.run_geo_sync", return_value={"countries": {"add": 0, "upd": 0, "errors": []}}
+def test_sync_hope_data_reports_failures(mocker):
+    hope_error, flex_error = RuntimeError("boom"), RuntimeError("bang")
+    mocker.patch(
+        "country_workspace.tasks.run_hope_sync",
+        return_value={"offices": SyncResult(error=hope_error), "programs": SyncResult(blocked_by=("offices",))},
     )
-    flex_runner = mocker.patch("country_workspace.tasks.run_flex_fields_sync", return_value={"refreshed": 0})
+    mocker.patch("country_workspace.tasks.run_flex_fields_sync", side_effect=flex_error)
     capture = mocker.patch("country_workspace.tasks.sentry_sdk.capture_exception")
 
     result = sync_hope_data.run()
 
-    geo_runner.assert_called_once_with(delta_sync=True)
-    flex_runner.assert_called_once_with()
+    assert capture.call_args_list == [mocker.call(hope_error), mocker.call(flex_error)]
+    assert result == {
+        "offices": {"status": "error", "error": "boom"},
+        "programs": {"status": "blocked", "blocked_by": ["offices"]},
+        "flex_fields": {"status": "error", "error": "bang"},
+    }
+
+
+def test_sync_hope_data_isolates_start_failure(mocker):
+    mocker.patch("country_workspace.tasks.run_hope_sync", side_effect=RuntimeError("boom"))
+    mocker.patch("country_workspace.tasks.run_flex_fields_sync", return_value={"refreshed": 0})
+    capture = mocker.patch("country_workspace.tasks.sentry_sdk.capture_exception")
+
+    result = sync_hope_data.run()
+
     capture.assert_called_once()
-    assert result["programs"] == {"status": "error", "error": "boom"}
-    assert result["geo"]["status"] == "ok"
+    assert result["hope"] == {"status": "error", "error": "boom"}
     assert result["flex_fields"]["status"] == "ok"
 
 

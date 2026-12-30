@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, call
 
@@ -5,10 +6,11 @@ import pytest
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.utils import timezone
+from hope_sync import SyncStore
 from pytest_mock import MockerFixture
 from testutils.factories import SyncLogFactory, FieldDefinitionFactory
 
-from country_workspace.models import SyncLog
+from country_workspace.models import Office, SyncLog
 
 if TYPE_CHECKING:
     from hope_flex_fields.models import FieldDefinition
@@ -178,3 +180,31 @@ def test_sync_manager_register_sync(mocker: MockerFixture):
 
     sync_log.refresh_from_db()
     assert sync_log.last_update_date > new_update_time
+
+
+@pytest.mark.django_db
+def test_sync_manager_register_sync_at(mocker: MockerFixture):
+    content_type = ContentType.objects.create(app_label="test_app", model="test_model")
+    mocker.patch("django.contrib.contenttypes.models.ContentType.objects.get_for_model", return_value=content_type)
+    started = timezone.now() - timedelta(minutes=5)
+
+    SyncLog.objects.register_sync(MagicMock(), at=started)
+
+    assert SyncLog.objects.get(content_type=content_type).last_update_date == started
+
+
+@pytest.mark.django_db
+def test_sync_manager_last_sync():
+    content_type = ContentType.objects.get_for_model(Office)
+    started = timezone.now() - timedelta(minutes=5)
+    SyncLogFactory(content_type=content_type, name="other", object_id=None, last_update_date=timezone.now())
+    SyncLogFactory(content_type=content_type, name=None, object_id=1, last_update_date=timezone.now())
+    assert SyncLog.objects.last_sync(Office) is None
+
+    SyncLog.objects.register_sync(Office, at=started)
+
+    assert SyncLog.objects.last_sync(Office) == started
+
+
+def test_sync_manager_is_a_sync_store():
+    assert isinstance(SyncLog.objects, SyncStore)

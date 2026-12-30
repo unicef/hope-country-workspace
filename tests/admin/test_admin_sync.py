@@ -47,24 +47,14 @@ def app(django_app_factory: "MixinWithInstanceVariables", admin_user: "User") ->
     ids=["Office", "Program", "Country", "AreaType", "Area", "Project"],
 )
 @pytest.mark.parametrize("delta_sync", [False, True], ids=["full", "delta"])
-@pytest.mark.parametrize("scenario", ["success", "error"], ids=["success", "error"])
 def test_admin_sync(
     app: "CWTestApp",
     mocker: MockerFixture,
     model: type[Model],
     admin_app: str,
     delta_sync: bool,
-    scenario: str,
 ) -> None:
-    result = {
-        model._meta.model_name: {"add": 1, "upd": 2, "errors": []}
-        if scenario == "success"
-        else {
-            "add": 0,
-            "upd": 0,
-            "errors": [f"Error 1 for {model._meta.model_name}", f"Error 2 for {model._meta.model_name}"],
-        }
-    }
+    result = {model._meta.model_name: {"add": 1, "upd": 2, "skip": 3, "errors": []}}
     mock_run = mocker.patch("country_workspace.admin.sync.run_sync", return_value=result)
     mock_msg = mocker.patch.object(SyncAdminMixin, "message_user")
 
@@ -77,20 +67,15 @@ def test_admin_sync(
     expected_text = (
         "Synchronization is scheduled."
         if not delta_sync
-        else (
-            f"{model._meta.model_name}: 1 created - 2 updated"
-            if scenario == "success"
-            else f"Error 1 for {model._meta.model_name} | Error 2 for {model._meta.model_name}"
-        )
+        else f"{model._meta.model_name}: 1 created - 2 updated - 3 skipped"
     )
-    expected_level = messages.SUCCESS if not delta_sync or scenario == "success" else messages.ERROR
     response = app.get(reverse(url_name))
 
     assert response.status_code == 302
     mock_run.assert_called_once()
     cfg = mock_run.call_args.kwargs["config"]
     assert all(target.get("args", {}).get("delta_sync", False) is delta_sync for target in cfg["targets"])
-    mock_msg.assert_called_once_with(mocker.ANY, expected_text, level=expected_level)
+    mock_msg.assert_called_once_with(mocker.ANY, expected_text, level=messages.SUCCESS)
 
 
 def test_admin_sync_delta_hope_sync_error(app: "CWTestApp", mocker: MockerFixture) -> None:
