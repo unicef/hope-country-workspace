@@ -148,29 +148,18 @@ CACHES = {
     "default": {
         "BACKEND": "redis_lock.django_cache.RedisCache",
         "LOCATION": CACHE_URL,
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "SOCKET_TIMEOUT": 70,
-        },
+        "OPTIONS": {"SOCKET_TIMEOUT": 70},
     },
     "sessions": {
-        "BACKEND": "django_redis.cache.RedisCache",
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": env("SESSION_CACHE_LOCATION"),
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "IGNORE_EXCEPTIONS": True,
-        },
     },
     "select2": {
-        "BACKEND": "django_redis.cache.RedisCache",
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": SELECT2_CACHE or CACHE_URL,
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "SOCKET_TIMEOUT": 70,
-        },
+        "OPTIONS": {"socket_timeout": 70},
     },
 }
-DJANGO_REDIS_LOG_IGNORED_EXCEPTIONS = True
 
 # Bitcaster Configuration
 BITCASTER_API_URL = env("BITCASTER_API_URL")
