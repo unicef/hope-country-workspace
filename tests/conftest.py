@@ -102,6 +102,7 @@ def pytest_configure(config):
     from django.conf import settings
 
     settings.ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+    settings.AUTHENTICATION_BACKENDS += ("django.contrib.auth.backends.ModelBackend",)
     settings.SIGNING_BACKEND = "testutils.signers.PlainSigner"
     settings.CSRF_TRUSTED_ORIGINS = ["http://testserver"]
     settings.CELERY_TASK_ALWAYS_EAGER = True

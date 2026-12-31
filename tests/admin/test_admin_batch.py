@@ -94,7 +94,7 @@ class TestBatchAdminHouseholdsButton:
 
         assert btn.visible is True
         assert btn.label == "Custom Groups"  # Uses plural
-        assert "/admin/country_workspace/household/" in btn.href
+        assert reverse("admin:country_workspace_household_changelist") in btn.href
         assert f"batch__exact={batch_with_households.pk}" in btn.href
 
     def test_households_button_master_detail_true_with_singular_label(
@@ -115,7 +115,7 @@ class TestBatchAdminHouseholdsButton:
 
         assert btn.visible is True
         assert btn.label == "Custom Group"  # Uses singular when plural is empty
-        assert "/admin/country_workspace/household/" in btn.href
+        assert reverse("admin:country_workspace_household_changelist") in btn.href
 
     def test_households_button_master_detail_true_no_labels(
         self, batch_admin_instance: BatchAdmin, batch_with_households: "Batch"
@@ -135,7 +135,7 @@ class TestBatchAdminHouseholdsButton:
 
         assert btn.visible is True
         assert btn.label == _("Household")  # Default fallback
-        assert "/admin/country_workspace/household/" in btn.href
+        assert reverse("admin:country_workspace_household_changelist") in btn.href
 
     def test_households_button_no_beneficiary_group(
         self, batch_admin_instance: BatchAdmin, batch_with_households: "Batch"
@@ -148,7 +148,7 @@ class TestBatchAdminHouseholdsButton:
         batch_admin_instance.households.func(batch_admin_instance, btn)
 
         assert btn.visible is True
-        assert "/admin/country_workspace/household/" in btn.href
+        assert reverse("admin:country_workspace_household_changelist") in btn.href
         assert f"batch__exact={batch_with_households.pk}" in btn.href
 
 

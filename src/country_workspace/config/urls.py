@@ -7,7 +7,7 @@ from django.urls import include, path
 from country_workspace.workspaces.sites import workspace
 
 urlpatterns = [
-    path("admin/", admin.site.urls),
+    path(f"{settings.ADMIN_PANEL_URL}/", admin.site.urls),
     path("api/rest/", include("country_workspace.api.urls", namespace="api")),
     path("security/", include("unicef_security.urls", namespace="security")),
     path("social/", include("social_django.urls", namespace="social")),

@@ -1,7 +1,13 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from django.contrib.auth import authenticate
 from django.urls import reverse
+from testutils.factories import SuperUserFactory, UserFactory
+from testutils.perms import get_group
+
+from country_workspace.config import env, settings as cw_settings
+from country_workspace.models import User
 
 if TYPE_CHECKING:
     from django_webtest import DjangoTestApp
@@ -19,8 +25,6 @@ def app(
     mocked_responses: "RequestsMock",
     settings: "LazySettings",
 ) -> "DjangoTestApp":
-    from testutils.factories import UserFactory
-
     settings.SUPERUSERS = ["superuser"]
     UserFactory(username="superuser", is_staff=False, is_superuser=False)
     UserFactory(username="user", is_staff=False, is_superuser=False)
@@ -28,8 +32,6 @@ def app(
 
 
 def test_login_enable_superuser(app: "DjangoTestApp", settings: "LazySettings") -> None:
-    from country_workspace.models import User
-
     settings.FLAGS = {"LOCAL_LOGIN": [("boolean", True)]}
 
     url = reverse("workspace:login")
@@ -47,8 +49,6 @@ def test_login_enable_superuser(app: "DjangoTestApp", settings: "LazySettings") 
 
 
 def test_login_usse(app: "DjangoTestApp", settings: "LazySettings") -> None:
-    from country_workspace.models import User
-
     settings.FLAGS = {"LOCAL_LOGIN": [("boolean", True)]}
 
     url = reverse("workspace:login")
@@ -77,3 +77,18 @@ def test_sso_login_uses_post(client, settings: "LazySettings") -> None:
         content = response.content.decode()
         assert f'action="{begin}"' in content
         assert f'href="{begin}"' not in content
+
+
+def test_default_authentication_backends(settings: "LazySettings") -> None:
+    settings.AUTHENTICATION_BACKENDS = list(cw_settings.AUTHENTICATION_BACKENDS)
+    for backend in env("EXTRA_AUTHENTICATION_BACKENDS"):
+        settings.AUTHENTICATION_BACKENDS.remove(backend)
+
+    staff = UserFactory(is_staff=True)
+    permission = "hope_flex_fields.view_datachecker"
+    staff.groups.add(get_group(permissions=[permission]))
+    assert staff.has_perm(permission)
+
+    for user in (staff, SuperUserFactory()):
+        assert user.check_password(user._password)
+        assert authenticate(username=user.username, password=user._password) is None

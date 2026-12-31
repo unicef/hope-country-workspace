@@ -92,7 +92,7 @@ MIDDLEWARE = (
 
 AUTHENTICATION_BACKENDS = (
     "social_core.backends.azuread_tenant.AzureADTenantOAuth2",
-    "django.contrib.auth.backends.ModelBackend",
+    "unicef_security.backends.PermissionsBackend",
     "country_workspace.workspaces.backend.TenantBackend",
     *env("EXTRA_AUTHENTICATION_BACKENDS"),
 )
@@ -148,18 +148,16 @@ CACHES = {
     "default": {
         "BACKEND": "redis_lock.django_cache.RedisCache",
         "LOCATION": CACHE_URL,
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "SOCKET_TIMEOUT": 70,
-        },
+        "OPTIONS": {"SOCKET_TIMEOUT": 70},
+    },
+    "sessions": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": env("SESSION_CACHE_LOCATION"),
     },
     "select2": {
-        "BACKEND": "django_redis.cache.RedisCache",
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": SELECT2_CACHE or CACHE_URL,
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "SOCKET_TIMEOUT": 70,
-        },
+        "OPTIONS": {"socket_timeout": 70},
     },
 }
 
@@ -239,6 +237,8 @@ LOGGING = {
 SILENCED_SYSTEM_CHECKS = ["admin.E108", "models.E034"]
 
 CSRF_COOKIE_SECURE = env("CSRF_COOKIE_SECURE")
+SESSION_ENGINE = "django.contrib.sessions.backends.cached_db"
+SESSION_CACHE_ALIAS = "sessions"
 SESSION_COOKIE_AGE = env("SESSION_COOKIE_AGE")
 SESSION_COOKIE_SECURE = env("SESSION_COOKIE_SECURE")
 SESSION_EXPIRE_AT_BROWSER_CLOSE = env("SESSION_EXPIRE_AT_BROWSER_CLOSE")
@@ -246,6 +246,8 @@ CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 
 AUTH_USER_MODEL = "country_workspace.User"
 SUPERUSERS = env("SUPERUSERS")
+
+ADMIN_PANEL_URL = env("ADMIN_PANEL_URL")
 
 from .fragments.app import *  # noqa: E402, F403
 from .fragments.celery import *  # noqa: E402, F403

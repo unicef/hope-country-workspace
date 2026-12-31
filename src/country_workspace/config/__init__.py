@@ -62,6 +62,7 @@ CONFIG: "dict[str, ConfigItem]" = {
         False,
         "ONA / INFORM API url",
     ),
+    "SESSION_CACHE_LOCATION": (str, "redis://redis:6379/2"),
     "CACHE_URL": (str, "redis://localhost:6379/0", "", True, setting("cache-url")),
     "SELECT2_CACHE": (
         str,
@@ -258,6 +259,7 @@ CONFIG: "dict[str, ConfigItem]" = {
     "BITCASTER_ORGANIZATION_SLUG": (str, "unicef", "unicef", False, "Bitcaster organization slug"),
     "BITCASTER_PROJECT_SLUG": (str, "hope", "hope", False, "Bitcaster project slug"),
     "BITCASTER_APPLICATION_SLUG": (str, "", "country-workspace", False, "Bitcaster application slug"),
+    "ADMIN_PANEL_URL": (str, "admin"),
 }
 
 env = SmartEnv(**CONFIG)
