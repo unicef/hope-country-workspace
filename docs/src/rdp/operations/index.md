@@ -9,10 +9,8 @@ own status.
 | Operation | When it appears | What it checks |
 | --- | --- | --- |
 | [Biometric deduplication](deduplication.md) | Enabled for the Programme | Photos for possible duplicates and image problems. |
+| [Biographic deduplication](biographic-deduplication.md) | Every Programme | Names, birth dates and phone numbers for possible duplicate people. |
 | [OCR](ocr.md) | Enabled for Country Workspace (off by default) | Whether an identity document image contains the expected document number. |
-
-If neither check is configured, Country Workspace skips **Operations** and
-[evaluates the RDP for push](../processing.md#findings-and-review).
 
 ## Configuration
 
@@ -20,10 +18,13 @@ When you [create an RDP](../create.md#configure-rdp-processing), set a limit
 for each check. The default is **Number of findings** set to **0**, so even
 one finding triggers review.
 
-**Findings rate** measures findings per 100 people. Biometric deduplication
-counts all selected people or household members, even those without photos.
-OCR counts only people with a [document selected for OCR](ocr.md#documents).
-Neither check counts people included solely as [external collectors](../push.md#collectors).
+**Findings rate** measures findings per 100 people. Biometric and biographic
+deduplication count all selected people or household members, even those
+without photos. OCR counts only people with a [document selected for OCR](ocr.md#documents).
+No check counts people included solely as [external collectors](../push.md#collectors).
+
+For both threshold types, biographic deduplication compares the number of
+[people with duplicates](biographic-deduplication.md#configuration), not findings.
 
 ## Processing
 
@@ -50,7 +51,8 @@ After resolving the error, click **Retry operations** and confirm.
 - If no check has failed, you can restart a **Running** OCR check when
   no more results are expected. [OCR](ocr.md#recovery) must be enabled.
   Completed work is preserved.
-- You cannot restart [biometric deduplication](deduplication.md#failed-biometric-operation)
+- You cannot restart [biometric](deduplication.md#failed-biometric-operation) or
+  [biographic](biographic-deduplication.md#failed-biographic-operation) deduplication
   while it is **Running**.
 
 You need **Can create RDP from selected beneficiaries** to retry operations.
@@ -59,7 +61,8 @@ For **Failure** next to the RDP name, follow the [push retry steps](../push.md#r
 ## Findings and review
 
 A check can finish with **Success** and still report findings such as a
-[possible duplicate](deduplication.md#findings) or a
+[duplicate photo](deduplication.md#findings), a
+[duplicate person](biographic-deduplication.md#findings) or a
 [document number mismatch](ocr.md#findings).
 
 Under **Operations**, click **View findings**. If you see only a count,

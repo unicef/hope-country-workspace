@@ -40,7 +40,7 @@ and creates a new one with status **Pending**.
 | **Push in progress** | `PUSH_PENDING` | Country Workspace is preparing the push, waiting for HOPE or transferring data. [Check the latest attempt](#recover-a-stuck-push). |
 | **Success** | `SUCCESS` | The push completed. [Check the import in HOPE](../step_by_step_guide/rdp.md#confirm-success). |
 | **Failure** | `FAILURE` | The push attempt failed. [Check the cause](troubleshooting.md#push-failed) before retrying. |
-| **Cancelled** | `CANCELLED` | This RDP will send no more data. A [biometric cleanup job](#cancel-an-rdp) may still be running. |
+| **Cancelled** | `CANCELLED` | This RDP will send no more data. A [DedupEngine cleanup job](#cancel-an-rdp) may still be running. |
 
 A Programme can have only one unfinished RDP. **Failure** still counts.
 Before creating another RDP, [retry the push](push.md#retry-a-failed-push)
@@ -52,7 +52,7 @@ A new RDP starts as **Pending**. If an operation fails, the RDP stays
 **Pending**. Check the error under **Operations** and follow the
 [operation recovery steps](troubleshooting.md#operation-requires-recovery).
 
-When all checks succeed or none are configured, Country Workspace
+When all checks succeed, Country Workspace
 evaluates the RDP. If no threshold is exceeded, the push starts
 automatically. Otherwise, the RDP shows **Awaiting review**.
 During Programme cleanup, Country Workspace skips this evaluation.
@@ -119,17 +119,19 @@ cancel an RDP that shows **Pending**, **Awaiting review** or **Failure**.
    that the import was deleted manually in HOPE.
 3. Check for **Cancelled** beside the RDP name.
 
-For biometric RDPs, Country Workspace checks the
-[Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle)
-before cancellation. Its current state can prevent cancellation.
-During Programme cleanup, Country Workspace skips this check and
+Before cancellation, Country Workspace checks the biographic
+[dataset](operations/biographic-deduplication.md#dataset-lifecycle) and, for
+biometric RDPs, the [Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle).
+The current state of either can prevent cancellation.
+During Programme cleanup, Country Workspace skips these checks and
 does not schedule a separate rejection job.
 
-If rejection is required, **Reject cancelled RDP deduplication set** can
+If rejection is required, one **Reject cancelled RDP deduplication set** job
+handles both. It can
 still be running when the RDP shows **Cancelled**. Check **Processing history**
 on the original RDP. If the job fails, click its name to read the error.
 
-If you used **Create clean RDP** with biometric deduplication, the
+If you used **Create clean RDP**, the
 [new RDP](review.md#replacement-rdp) stays **Pending** until that job succeeds.
 
 ## Staff Reset

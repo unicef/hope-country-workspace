@@ -25,6 +25,9 @@ x-common: &common
     dockerfile: docker/Dockerfile
     target: dist
   platform: linux/amd64
+  # Uploads (RDI files, pictures) are saved by the backend and read by the worker.
+  volumes:
+    - media:/var/country_workspace/media
 
   #  volumes:
   #    - ./src/:/app/src/
@@ -143,3 +146,4 @@ services:
 volumes:
   postgres_data14:
   azurite_data:
+  media:

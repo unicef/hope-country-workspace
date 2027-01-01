@@ -13,9 +13,12 @@ its limit. The push is paused until you choose an action.
    [Inspect the records](../step_by_step_guide/rdp.md#inspect-the-findings)
    and return to the RDP.
 
-One duplicate can involve two people. **Number of findings** counts that
-finding once, even if **Affected individuals** shows two. A limit of 1 allows
-one finding. The second triggers review.
+One duplicate can involve two people. For biometric deduplication,
+**Number of findings** counts that finding once, even if **Affected individuals**
+shows two. A limit of 1 allows one finding. The second triggers review.
+
+Biographic deduplication counts [people with duplicates](operations/biographic-deduplication.md#configuration)
+instead. If both people in a pair are in the RDP, they count as two, so a limit of 1 triggers review.
 
 For **Findings rate**, Country Workspace compares the exact rate with the
 limit before rounding the rate for display.
@@ -65,7 +68,7 @@ again to proceed.
 | No beneficiaries remain | Check who each operation would exclude or click **Go back** to choose another action. |
 | Results or selection changed | Reopen the RDP and review the latest findings. |
 | A record is invalid | [Resolve the validation error](create.md#if-the-rdp-does-not-appear) before trying again. |
-| DedupEngine reports a different state | Check the original [Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle). It must be in the `DEDUPLICATED` state. |
+| DedupEngine reports a different state | Check the original [Deduplication Set](operations/deduplication.md#deduplication-set-lifecycle) and biographic [dataset](operations/biographic-deduplication.md#dataset-lifecycle). Each one the RDP has must be in the `DEDUPLICATED` state. |
 
 ## Replacement RDP
 
@@ -73,8 +76,8 @@ Once the remaining records pass the creation checks, Country Workspace
 marks the original RDP **Cancelled** and opens a new one with `clean` at
 the end of its name. Click **Records** on the new RDP to see who remains.
 
-If the original RDP included biometric deduplication, the new RDP waits for
-**Reject cancelled RDP deduplication set**. Look in **Processing history**
+If the original RDP included biometric or biographic deduplication, the new RDP
+waits for **Reject cancelled RDP deduplication set**. Look in **Processing history**
 on the **original RDP**, even if only OCR triggered review. If the job failed,
 open it to read the error. **Retry operations** cannot restart this job.
 
@@ -87,10 +90,10 @@ but the new RDP skips OCR.
 | Choice on the form | Limit for the new check |
 | --- | --- |
 | Checked | **Number of findings** is **0**. |
-| Unchecked | **Number of findings** equals the number of findings that still apply after exclusions. |
+| Unchecked | **Number of findings** equals the number of findings that still apply after exclusions. For biographic deduplication, it is the number of remaining people with duplicates. |
 | Check was not listed | The original threshold type and value stay in place. |
 
-For example, both checks exceeded their limits. You kept biometric
+For example, biometric deduplication and OCR exceeded their limits. You kept biometric
 deduplication selected and cleared the OCR box. Of three OCR findings,
 one involved an excluded household. The new OCR limit is **2 findings**,
 even if you originally chose **Findings rate**. A third triggers review again.
@@ -103,6 +106,6 @@ click **View findings**.
 ## Cancel from review
 
 **Cancel RDP** stops the current RDP without creating another one.
-[Check any biometric cleanup](lifecycle.md#cancel-an-rdp), then
+[Check any DedupEngine cleanup](lifecycle.md#cancel-an-rdp), then
 [correct and validate the records](../step_by_step_guide/data_preparation.md#4-correct-and-update-records)
 if needed before [starting again](create.md).

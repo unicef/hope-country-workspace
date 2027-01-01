@@ -5,7 +5,8 @@ from flags.state import disable_flag, enable_flag
 from pytest_mock import MockerFixture
 
 from country_workspace.models import Program, RdpOperation
-from country_workspace.rdp.deduplication.forms import BiometricDeduplicationConfigForm
+from country_workspace.rdp.deduplication.biographic.forms import BiographicDeduplicationConfigForm
+from country_workspace.rdp.deduplication.biometric.forms import BiometricDeduplicationConfigForm
 from country_workspace.rdp.ocr.forms import OcrConfigForm
 from country_workspace.rdp.operations.definitions import (
     RDP_OPERATION_DEFINITIONS,
@@ -21,10 +22,18 @@ pytestmark = pytest.mark.django_db
 @pytest.mark.parametrize(
     ("biometric_enabled", "ocr_enabled", "expected"),
     [
-        (True, True, (RdpOperation.Type.BIOMETRIC_DEDUPLICATION, RdpOperation.Type.OCR)),
-        (True, False, (RdpOperation.Type.BIOMETRIC_DEDUPLICATION,)),
-        (False, True, (RdpOperation.Type.OCR,)),
-        (False, False, ()),
+        (
+            True,
+            True,
+            (
+                RdpOperation.Type.BIOMETRIC_DEDUPLICATION,
+                RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION,
+                RdpOperation.Type.OCR,
+            ),
+        ),
+        (True, False, (RdpOperation.Type.BIOMETRIC_DEDUPLICATION, RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION)),
+        (False, True, (RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION, RdpOperation.Type.OCR)),
+        (False, False, (RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION,)),
     ],
 )
 def test_get_enabled_rdp_operation_definitions(
@@ -33,6 +42,7 @@ def test_get_enabled_rdp_operation_definitions(
     ocr_enabled: bool,
     expected: tuple[RdpOperation.Type, ...],
 ) -> None:
+    """Biographic deduplication is always enabled; biometric depends on the Program and OCR on its flag."""
     program.biometric_deduplication_enabled = biometric_enabled
     if ocr_enabled:
         enable_flag("OCR")
@@ -40,6 +50,15 @@ def test_get_enabled_rdp_operation_definitions(
     definitions = get_enabled_rdp_operation_definitions(program)
 
     assert tuple(definition.operation_type for definition in definitions) == expected
+
+
+def test_biographic_operation_definition() -> None:
+    definition = RDP_OPERATION_DEFINITIONS[RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION]
+
+    assert definition.config_form is BiographicDeduplicationConfigForm
+    assert definition.short_label == "Biographic"
+    assert definition.operation_id_label == "Dataset ID"
+    assert definition.can_retry_while_running is False
 
 
 def test_get_rdp_operation_forms(program: Program) -> None:
@@ -50,12 +69,15 @@ def test_get_rdp_operation_forms(program: Program) -> None:
 
     assert [definition.operation_type for definition, _ in forms] == [
         RdpOperation.Type.BIOMETRIC_DEDUPLICATION,
+        RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION,
         RdpOperation.Type.OCR,
     ]
     assert isinstance(forms[0][1], BiometricDeduplicationConfigForm)
-    assert isinstance(forms[1][1], OcrConfigForm)
+    assert isinstance(forms[1][1], BiographicDeduplicationConfigForm)
+    assert isinstance(forms[2][1], OcrConfigForm)
     assert [form.prefix for _, form in forms] == [
         RdpOperation.Type.BIOMETRIC_DEDUPLICATION.value.lower(),
+        RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION.value.lower(),
         RdpOperation.Type.OCR.value.lower(),
     ]
 
@@ -63,6 +85,7 @@ def test_get_rdp_operation_forms(program: Program) -> None:
 
     assert [definition.operation_type for definition, _ in get_rdp_operation_forms(program=program)] == [
         RdpOperation.Type.BIOMETRIC_DEDUPLICATION,
+        RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION,
     ]
 
 

@@ -44,6 +44,7 @@ from country_workspace.rdp import (
     ocr_affected_individuals_count,
     ocr_batch_stats,
     ocr_batches,
+    qs_biographic_affected_individuals,
     qs_biometric_affected_individuals,
     qs_rdp_operation_findings,
     retry_rdp_operations,
@@ -349,6 +350,8 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
                 match operation.operation_type:
                     case RdpOperation.Type.BIOMETRIC_DEDUPLICATION:
                         affected_individuals = qs_biometric_affected_individuals(operation=operation).count()
+                    case RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION:
+                        affected_individuals = qs_biographic_affected_individuals(operation=operation).count()
                     case RdpOperation.Type.OCR:
                         affected_individuals = ocr_affected_individuals_count(operation=operation)
 
@@ -378,7 +381,7 @@ class CountryRdpAdmin(SelectedProgramMixin, WorkspaceModelAdmin):
 
             rows.append(
                 {
-                    "operation_id": str(operation.id),
+                    "operation_id": str(definition.displayed_id(operation) if definition else operation.id),
                     "operation_id_label": definition.operation_id_label if definition else _("Operation ID"),
                     "type": operation.get_operation_type_display(),
                     "status": operation.get_status_display(),

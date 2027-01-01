@@ -12,7 +12,8 @@ to its name to [find your next step](../step_by_step_guide/rdp.md#3-monitor-proc
 
 ## Processing sequence
 
-This example shows an RDP with two checks. Your RDP may have one or none.
+This example shows an RDP with all three checks. Biographic deduplication always
+runs. Your RDP may not include the other two.
 
 ```mermaid
 sequenceDiagram
@@ -32,8 +33,13 @@ sequenceDiagram
         DE-->>CW: Notify status change
         CW->>DE: Request results
         DE-->>CW: Return findings
+    and Biographic deduplication
+        CW->>DE: Create dataset, upload people and start processing
+        DE-->>CW: Notify status change
+        CW->>DE: Request results
+        DE-->>CW: Return findings
     end
-    CW->>CW: Evaluate limits after both checks succeed
+    CW->>CW: Evaluate limits after all checks succeed
     alt No limit exceeded
         CW->>HOPE: Create import and send records
     else Awaiting review
@@ -44,12 +50,12 @@ sequenceDiagram
         else Create clean RDP
             User->>CW: Choose checks for exclusions
             CW->>CW: Cancel original and create clean RDP
-            CW->>DE: Reject original deduplication set
+            CW->>DE: Reject original deduplication set and dataset
             DE-->>CW: Confirm rejection
             CW->>CW: Start checks on the new RDP
         else Cancel RDP
             User->>CW: Cancel without sending records
-            CW->>DE: Reject original deduplication set if required
+            CW->>DE: Reject original deduplication set and dataset if required
         end
     end
 ```
@@ -66,7 +72,7 @@ biometric check is still **Running**. If an operation shows **Failure**,
 
 ## Findings and review
 
-Once all checks succeed, or immediately if there are none, Country Workspace
+Once all checks succeed, Country Workspace
 runs **Evaluate RDP for push**. If this job fails, the RDP stays **Pending**.
 [Open the failed evaluation](troubleshooting.md#push-evaluation-failed).
 
@@ -74,7 +80,7 @@ runs **Evaluate RDP for push**. If this job fails, the RDP stays **Pending**.
   [Decide which records to send](review.md). If you create a clean RDP,
   [follow the new RDP](review.md#replacement-rdp).
 - **Push in progress** means the push has started. This happens automatically
-  if no check exceeded its limit or no checks were configured.
+  if no check exceeded its limit.
 
 ## Push to HOPE Core
 

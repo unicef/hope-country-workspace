@@ -23,15 +23,17 @@ again, so an old green tick can be misleading.
    Choose **Create RDP** from **Action** and click **Go**.
 2. Enter a **Batch name** for the RDP or leave it blank to use the current
    date and time, for example `RDP 2026-12-15 09:56:45`.
-3. If **Operations** appears, choose a **Threshold type** and enter a
+3. Under **Operations**, choose a **Threshold type** and enter a
    **Threshold** for each check.
 
-[Biometric deduplication](operations/deduplication.md#configuration) appears
-when enabled for the Programme. [OCR](operations/ocr.md#configuration)
+[Biographic deduplication](operations/biographic-deduplication.md#configuration)
+always appears. [Biometric deduplication](operations/deduplication.md#configuration)
+appears when enabled for the Programme. [OCR](operations/ocr.md#configuration)
 appears when enabled for Country Workspace.
 
 - **Number of findings** sets a limit for the whole check. For example,
-  if the limit is 2, the third finding triggers review.
+  if the limit is 2, the third finding triggers review. Biographic deduplication
+  counts [people with duplicates](operations/biographic-deduplication.md#configuration) instead.
 - **Findings rate** sets a limit per 100 people covered by the check.
   Hover over **ⓘ** beside **Findings rate** to see who counts for that check.
 
@@ -76,5 +78,4 @@ When all operations succeed, Country Workspace compares each result with
 its threshold. If any result exceeds its limit, the RDP shows **Awaiting review**.
 [Review the findings](review.md) to decide what to send.
 
-If all checks succeed within their limits or no operations are configured,
-the [push to HOPE Core](push.md) starts automatically.
+If all checks succeed within their limits, the [push to HOPE Core](push.md) starts automatically.

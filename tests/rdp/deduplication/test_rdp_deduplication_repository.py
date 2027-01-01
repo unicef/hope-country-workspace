@@ -4,12 +4,13 @@ import pytest
 
 from country_workspace.contrib.dedup_engine import FindingStatusCode
 from country_workspace.models import Individual, Rdp, RdpOperation
-from country_workspace.rdp.deduplication.repository import (
+from country_workspace.rdp.deduplication.biographic.repository import qs_biographic_affected_individuals
+from country_workspace.rdp.deduplication.repository import operation_for_rdp, qs_affected_individuals
+from country_workspace.rdp.deduplication.biometric.repository import (
     biometric_operation_for_rdp,
     qs_biometric_affected_individuals,
-    qs_operations_pending_approval,
-    rdp_for_dedup,
 )
+from country_workspace.rdp.deduplication.repository import qs_operations_pending_approval
 from country_workspace.rdp.deduplication.types import DeduplicationLogAction
 
 pytestmark = pytest.mark.django_db
@@ -51,10 +52,6 @@ def affected_individuals(
     return individuals
 
 
-def test_rdp_for_dedup(rdp: Rdp) -> None:
-    assert rdp_for_dedup(pk=rdp.pk) == rdp
-
-
 def test_biometric_operation_for_rdp(biometric_operation: RdpOperation) -> None:
     assert biometric_operation_for_rdp(rdp=biometric_operation.rdp) == biometric_operation
 
@@ -64,6 +61,7 @@ def test_biometric_operation_for_rdp_ignores_other_types(ocr_operation: RdpOpera
 
 
 APPROVE_SET = DeduplicationLogAction.APPROVE_SET.value
+BIOMETRIC = RdpOperation.Type.BIOMETRIC_DEDUPLICATION
 
 
 def _approval_log(*results: dict) -> list[dict]:
@@ -86,19 +84,27 @@ def test_operations_pending_approval(successful_rdp: Rdp, log: list[dict], pendi
 
     operation = BiometricRdpOperationFactory(rdp=successful_rdp, status=RdpOperation.Status.SUCCESS, log=log)
 
-    assert (operation in qs_operations_pending_approval(program=successful_rdp.program)) is pending
+    assert (
+        operation in qs_operations_pending_approval(program=successful_rdp.program, operation_type=BIOMETRIC)
+    ) is pending
 
 
 def test_operations_pending_approval_ignores_other_rdps(successful_rdp: Rdp) -> None:
-    from testutils.factories import BiometricRdpOperationFactory, OcrRdpOperationFactory, RdpFactory
+    from testutils.factories import (
+        BiographicRdpOperationFactory,
+        BiometricRdpOperationFactory,
+        OcrRdpOperationFactory,
+        RdpFactory,
+    )
 
     program = successful_rdp.program
     OcrRdpOperationFactory(rdp=successful_rdp, status=RdpOperation.Status.SUCCESS)
+    BiographicRdpOperationFactory(rdp=successful_rdp, status=RdpOperation.Status.SUCCESS)
     BiometricRdpOperationFactory(rdp=RdpFactory(program=program, status=Rdp.PushStatus.PENDING))
     BiometricRdpOperationFactory(rdp=RdpFactory(program=program, status=Rdp.PushStatus.CANCELLED))
     BiometricRdpOperationFactory(rdp=RdpFactory(status=Rdp.PushStatus.SUCCESS))
 
-    assert not qs_operations_pending_approval(program=program).exists()
+    assert not qs_operations_pending_approval(program=program, operation_type=BIOMETRIC).exists()
 
 
 def test_operations_pending_approval_are_ordered_by_push_date(successful_rdp: Rdp) -> None:
@@ -113,10 +119,47 @@ def test_operations_pending_approval_are_ordered_by_push_date(successful_rdp: Rd
     # `push_date` is `auto_now_add`, so it can only be moved back with an update.
     Rdp.objects.filter(pk=older_rdp.pk).update(push_date=successful_rdp.push_date - timedelta(days=1))
 
-    assert list(qs_operations_pending_approval(program=program)) == [older, newer]
+    assert list(qs_operations_pending_approval(program=program, operation_type=BIOMETRIC)) == [older, newer]
 
 
 def test_biometric_affected_individuals(
     biometric_operation: RdpOperation, affected_individuals: list[Individual]
 ) -> None:
     assert list(qs_biometric_affected_individuals(operation=biometric_operation)) == affected_individuals
+
+
+@pytest.mark.parametrize(
+    ("fixture", "operation_type"),
+    [
+        ("biometric_operation", RdpOperation.Type.BIOMETRIC_DEDUPLICATION),
+        ("biographic_operation", RdpOperation.Type.BIOGRAPHIC_DEDUPLICATION),
+    ],
+)
+def test_operation_for_rdp_finds_the_operation_of_the_type(
+    request: pytest.FixtureRequest, fixture: str, operation_type: RdpOperation.Type
+) -> None:
+    operation = request.getfixturevalue(fixture)
+
+    assert operation_for_rdp(rdp=operation.rdp, operation_type=operation_type) == operation
+    assert operation_for_rdp(rdp=operation.rdp, operation_type=RdpOperation.Type.OCR) is None
+
+
+def test_affected_individuals_of_one_type_ignore_the_findings_of_the_other(
+    people_rdp: tuple[Rdp, list[Individual]],
+) -> None:
+    from testutils.factories import (
+        BiographicRdpOperationFactory,
+        BiographicRdpOperationFindingFactory,
+        BiometricRdpOperationFactory,
+    )
+
+    rdp, individuals = people_rdp
+    biographic = BiographicRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.SUCCESS)
+    BiographicRdpOperationFindingFactory(
+        operation=biographic, individual=individuals[0], related_individual=individuals[1]
+    )
+    biometric = BiometricRdpOperationFactory(rdp=rdp, status=RdpOperation.Status.SUCCESS)
+
+    assert set(qs_biographic_affected_individuals(operation=biographic)) == {individuals[0], individuals[1]}
+    assert not qs_biometric_affected_individuals(operation=biometric).exists()
+    assert not qs_affected_individuals(operation=biometric, finding_types=["DUPLICATE"]).exists()

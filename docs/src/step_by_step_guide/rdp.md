@@ -26,14 +26,16 @@ Enter a name for this RDP in **Batch name** or leave it blank to use
 the current date and time.
 
 A **finding** is a possible problem, such as a duplicate photo.
-If **Operations** appears, choose a **Threshold type** and enter a
+Under **Operations**, choose a **Threshold type** and enter a
 **Threshold** for each [check](../rdp/operations/index.md#configuration).
 
 - **Number of findings** sets a limit on the total for that check. Enter a whole number.
+  For biographic deduplication, the total is the number of
+  [people with duplicates](../rdp/operations/biographic-deduplication.md#configuration).
 - **Findings rate** sets a limit per 100 people. For example, 2 findings
-  among 50 people give a rate of 4 per 100. Biometric deduplication counts
-  all selected people or household members. OCR counts only those with a
-  document selected for OCR. Both checks exclude external collectors.
+  among 50 people give a rate of 4 per 100. Biometric and
+  biographic deduplication count all selected people or household members.
+  OCR counts only those with a document selected for OCR. All checks exclude external collectors.
   Hover over **ⓘ** beside **Findings rate** to see who counts for that check.
 
 The push pauses for review when a check exceeds its limit. Here,
@@ -44,7 +46,7 @@ first finding triggers review. With a limit of **5**, it takes **6 findings**.
 
 **Creating an RDP can send data automatically.** After the
 [initial checks](../rdp/create.md#before-creating-an-rdp), the push starts
-if no operations are listed or all succeed within their limits.
+if all operations succeed within their limits.
 
 Click **Create RDP**. Country Workspace opens **Registration Data Pushes**
 while it creates the RDP.
@@ -145,7 +147,7 @@ When **RDP context** appears, the results cover only that RDP.
 
 ### Choose a review action
 
-**Push all to HOPE** does not rerun biometric deduplication or OCR.
+**Push all to HOPE** does not rerun any checks.
 To check a replacement photo or document for the same group of people,
 [cancel this RDP](../rdp/lifecycle.md#cancel-an-rdp) and [create a new one](#1-select-beneficiaries).
 
@@ -203,8 +205,8 @@ Its name ends in `clean` and its initial status is **Pending**.
 Click **Records** on the new RDP to check who remains. [Monitor its status](#3-monitor-processing).
 The new RDP can [require another review](../rdp/review.md#why-review-can-happen-again).
 
-If the original RDP included **Biometric deduplication**, the new checks
-wait for **Reject cancelled RDP deduplication set** to succeed, even if
+If the original RDP included **Biometric deduplication** or
+**Biographic deduplication**, the new checks wait for **Reject cancelled RDP deduplication set** to succeed, even if
 only OCR triggered review. If the new RDP stays **Pending**, open
 **Processing history** on the original RDP and [check that job](../rdp/operations/deduplication.md#deduplication-set-lifecycle).
 
