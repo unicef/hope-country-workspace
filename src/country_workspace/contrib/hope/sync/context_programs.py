@@ -80,6 +80,7 @@ def get_default_ignored_fields(entity_type: Literal["ind", "hh"]) -> str | None:
     settings = [
         f"KOBO_{entity_type.upper()}_FIELDS_TO_IGNORE",
         f"AURORA_{entity_type.upper()}_FIELDS_TO_IGNORE",
+        f"ONA_{entity_type.upper()}_FIELDS_TO_IGNORE",
         f"XLS_{entity_type.upper()}_FIELDS_TO_IGNORE",
     ]
 
