@@ -67,7 +67,7 @@ def test_get_ignored_fields_uses_program_fields(mocker: MockerFixture) -> None:
     assert get_ignored_fields(program, Individual) == {"ind_a", "ind_b"}
 
 
-def test_get_ignored_fields_uses_source_specific_constance_fields(mocker: MockerFixture) -> None:
+def test_get_ignored_fields_ignores_later_constance_changes(mocker: MockerFixture) -> None:
     program = mocker.MagicMock()
     program.hh_alien_columns_to_ignore = "local_hh"
     program.ind_alien_columns_to_ignore = "local_ind"
@@ -77,12 +77,8 @@ def test_get_ignored_fields_uses_source_specific_constance_fields(mocker: Mocker
         override_config(KOBO_IND_FIELDS_TO_IGNORE="kobo_ind"),
         override_config(KOBO_FIELDS_TO_IGNORE="kobo_common"),
     ):
-        assert get_ignored_fields(program, Household, Batch.BatchSource.RDI) == {"local_hh", "xls_hh"}
-        assert get_ignored_fields(program, Individual, Batch.BatchSource.KOBO) == {
-            "local_ind",
-            "kobo_ind",
-            "kobo_common",
-        }
+        assert get_ignored_fields(program, Household, Batch.BatchSource.RDI) == {"local_hh"}
+        assert get_ignored_fields(program, Individual, Batch.BatchSource.KOBO) == {"local_ind"}
 
 
 def test_process_import_record_runs_pipeline_and_removes_ignored_fields(mocker: MockerFixture) -> None:

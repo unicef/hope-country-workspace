@@ -126,12 +126,13 @@ def test_get_default_ignored_fields_collects_from_all_sources() -> None:
     with override_config(
         KOBO_HH_FIELDS_TO_IGNORE="field1, field2",
         AURORA_HH_FIELDS_TO_IGNORE="field3",
+        ONA_HH_FIELDS_TO_IGNORE="field6",
         XLS_HH_FIELDS_TO_IGNORE="field4, field5",
     ):
         result = get_default_ignored_fields("hh")
         assert result is not None
         fields = set(result.split("\n"))
-        assert fields == {"field1", "field2", "field3", "field4", "field5"}
+        assert fields == {"field1", "field2", "field3", "field4", "field5", "field6"}
 
 
 def test_get_default_ignored_fields_removes_duplicates() -> None:

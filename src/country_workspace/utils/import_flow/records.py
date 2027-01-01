@@ -5,7 +5,6 @@ from contextvars import ContextVar
 from functools import cache
 from typing import Any
 
-from constance import config as constance_config
 from django import forms
 from hope_flex_fields.models import DataChecker
 
@@ -79,15 +78,7 @@ def get_ignored_fields(
         entity = "IND"
         program_fields = program.ind_alien_columns_to_ignore
 
-    ignored = _split_ignored_fields(program_fields)
-
-    source_key = _normalize_source(source)
-    if source_key:
-        ignored |= _split_ignored_fields(getattr(constance_config, f"{source_key}_{entity}_FIELDS_TO_IGNORE", ""))
-        if source_key == "KOBO":
-            ignored |= _split_ignored_fields(getattr(constance_config, "KOBO_FIELDS_TO_IGNORE", ""))
-
-    return ignored
+    return _split_ignored_fields(program_fields)
 
 
 def process_import_record(  # noqa: PLR0913
